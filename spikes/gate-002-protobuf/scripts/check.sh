@@ -8,6 +8,7 @@ export PATH="$TOOLS/bin:$TOOLS/moon/bin:$PATH"
 command -v moon >/dev/null || { echo "moon not found; run scripts/setup.sh" >&2; exit 1; }
 
 cd "$ROOT"
+moon update
 moon fmt --check roundtrip
 
 tmp=$(mktemp -d)
