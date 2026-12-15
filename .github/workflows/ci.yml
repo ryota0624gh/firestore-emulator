@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review]
+    paths:
+      - "moon.mod"
+      - "core/**"
+      - "cmd/**"
+      - "spikes/gate-001-moonrpc-listen/**"
+      - "spikes/gate-004-moonbit-client/**"
+      - ".github/workflows/ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "moon.mod"
+      - "core/**"
+      - "cmd/**"
+      - "spikes/gate-001-moonrpc-listen/**"
+      - "spikes/gate-004-moonbit-client/**"
+      - ".github/workflows/ci.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  moonbit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Cache MoonBit dependencies
+        uses: actions/cache@v6
+        with:
+          path: .mooncakes
+          key: ci-mooncakes-${{ runner.os }}-${{ hashFiles('moon.mod') }}
+          restore-keys: |
+            ci-mooncakes-${{ runner.os }}-
+
+      - name: Resolve dependencies
+        run: |
+          moon version --all
+          moon update
+
+      - name: Check
+        run: |
+          start=$(date +%s)
+          moon check --target native --deny-warn
+          echo "moon check duration_seconds=$(( $(date +%s) - start ))"
+
+      - name: Build native binary
+        run: |
+          start=$(date +%s)
+          moon build --target native
+          echo "moon build duration_seconds=$(( $(date +%s) - start ))"
+
+      - name: Test
+        run: |
+          start=$(date +%s)
+          moon test
+          echo "moon test duration_seconds=$(( $(date +%s) - start ))"
+
+      - name: Smoke test router and worker entry points
+        run: |
+          exe="$PWD/_build/native/debug/build/cmd/firestore-emulator/firestore-emulator.exe"
+          test "$($exe router)" = "mode=router status=entrypoint-initialized"
+          test "$($exe worker 0)" = "mode=worker worker-id=0 status=entrypoint-initialized"
+          if "$exe" invalid >/tmp/firestore-emulator-out 2>/tmp/firestore-emulator-err; then
+            echo "invalid mode unexpectedly succeeded"
+            exit 1
+          fi
+          grep -F "expected 'router' or 'worker <worker-id>'" /tmp/firestore-emulator-err
+
+      - name: Generated interfaces and formatting are clean
+        run: |
+          moon info
+          moon fmt
+          git diff --exit-code

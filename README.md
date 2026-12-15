@@ -3,8 +3,9 @@
 Firestore emulator with database branches and deterministic failure simulation,
 implemented in MoonBit.
 
-Status: design phase. No implementation yet; see issues for the plan and
-feasibility gates.
+Status: core foundation. The repository has a MoonBit native build, tests,
+CI, and a single-binary entry point with router/worker mode selection. The
+Firestore API implementation is tracked in the CORE/BRANCH issues.
 
 ## Concept
 
@@ -56,6 +57,25 @@ differentiator.
   - No merge or promotion; branches are disposable.
 - Determinism scope is per branch. Branches are independent, so workers run
   in parallel without breaking per-branch replay.
+
+## Development
+
+```sh
+moon update
+moon build --target native
+moon test
+```
+
+The single binary entry point is `cmd/firestore-emulator`:
+
+```sh
+moon run cmd/firestore-emulator --target native -- router
+moon run cmd/firestore-emulator --target native -- worker 0
+```
+
+CORE-001 scope stops at validated mode dispatch. The router does not terminate
+gRPC yet, and worker processes do not establish IPC yet; those are CORE-002
+and later issues.
 
 ## Feasibility gates (before committing to the architecture)
 

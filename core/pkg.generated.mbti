@@ -1,0 +1,31 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/firestore-emulator/core"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn parse_launch_args(Array[String]) -> LaunchConfig raise
+
+pub fn usage() -> String
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct LaunchConfig {
+  mode : Mode
+  worker_id : Int32?
+}
+pub fn LaunchConfig::describe(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Mode {
+  Router
+  Worker
+}
+
+// Type aliases
+
+// Traits
