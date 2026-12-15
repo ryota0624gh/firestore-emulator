@@ -1,3 +1,4 @@
 _build/
 .mooncakes/
+.repos/
 spikes/gate-002-protobuf/.tools/

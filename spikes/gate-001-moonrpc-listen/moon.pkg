@@ -1,0 +1,15 @@
+import {
+  "moonbitstack/moonrpc",
+  "moonbitstack/moonhttp/http2",
+  "moonbitstack/moonnet/tcp",
+  "moonbitlang/async",
+  "moonbitlang/async/io",
+  "moonbitlang/async/socket",
+  "moonbitlang/core/buffer",
+}
+
+import {
+  "moonbitstack/moonrpc/net",
+} for "wbtest"
+
+supported_targets = "native"

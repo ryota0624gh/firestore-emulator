@@ -1,0 +1,26 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/firestore-emulator/spikes/gate-001-moonrpc-listen"
+
+import {
+  "moonbitlang/async/socket",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+pub struct SpikeServer {
+  // private fields
+}
+pub fn SpikeServer::active_listener_count(Self) -> Int32
+pub async fn SpikeServer::bind(Self, host? : String, port? : Int32) -> @socket.Addr
+pub fn SpikeServer::disconnect_cleanup_count(Self) -> Int32
+pub fn SpikeServer::new() -> Self
+pub fn SpikeServer::push_count(Self) -> Int32
+pub async fn SpikeServer::serve(Self) -> Unit
+pub fn SpikeServer::write_count(Self) -> Int32
+
+// Type aliases
+
+// Traits

@@ -1,0 +1,59 @@
+name: Spike CI
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review]
+    paths:
+      - "moon.mod"
+      - "spikes/**"
+      - ".github/workflows/spike-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "moon.mod"
+      - "spikes/**"
+      - ".github/workflows/spike-ci.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: spike-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  moonbit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Cache MoonBit dependencies
+        uses: actions/cache@v6
+        with:
+          path: .mooncakes
+          key: spike-mooncakes-${{ runner.os }}-${{ hashFiles('moon.mod') }}
+          restore-keys: |
+            spike-mooncakes-${{ runner.os }}-
+
+      - name: Check
+        run: |
+          moon version --all
+          moon update
+          moon check --target native --deny-warn
+
+      - name: Test GATE-001 spike
+        run: moon test --target native -p ryota0624gh/firestore-emulator/spikes/gate-001-moonrpc-listen
+
+      - name: Generated interfaces and formatting are clean
+        run: |
+          moon info
+          moon fmt
+          git diff --exit-code
