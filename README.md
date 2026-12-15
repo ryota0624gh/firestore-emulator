@@ -61,6 +61,8 @@ differentiator.
 
 1. moonrpc can push Listen stream messages triggered by other clients'
    writes (custom driver if built-in handler shapes do not fit).
+   **Passed** by GATE-001 with a custom driver; see
+   [spikes/gate-001-moonrpc-listen](spikes/gate-001-moonrpc-listen/README.md).
 2. `google.firestore.v1` protobuf definitions generate usable MoonBit code
    (oneof, map, wrapper types), e.g. via protoc-gen-mbt.
 3. Router forwarding + worker pool throughput under 32 parallel branches
