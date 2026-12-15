@@ -65,8 +65,9 @@ differentiator.
    (oneof, map, wrapper types), e.g. via protoc-gen-mbt.
 3. Router forwarding + worker pool throughput under 32 parallel branches
    (mixed CRUD/query, p99 latency), compared with the official emulator.
-4. The custom Dart client connects over plaintext gRPC and branch selection
-   via metadata header works end to end.
+4. A MoonBit client connects over plaintext gRPC and branch selection via
+   metadata header works end to end. (Verification is Dart-free; checking
+   against the real Dart server client is a later integration step.)
 
 ## Non-goals for v0.1
 
