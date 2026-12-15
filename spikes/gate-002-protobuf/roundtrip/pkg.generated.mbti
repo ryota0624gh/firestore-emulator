@@ -1,0 +1,36 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/gate002_protobuf_spike/roundtrip"
+
+import {
+  "moonbitlang/protobuf/google/protobuf",
+  "ryota0624gh/firestore_v1_proto/google/firestore/v1",
+}
+
+// Values
+pub fn decode_commit_request(Bytes) -> @v1.CommitRequest raise
+
+pub fn decode_document(Bytes) -> @v1.Document raise
+
+pub fn decode_structured_query(Bytes) -> @v1.StructuredQuery raise
+
+pub fn decode_value(Bytes) -> @v1.Value raise
+
+pub fn encode_commit_request(@v1.CommitRequest) -> Bytes raise
+
+pub fn encode_document(@v1.Document) -> Bytes raise
+
+pub fn encode_structured_query(@v1.StructuredQuery) -> Bytes raise
+
+pub fn encode_value(@v1.Value) -> Bytes raise
+
+pub fn int32_value(Int32) -> @protobuf.Int32Value
+
+pub fn timestamp(Int64, Int32) -> @protobuf.Timestamp
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

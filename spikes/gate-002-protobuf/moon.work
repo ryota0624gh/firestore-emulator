@@ -1,0 +1,4 @@
+members = [
+  ".",
+  "./generated/firestore_v1_proto",
+]

@@ -1,0 +1,30 @@
+name: GATE-002 protobuf spike
+
+on:
+  pull_request:
+    types: [opened, reopened]
+    paths:
+      - 'spikes/gate-002-protobuf/**'
+      - '.github/workflows/gate-002-protobuf.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'spikes/gate-002-protobuf/**'
+      - '.github/workflows/gate-002-protobuf.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: gate-002-protobuf-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned tools
+        run: spikes/gate-002-protobuf/scripts/setup.sh
+
+      - name: Check generation, compilation, and round-trip tests
+        run: spikes/gate-002-protobuf/scripts/check.sh
