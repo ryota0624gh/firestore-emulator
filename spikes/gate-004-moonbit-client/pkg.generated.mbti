@@ -1,0 +1,32 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/firestore-emulator/spikes/gate-004-moonbit-client"
+
+import {
+  "moonbitlang/async/socket",
+  "moonbitstack/moonrpc/client",
+  "moonbitstack/moonrpc/net",
+}
+
+// Values
+pub async fn get_document(@net.MuxChannel, branch~ : String, key~ : String) -> @client.CallReply
+
+pub async fn query_documents(@net.MuxChannel, branch~ : String, prefix~ : String) -> @client.CallReply
+
+pub async fn run_transaction(@net.MuxChannel, branch~ : String, read_key~ : String, write_key~ : String, write_value~ : String) -> @client.CallReply
+
+pub async fn set_document(@net.MuxChannel, branch~ : String, key~ : String, value~ : String) -> @client.CallReply
+
+// Errors
+
+// Types and methods
+pub struct Gate004Server {
+  // private fields
+}
+pub async fn Gate004Server::bind(Self, host? : String, port? : Int32) -> @socket.Addr
+pub fn Gate004Server::new() -> Self
+pub fn Gate004Server::observed_branches(Self) -> Array[String]
+pub async fn Gate004Server::serve(Self) -> Unit
+
+// Type aliases
+
+// Traits
