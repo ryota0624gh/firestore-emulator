@@ -2,21 +2,73 @@
 package "ryota0624gh/firestore-emulator/core"
 
 import {
+  "moonbitlang/async/socket",
   "moonbitlang/core/debug",
 }
 
 // Values
+pub fn cpu_count() -> Int32
+
+pub let debug_echo_path : String
+
+pub fn decode_frame_payload(Bytes) -> IpcFrame raise
+
+pub fn encode_frame(IpcFrame) -> Bytes
+
+pub fn kill_pid(Int32) -> Unit raise
+
+pub let max_ipc_frame_len : Int32
+
+pub fn now_ns() -> Int64
+
 pub fn parse_launch_args(Array[String]) -> LaunchConfig raise
 
+pub async fn read_frame(UnixConn) -> IpcFrame
+
+pub async fn run_core002_smoke(String, String) -> Unit
+
+pub async fn run_router(String, Int32, String) -> Unit
+
+pub async fn run_worker(Int32, String) -> Unit
+
+pub fn unlink_unix_socket(String) -> Unit
+
 pub fn usage() -> String
+
+pub async fn wait_unix_ready(String) -> Unit
+
+pub async fn write_frame(UnixConn, IpcFrame) -> Unit
 
 // Errors
 
 // Types and methods
+pub struct BranchAffinity {
+  assignments : Map[String, Int32]
+  loads : Array[Int32]
+}
+pub fn BranchAffinity::assign(Self, String) -> Int32
+pub fn BranchAffinity::assignment(Self, String) -> Int32?
+pub fn BranchAffinity::load(Self, Int32) -> Int32
+pub fn BranchAffinity::new(Int32) -> Self raise
+pub fn BranchAffinity::worker_count(Self) -> Int32
+
+pub(all) enum IpcFrame {
+  Open(path~ : String, branch~ : String, deadline_millis~ : Int32?, metadata~ : Array[(Bytes, Bytes)])
+  Message(Bytes)
+  HalfClose
+  Cancel
+  ResponseMessage(Bytes)
+  ResponseEnd(status~ : Int32, message~ : String)
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) struct LaunchConfig {
   mode : Mode
   worker_id : Int32?
+  listen_addr : String
+  workers : Int32
+  socket_dir : String
+  worker_socket_path : String?
 }
 pub fn LaunchConfig::describe(Self) -> String
 
@@ -24,7 +76,42 @@ pub fn LaunchConfig::describe(Self) -> String
 pub(all) enum Mode {
   Router
   Worker
+  Core002Smoke
 }
+
+pub struct RouterServer {
+  worker_paths : Array[String]
+  affinity : BranchAffinity
+  // private fields
+}
+pub async fn RouterServer::bind(Self, host? : String, port? : Int32) -> @socket.Addr
+pub fn RouterServer::new(Array[String]) -> Self raise
+pub async fn RouterServer::serve(Self) -> Unit
+
+pub struct UnixConn {
+  // private fields
+}
+pub fn UnixConn::close(Self) -> Unit
+pub async fn UnixConn::connect(String) -> Self
+pub async fn UnixConn::drop_exactly(Self, Int32) -> Unit
+pub async fn UnixConn::read_exactly(Self, Int32) -> Bytes
+pub async fn UnixConn::read_some(Self, max_len? : Int32) -> Bytes?
+pub async fn UnixConn::write(Self, Bytes) -> Unit
+pub async fn UnixConn::write_once(Self, Bytes, offset~ : Int32, len~ : Int32) -> Int32
+
+pub struct UnixListener {
+  path : String
+  // private fields
+}
+pub async fn UnixListener::accept(Self) -> UnixConn
+pub fn UnixListener::close(Self) -> Unit
+pub fn UnixListener::listen(String, backlog? : Int32) -> Self raise
+
+pub struct WorkerSupervisor {
+  restarts : Array[Int32]
+}
+pub fn WorkerSupervisor::new(Int32) -> Self
+pub fn WorkerSupervisor::restart_count(Self, Int32) -> Int32
 
 // Type aliases
 

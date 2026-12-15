@@ -3,6 +3,7 @@
 pub(all) enum Mode {
   Router
   Worker
+  Core002Smoke
 }
 
 ///|
@@ -10,39 +11,128 @@ pub(all) enum Mode {
 pub(all) struct LaunchConfig {
   mode : Mode
   worker_id : Int32?
+  listen_addr : String
+  workers : Int32
+  socket_dir : String
+  worker_socket_path : String?
 }
 
 ///|
 pub fn usage() -> String {
   (
-    #|usage: firestore-emulator <mode>
+    #|usage: firestore-emulator <mode> [options]
     #|
     #|modes:
-    #|  router              start as the router process
-    #|  worker <worker-id>  start as a worker process
+    #|  router [--listen host:port] [--workers n] [--socket-dir dir]
+    #|      start as the router process and supervise the worker pool
+    #|  worker <worker-id> [unix-socket-path]
+    #|      start as a worker process (normally re-executed by the router)
     #|
   )
 }
 
 ///|
+fn parse_nonnegative(value : String, name : String) -> Int32 raise {
+  let parsed = @string.parse_int(value) catch {
+    _ => raise Failure::Failure("\{name} must be a non-negative integer")
+  }
+  if parsed < 0 {
+    raise Failure::Failure("\{name} must be a non-negative integer")
+  }
+  parsed
+}
+
+///|
 fn parse_worker_id(value : String) -> Int32 raise {
-  let id = @string.parse_int(value) catch {
-    _ => raise Failure::Failure("worker-id must be a non-negative integer")
+  parse_nonnegative(value, "worker-id")
+}
+
+///|
+fn router_config(
+  listen_addr : String,
+  workers : Int32,
+  socket_dir : String,
+) -> LaunchConfig {
+  LaunchConfig::{
+    mode: Router,
+    worker_id: None,
+    listen_addr,
+    workers,
+    socket_dir,
+    worker_socket_path: None,
   }
-  if id < 0 {
-    raise Failure::Failure("worker-id must be a non-negative integer")
+}
+
+///|
+fn option_value(
+  args : Array[String],
+  index : Int32,
+  name : String,
+) -> String raise {
+  if index + 1 >= args.length() {
+    raise Failure::Failure("missing value for \{name}")
   }
-  id
+  args[(index + 1).to_int()]
+}
+
+///|
+fn parse_router_args(args : Array[String]) -> LaunchConfig raise {
+  let mut listen_addr = "127.0.0.1:8080"
+  let mut workers = 0
+  let mut socket_dir = ""
+  let mut index = 1
+  while index < args.length() {
+    let name = args[index]
+    if name != "--listen" && name != "--workers" && name != "--socket-dir" {
+      raise Failure::Failure("unknown router option: \{name}")
+    }
+    let value = option_value(args, index, name)
+    if name == "--listen" {
+      listen_addr = value
+    } else if name == "--workers" {
+      workers = parse_nonnegative(value, "workers")
+    } else {
+      socket_dir = value
+    }
+    index += 2
+  }
+  router_config(listen_addr, workers, socket_dir)
 }
 
 ///|
 pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
   match args {
-    ["router"] => LaunchConfig::{ mode: Router, worker_id: None, }
+    [] => raise Failure::Failure("expected 'router' or 'worker <worker-id>'")
+    ["router"] => parse_router_args(args)
+    ["router", ..] => parse_router_args(args)
     ["worker", worker_id] =>
       LaunchConfig::{
         mode: Worker,
         worker_id: Some(parse_worker_id(worker_id)),
+        listen_addr: "",
+        workers: 0,
+        socket_dir: "",
+        worker_socket_path: Some(
+          "/tmp/firestore-emulator-worker-\{worker_id}.sock",
+        ),
+      }
+    ["worker", worker_id, socket_path] =>
+      LaunchConfig::{
+        mode: Worker,
+        worker_id: Some(parse_worker_id(worker_id)),
+        listen_addr: "",
+        workers: 0,
+        socket_dir: "",
+        worker_socket_path: Some(socket_path),
+      }
+    ["core002-smoke", listen_addr, socket_dir] =>
+      LaunchConfig::{
+        mode: Core002Smoke,
+        worker_id: None,
+        listen_addr,
+        workers: 0,
+        socket_dir,
+        worker_socket_path: None,
       }
     _ => raise Failure::Failure("expected 'router' or 'worker <worker-id>'")
   }
@@ -50,9 +140,12 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
 
 ///|
 pub fn LaunchConfig::describe(self : LaunchConfig) -> String {
-  match self.worker_id {
-    Some(worker_id) =>
-      "mode=worker worker-id=\{worker_id} status=entrypoint-initialized"
-    None => "mode=router status=entrypoint-initialized"
+  match self.mode {
+    Router =>
+      "mode=router listen=\{self.listen_addr} workers=\{self.workers} socket-dir=\{self.socket_dir}"
+    Worker =>
+      "mode=worker worker-id=\{self.worker_id.unwrap_or(-1)} socket=\{self.worker_socket_path.unwrap_or("")}"
+    Core002Smoke =>
+      "mode=core002-smoke listen=\{self.listen_addr} socket-dir=\{self.socket_dir}"
   }
 }
