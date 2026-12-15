@@ -1,0 +1,8 @@
+import {
+  "moonbitlang/protobuf" @lib,
+  "moonbitlang/core/json",
+  "ryota0624gh/firestore_v1_proto/google/api" @api,
+  "moonbitlang/protobuf/google/protobuf" @protobuf,
+  "ryota0624gh/firestore_v1_proto/google/type" @type,
+  "ryota0624gh/firestore_v1_proto/google/rpc" @rpc,
+}

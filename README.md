@@ -63,6 +63,7 @@ differentiator.
    writes (custom driver if built-in handler shapes do not fit).
 2. `google.firestore.v1` protobuf definitions generate usable MoonBit code
    (oneof, map, wrapper types), e.g. via protoc-gen-mbt.
+   Result: [GATE-002 passed](spikes/gate-002-protobuf/README.md).
 3. Router forwarding + worker pool throughput under 32 parallel branches
    (mixed CRUD/query, p99 latency), compared with the official emulator.
 4. A MoonBit client connects over plaintext gRPC and branch selection via
