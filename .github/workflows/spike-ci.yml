@@ -55,6 +55,9 @@ jobs:
       - name: Test GATE-003 spike
         run: moon test --target native -p ryota0624gh/firestore-emulator/spikes/gate-003-router-perf
 
+      - name: Test GATE-004 spike
+        run: moon test --target native -p ryota0624gh/firestore-emulator/spikes/gate-004-moonbit-client
+
       - name: Generated interfaces and formatting are clean
         run: |
           moon info

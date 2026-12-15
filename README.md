@@ -70,6 +70,7 @@ differentiator.
    (mixed CRUD/query, p99 latency), compared with the official emulator.
 4. A MoonBit client connects over plaintext gRPC and branch selection via
    metadata header works end to end.
+   Result: [GATE-004 passed](spikes/gate-004-moonbit-client/README.md).
 
 ## Non-goals for v0.1
 
