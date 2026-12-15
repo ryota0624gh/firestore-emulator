@@ -1,0 +1,122 @@
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <moonbit.h>
+#include <poll.h>
+#include <stddef.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#include <time.h>
+
+MOONBIT_FFI_EXPORT
+int32_t gate003_unix_socket(void) {
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  return fd < 0 ? -errno : fd;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t gate003_unix_bind(
+  int32_t fd,
+  moonbit_bytes_t path,
+  int32_t path_len
+) {
+  struct sockaddr_un addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sun_family = AF_UNIX;
+  if (path_len < 0 || path_len >= (int32_t)sizeof(addr.sun_path)) {
+    return -EINVAL;
+  }
+  memcpy(addr.sun_path, path, path_len);
+  addr.sun_path[path_len] = '\0';
+  int ret = bind(fd, (struct sockaddr *)&addr, sizeof(addr));
+  return ret < 0 ? -errno : ret;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t gate003_unix_connect(
+  int32_t fd,
+  moonbit_bytes_t path,
+  int32_t path_len
+) {
+  struct sockaddr_un addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sun_family = AF_UNIX;
+  if (path_len < 0 || path_len >= (int32_t)sizeof(addr.sun_path)) {
+    return -EINVAL;
+  }
+  memcpy(addr.sun_path, path, path_len);
+  addr.sun_path[path_len] = '\0';
+  int ret = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+  return ret < 0 ? -errno : ret;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t gate003_connect_ready(int32_t fd) {
+  struct pollfd pfd;
+  pfd.fd = fd;
+  pfd.events = POLLOUT;
+  pfd.revents = 0;
+  int ret = poll(&pfd, 1, 0);
+  if (ret < 0) {
+    return -errno;
+  }
+  if (ret == 0) {
+    return -EAGAIN;
+  }
+  int err = 0;
+  socklen_t len = sizeof(err);
+  if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) < 0) {
+    return -errno;
+  }
+  return err == 0 ? 0 : -err;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t gate003_unix_listen(int32_t fd, int32_t backlog) {
+  int ret = listen(fd, backlog);
+  return ret < 0 ? -errno : ret;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t gate003_unix_accept(int32_t fd) {
+  int conn = accept4(fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+  return conn < 0 ? -errno : conn;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t gate003_read(int32_t fd, char *buf, int32_t offset, int32_t len) {
+  ssize_t ret = read(fd, buf + offset, len);
+  return ret < 0 ? -errno : (int32_t)ret;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t gate003_write(int32_t fd, char *buf, int32_t offset, int32_t len) {
+  ssize_t ret = write(fd, buf + offset, len);
+  return ret < 0 ? -errno : (int32_t)ret;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t gate003_close(int32_t fd) {
+  return close(fd);
+}
+
+MOONBIT_FFI_EXPORT
+int32_t gate003_unlink_path(moonbit_bytes_t path, int32_t path_len) {
+  char buf[sizeof(((struct sockaddr_un *)0)->sun_path)];
+  if (path_len < 0 || path_len >= (int32_t)sizeof(buf)) {
+    return -EINVAL;
+  }
+  memcpy(buf, path, path_len);
+  buf[path_len] = '\0';
+  int ret = unlink(buf);
+  return ret < 0 ? -errno : ret;
+}
+
+MOONBIT_FFI_EXPORT
+int64_t gate003_now_ns(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+}

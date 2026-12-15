@@ -1,0 +1,4 @@
+{"implementation":"official-firestore-emulator","clients":32,"measured_requests_per_client":2000,"payload_size":512,"operation_mix":"25% Commit(write), 25% GetDocument, 25% RunQuery(limit=5), 25% DeleteDocument","total_requests":64000,"elapsed_ms":11830,"throughput_rps":5409.8236138337525,"p50_us":4244.682,"p99_us":13555.119}
+java_pid 22166 python_cpu 11.74 java_cpu 48.48 wall_sample 11.016117897999948
+python_cpu_percent 106.57111796281227 java_cpu_percent 440.08243601679203
+stderr_tail 

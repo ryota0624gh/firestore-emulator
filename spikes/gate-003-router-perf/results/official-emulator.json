@@ -1,0 +1,1 @@
+{"implementation":"official-firestore-emulator","clients":32,"measured_requests_per_client":2000,"payload_size":512,"operation_mix":"25% Commit(write), 25% GetDocument, 25% RunQuery(limit=5), 25% DeleteDocument","total_requests":64000,"elapsed_ms":10275,"throughput_rps":6228.479324177107,"p50_us":3708.65,"p99_us":10224.55}
