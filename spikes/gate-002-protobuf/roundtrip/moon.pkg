@@ -1,0 +1,6 @@
+import {
+  "ryota0624gh/firestore_v1_proto/google/firestore/v1" @firestore,
+  "moonbitlang/protobuf",
+  "moonbitlang/protobuf/google/protobuf" @wellknown,
+  "moonbitlang/core/buffer",
+}
