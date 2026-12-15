@@ -30,9 +30,9 @@ differentiator.
 ## Decisions (2026-12-15)
 
 - Generic, publishable drop-in emulator (not framework-specific).
-- First client path: server-side gRPC (Admin-style). The first real client
-  is a custom Dart server client built on the official grpc-dart, which can
-  attach metadata via `CallOptions` or an interceptor.
+- First client path: server-side gRPC (Admin-style), with branch selection
+  via gRPC metadata. Verifying compatibility with any specific client
+  language is not the tool's responsibility.
 - Implementation language: **MoonBit, single language**. Parallelism comes
   from a process pool, not threads (MoonBit's async runtime is
   single-threaded; branch-level parallelism is a core requirement).
@@ -66,8 +66,7 @@ differentiator.
 3. Router forwarding + worker pool throughput under 32 parallel branches
    (mixed CRUD/query, p99 latency), compared with the official emulator.
 4. A MoonBit client connects over plaintext gRPC and branch selection via
-   metadata header works end to end. (Verification is Dart-free; checking
-   against the real Dart server client is a later integration step.)
+   metadata header works end to end.
 
 ## Non-goals for v0.1
 
