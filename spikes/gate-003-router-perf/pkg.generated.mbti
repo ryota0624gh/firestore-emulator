@@ -1,0 +1,32 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/firestore-emulator/spikes/gate-003-router-perf"
+
+// Values
+pub fn now_ns() -> Int64
+
+pub fn unlink_unix_socket(String) -> Unit
+
+// Errors
+
+// Types and methods
+pub struct UnixConn {
+  // private fields
+}
+pub fn UnixConn::close(Self) -> Unit
+pub async fn UnixConn::connect(String) -> Self
+pub async fn UnixConn::drop_exactly(Self, Int32) -> Unit
+pub async fn UnixConn::read_some(Self, max_len? : Int32) -> Bytes?
+pub async fn UnixConn::write(Self, Bytes) -> Unit
+pub async fn UnixConn::write_once(Self, Bytes, offset~ : Int32, len~ : Int32) -> Int32
+
+pub struct UnixListener {
+  path : String
+  // private fields
+}
+pub async fn UnixListener::accept(Self) -> UnixConn
+pub fn UnixListener::close(Self) -> Unit
+pub fn UnixListener::listen(String, backlog? : Int32) -> Self raise
+
+// Type aliases
+
+// Traits

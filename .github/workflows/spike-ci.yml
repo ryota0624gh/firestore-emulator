@@ -8,6 +8,7 @@ on:
       - "core/**"
       - "cmd/**"
       - "spikes/gate-001-moonrpc-listen/**"
+      - "spikes/gate-003-router-perf/**"
       - "spikes/gate-004-moonbit-client/**"
       - ".github/workflows/spike-ci.yml"
   push:
@@ -17,6 +18,7 @@ on:
       - "core/**"
       - "cmd/**"
       - "spikes/gate-001-moonrpc-listen/**"
+      - "spikes/gate-003-router-perf/**"
       - "spikes/gate-004-moonbit-client/**"
       - ".github/workflows/spike-ci.yml"
   workflow_dispatch:
