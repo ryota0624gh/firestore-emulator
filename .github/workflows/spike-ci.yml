@@ -1,30 +1,41 @@
-name: Spike CI
+name: CI
 
 on:
   pull_request:
     types: [opened, reopened, ready_for_review]
     paths:
       - "moon.mod"
-      - "spikes/**"
+      - "core/**"
+      - "cmd/**"
+      - "spikes/gate-001-moonrpc-listen/**"
+      - "spikes/gate-003-router-perf/**"
+      - "spikes/gate-004-moonbit-client/**"
       - ".github/workflows/spike-ci.yml"
   push:
     branches: [main]
     paths:
       - "moon.mod"
-      - "spikes/**"
+      - "core/**"
+      - "cmd/**"
+      - "spikes/gate-001-moonrpc-listen/**"
+      - "spikes/gate-003-router-perf/**"
+      - "spikes/gate-004-moonbit-client/**"
       - ".github/workflows/spike-ci.yml"
   workflow_dispatch:
 
 concurrency:
-  group: spike-ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
+env:
+  MOONBIT_VERSION: 1.0.0-rc2+ca74ebe6d
+
 jobs:
   moonbit:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
@@ -32,31 +43,50 @@ jobs:
 
       - name: Install MoonBit
         run: |
-          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash -s -- "$MOONBIT_VERSION"
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
       - name: Cache MoonBit dependencies
         uses: actions/cache@v6
         with:
           path: .mooncakes
-          key: spike-mooncakes-${{ runner.os }}-${{ hashFiles('moon.mod') }}
+          key: ci-mooncakes-${{ runner.os }}-${{ hashFiles('moon.mod') }}
           restore-keys: |
-            spike-mooncakes-${{ runner.os }}-
+            ci-mooncakes-${{ runner.os }}-
 
-      - name: Check
+      - name: Resolve dependencies
         run: |
           moon version --all
           moon update
+
+      - name: Check
+        run: |
+          start=$(date +%s)
           moon check --target native --deny-warn
+          echo "moon check duration_seconds=$(( $(date +%s) - start ))"
 
-      - name: Test GATE-001 spike
-        run: moon test --target native -p ryota0624gh/firestore-emulator/spikes/gate-001-moonrpc-listen
+      - name: Build native binary
+        run: |
+          start=$(date +%s)
+          moon build --target native
+          echo "moon build duration_seconds=$(( $(date +%s) - start ))"
 
-      - name: Test GATE-003 spike
-        run: moon test --target native -p ryota0624gh/firestore-emulator/spikes/gate-003-router-perf
+      - name: Test
+        run: |
+          start=$(date +%s)
+          moon test
+          echo "moon test duration_seconds=$(( $(date +%s) - start ))"
 
-      - name: Test GATE-004 spike
-        run: moon test --target native -p ryota0624gh/firestore-emulator/spikes/gate-004-moonbit-client
+      - name: Smoke test router and worker entry points
+        run: |
+          exe="$PWD/_build/native/debug/build/cmd/firestore-emulator/firestore-emulator.exe"
+          test "$($exe router)" = "mode=router status=entrypoint-initialized"
+          test "$($exe worker 0)" = "mode=worker worker-id=0 status=entrypoint-initialized"
+          if "$exe" invalid >/tmp/firestore-emulator-out 2>/tmp/firestore-emulator-err; then
+            echo "invalid mode unexpectedly succeeded"
+            exit 1
+          fi
+          grep -F "expected 'router' or 'worker <worker-id>'" /tmp/firestore-emulator-err
 
       - name: Generated interfaces and formatting are clean
         run: |
