@@ -1,2 +1,76 @@
 # firestore-emulator
-Firestore emulator with database branches and deterministic failure simulation (MoonBit)
+
+Firestore emulator with database branches and deterministic failure simulation,
+implemented in MoonBit.
+
+Status: design phase. No implementation yet; see issues for the plan and
+feasibility gates.
+
+## Concept
+
+Two headline features:
+
+1. **Database branches for parallel tests.** Many test suites write to the
+   same host and database name, initialize data per test, and therefore run
+   fully serially. This emulator lets each test run against an isolated
+   branch forked copy-on-write from a frozen `main` baseline, selected by the
+   `x-emulator-branch` gRPC metadata header. Host, port, project, and
+   database name stay identical for every test.
+2. **Deterministic reproduction of Firestore failure modes.**
+   Deterministic simulation (virtual clock, seeded randomness, operation-log
+   replay), fault injection (ABORTED / UNAVAILABLE / delay / disconnect /
+   failure immediately before or after commit), a production-strict mode
+   (composite-index requirements, limits, optimistic transaction contention),
+   and delivery integration (Eventarc-style at-least-once delivery with
+   duplicate, reorder, and ack-deadline redelivery injection).
+
+Compatibility with the official emulator is the entry ticket, not the
+differentiator.
+
+## Decisions (2026-12-15)
+
+- Generic, publishable drop-in emulator (not framework-specific).
+- First client path: server-side gRPC (Admin-style). The first real client
+  is a custom Dart server client built on the official grpc-dart, which can
+  attach metadata via `CallOptions` or an interceptor.
+- Implementation language: **MoonBit, single language**. Parallelism comes
+  from a process pool, not threads (MoonBit's async runtime is
+  single-threaded; branch-level parallelism is a core requirement).
+- Architecture: one binary with router and worker modes.
+  - Router: terminates gRPC via moonrpc, reads `x-emulator-branch`, forwards
+    protobuf bytes without decoding to the assigned worker.
+  - Workers: the binary re-executes itself, one worker per CPU core. Each
+    worker is a single-threaded deterministic core serving its assigned
+    branches serially. Branch-to-worker affinity is fixed at creation.
+  - Router scaling path if needed: SO_REUSEPORT router processes with
+    deterministic branch-to-worker hashing.
+- Branches:
+  - `main` is seed-only. Seed is loaded (SDK writes and/or file import),
+    then frozen; writes to frozen `main` are errors.
+  - Branch creation: both lazy (first use of a header value forks from the
+    frozen `main` snapshot) and explicit via a control API (parent branch,
+    fixed seed, fault rules, TTL). A strict mode can require explicit
+    creation.
+  - Virtual clock, seed, fault rules, listener delivery, and Eventarc
+    delivery are scoped per branch.
+  - No merge or promotion; branches are disposable.
+- Determinism scope is per branch. Branches are independent, so workers run
+  in parallel without breaking per-branch replay.
+
+## Feasibility gates (before committing to the architecture)
+
+1. moonrpc can push Listen stream messages triggered by other clients'
+   writes (custom driver if built-in handler shapes do not fit).
+2. `google.firestore.v1` protobuf definitions generate usable MoonBit code
+   (oneof, map, wrapper types), e.g. via protoc-gen-mbt.
+3. Router forwarding + worker pool throughput under 32 parallel branches
+   (mixed CRUD/query, p99 latency), compared with the official emulator.
+4. The custom Dart client connects over plaintext gRPC and branch selection
+   via metadata header works end to end.
+
+## Non-goals for v0.1
+
+- Security Rules evaluation (Admin-style path bypasses rules).
+- Web SDK / WebChannel.
+- Aggregation queries, Enterprise edition features.
+- Billing/cost visibility.
