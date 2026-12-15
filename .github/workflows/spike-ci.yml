@@ -46,6 +46,7 @@ jobs:
       - name: Check
         run: |
           moon version --all
+          moon update
           moon check --target native --deny-warn
 
       - name: Test GATE-001 spike
