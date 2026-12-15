@@ -1,0 +1,1 @@
+{"workers":8,"clients":32,"measured_requests_per_client":2000,"payload_size":512,"total_requests":64000,"elapsed_ms":1551,"throughput_rps":41256.43630059353,"p50_us":497.931,"p99_us":2760.86}

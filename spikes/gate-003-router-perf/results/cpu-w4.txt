@@ -1,0 +1,8 @@
+benchmark: moonbit router + 4 workers, 32 clients, 320000 requests, 512-byte payload
+result: {"clients":32,"total_requests":320000,"elapsed_ms":3535,"throughput_rps":90498.14807417848,"p50_us":340.14,"p99_us":440.304}
+worker pid=20420 cpu_percent=98.4
+worker pid=20421 cpu_percent=98.1
+worker pid=20422 cpu_percent=98.1
+worker pid=20424 cpu_percent=98.1
+router pid=20428 cpu_percent=98.7
+note: CPU saturation includes the deliberate cooperative-polling AF_UNIX shim used because moonbitlang/async 0.22.11 has no public AF_UNIX API; it must not be read as production epoll efficiency.
