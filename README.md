@@ -70,12 +70,15 @@ The single binary entry point is `cmd/firestore-emulator`:
 
 ```sh
 moon run cmd/firestore-emulator --target native -- router
-moon run cmd/firestore-emulator --target native -- worker 0
+moon run cmd/firestore-emulator --target native -- router --listen 127.0.0.1:8080 --workers 4
 ```
 
-CORE-001 scope stops at validated mode dispatch. The router does not terminate
-gRPC yet, and worker processes do not establish IPC yet; those are CORE-002
-and later issues.
+The router terminates plaintext gRPC with moonrpc, selects a fixed worker for
+each `x-emulator-branch` value, and forwards opaque protobuf message bytes over
+Unix domain sockets with length-prefixed framing. Workers are re-executions of
+the same binary and are restarted after abnormal exits. Firestore document
+dispatch is implemented by CORE-003 and later issues; until then non-debug
+Firestore RPCs terminate as UNIMPLEMENTED after exercising the same IPC path.
 
 ## Feasibility gates (before committing to the architecture)
 

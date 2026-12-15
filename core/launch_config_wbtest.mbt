@@ -58,10 +58,10 @@ test "unknown mode is rejected" {
 test "launch config description includes the selected mode" {
   assert_eq(
     parse_launch_args(["router"]).describe(),
-    "mode=router status=entrypoint-initialized",
+    "mode=router listen=127.0.0.1:8080 workers=0 socket-dir=",
   )
   assert_eq(
     parse_launch_args(["worker", "3"]).describe(),
-    "mode=worker worker-id=3 status=entrypoint-initialized",
+    "mode=worker worker-id=3 socket=/tmp/firestore-emulator-worker-3.sock",
   )
 }

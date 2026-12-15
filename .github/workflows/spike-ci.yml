@@ -77,11 +77,34 @@ jobs:
           moon test
           echo "moon test duration_seconds=$(( $(date +%s) - start ))"
 
-      - name: Smoke test router and worker entry points
+      - name: Smoke test router/worker IPC, affinity, and restart
         run: |
+          set -euo pipefail
           exe="$PWD/_build/native/debug/build/cmd/firestore-emulator/firestore-emulator.exe"
-          test "$($exe router)" = "mode=router status=entrypoint-initialized"
-          test "$($exe worker 0)" = "mode=worker worker-id=0 status=entrypoint-initialized"
+          dir="$(mktemp -d /tmp/firestore-emulator-core002.XXXXXX)"
+          port="$(python3 - <<'PY'
+          import socket
+          with socket.socket() as s:
+              s.bind(("127.0.0.1", 0))
+              print(s.getsockname()[1])
+          PY
+          )"
+          router_pid=""
+          cleanup() {
+            if [ -n "$router_pid" ]; then
+              kill "$router_pid" 2>/dev/null || true
+              wait "$router_pid" 2>/dev/null || true
+            fi
+            for pid_file in "$dir"/worker-*.pid; do
+              [ -f "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null || true
+            done
+            rm -rf "$dir"
+          }
+          trap cleanup EXIT
+          "$exe" router --listen "127.0.0.1:$port" --workers 2 --socket-dir "$dir" >"$dir/router.log" 2>&1 &
+          router_pid=$!
+          "$exe" core002-smoke "127.0.0.1:$port" "$dir"
+          "$exe" --help | grep -F "router [--listen host:port]"
           if "$exe" invalid >/tmp/firestore-emulator-out 2>/tmp/firestore-emulator-err; then
             echo "invalid mode unexpectedly succeeded"
             exit 1

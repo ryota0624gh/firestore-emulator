@@ -1,0 +1,657 @@
+///|
+pub let debug_echo_path : String = "/firestore.emulator.Debug/Echo"
+
+///|
+let firestore_rpc_paths : Array[String] = [
+  "/google.firestore.v1.Firestore/GetDocument", "/google.firestore.v1.Firestore/CreateDocument",
+  "/google.firestore.v1.Firestore/UpdateDocument", "/google.firestore.v1.Firestore/DeleteDocument",
+  "/google.firestore.v1.Firestore/BatchGetDocuments", "/google.firestore.v1.Firestore/BeginTransaction",
+  "/google.firestore.v1.Firestore/Commit", "/google.firestore.v1.Firestore/Rollback",
+  "/google.firestore.v1.Firestore/RunQuery", "/google.firestore.v1.Firestore/RunAggregationQuery",
+  "/google.firestore.v1.Firestore/PartitionQuery", "/google.firestore.v1.Firestore/Write",
+  "/google.firestore.v1.Firestore/Listen", "/google.firestore.v1.Firestore/ListDocuments",
+  "/google.firestore.v1.Firestore/ListCollectionIds", "/google.firestore.v1.Firestore/BatchWrite",
+  debug_echo_path,
+]
+
+///|
+async fn read_h2_frame(conn : &@io.Reader) -> @http2.Frame {
+  let head = conn.read_exactly(9)
+  let hdr = @http2.FrameHeader::decode(head)
+  let payload = if hdr.length > 0 { conn.read_exactly(hdr.length) } else { b"" }
+  let buf = @buffer.Buffer()
+  buf.write_bytesview(head[:])
+  buf.write_bytesview(payload[:])
+  let (frame, _) = @http2.decode(buf.to_bytes())
+  frame
+}
+
+///|
+async fn write_h2_frames(
+  conn : &@io.Writer,
+  frames : Array[@http2.Frame],
+) -> Unit {
+  for frame in frames {
+    conn.write(frame.encode())
+  }
+}
+
+///|
+priv struct Live {
+  conn : @tcp.Conn
+  engine : @moonrpc.H2Server
+  writes : @async.Mutex
+  proxies : Map[Int32, ProxyStream]
+}
+
+///|
+async fn send_frames(live : Live, frames : Array[@http2.Frame]) -> Unit {
+  if frames.length() == 0 {
+    return
+  }
+  live.writes.acquire()
+  defer live.writes.release()
+  write_h2_frames(live.conn, frames)
+}
+
+///|
+async fn send_end(
+  live : Live,
+  stream_id : Int32,
+  status : Int32,
+  message : String,
+) -> Unit {
+  if status != 0 {
+    match live.engine.streams.get(stream_id) {
+      Some(stream) => stream.ctx.fail(status, message)
+      None => ()
+    }
+  }
+  send_frames(live, live.engine.end(stream_id)) catch {
+    _ => ()
+  }
+}
+
+///|
+priv enum InboundEvent {
+  InboundMessage(Bytes)
+  InboundHalfClose
+  InboundCancel
+}
+
+///|
+priv struct ProxyStream {
+  stream_id : Int32
+  live : Live
+  path : String
+  branch : String
+  worker_id : Int32
+  deadline_millis : Int32?
+  metadata : Array[(Bytes, Bytes)]
+  inbound : @async.Queue[InboundEvent]
+  mut next_req_index : Int32
+  mut halfclose_sent : Bool
+  mut cancel_sent : Bool
+  mut finished : Bool
+}
+
+///|
+fn status_unavailable() -> Int32 {
+  @moonrpc.Status::code(Unavailable)
+}
+
+///|
+fn status_unimplemented() -> Int32 {
+  @moonrpc.Status::code(Unimplemented)
+}
+
+///|
+fn status_deadline_exceeded() -> Int32 {
+  @moonrpc.Status::code(DeadlineExceeded)
+}
+
+///|
+async fn forward_inbound(st : ProxyStream, conn : UnixConn) -> Unit {
+  for ;; {
+    let event = st.inbound.get() catch { _ => return }
+    match event {
+      InboundMessage(payload) => write_frame(conn, Message(payload))
+      InboundHalfClose => {
+        write_frame(conn, HalfClose)
+        return
+      }
+      InboundCancel => {
+        write_frame(conn, Cancel) catch {
+          _ => ()
+        }
+        return
+      }
+    }
+  }
+}
+
+///|
+async fn forward_responses(st : ProxyStream, conn : UnixConn) -> Unit {
+  for ;; {
+    let frame = read_frame(conn) catch {
+      _ => {
+        if !st.finished {
+          send_end(
+            st.live,
+            st.stream_id,
+            status_unavailable(),
+            "worker connection closed before the response completed",
+          )
+        }
+        return
+      }
+    }
+    match frame {
+      ResponseMessage(payload) =>
+        send_frames(st.live, st.live.engine.push(st.stream_id, [payload])) catch {
+          _ => return
+        }
+      ResponseEnd(status~, message~) => {
+        st.finished = true
+        send_end(st.live, st.stream_id, status, message)
+        return
+      }
+      _ => ()
+    }
+  }
+}
+
+///|
+async fn proxy_stream(server : RouterServer, st : ProxyStream) -> Unit {
+  defer st.live.proxies.remove(st.stream_id)
+  defer st.inbound.close()
+  let worker_path = server.worker_paths[st.worker_id.to_int()]
+  let conn = UnixConn::connect(worker_path) catch {
+    _ => {
+      st.finished = true
+      send_end(
+        st.live,
+        st.stream_id,
+        status_unavailable(),
+        "worker is unavailable",
+      )
+      return
+    }
+  }
+  defer conn.close()
+  let failed = try {
+    write_frame(
+      conn,
+      Open(
+        path=st.path,
+        branch=st.branch,
+        deadline_millis=st.deadline_millis,
+        metadata=st.metadata,
+      ),
+    )
+    @async.with_task_group(group => {
+      let reader = group.spawn(() => forward_responses(st, conn))
+      let forward = group.spawn(() => forward_inbound(st, conn))
+      reader.wait()
+      forward.cancel()
+    })
+    false
+  } catch {
+    _ => true
+  }
+  if failed && !st.finished {
+    st.finished = true
+    send_end(st.live, st.stream_id, status_unavailable(), "worker IPC failed")
+  }
+}
+
+///|
+async fn put_inbound(st : ProxyStream, event : InboundEvent) -> Unit {
+  st.inbound.put(event) catch {
+    _ => ()
+  }
+}
+
+///|
+async fn cancel_proxy(live : Live, stream_id : Int32) -> Unit {
+  match live.proxies.get(stream_id) {
+    Some(st) =>
+      if !st.cancel_sent && !st.finished {
+        st.cancel_sent = true
+        put_inbound(st, InboundCancel)
+      }
+    None => ()
+  }
+}
+
+///|
+fn branch_from_metadata(ctx : @moonrpc.RpcContext) -> String {
+  match ctx.metadata_get(b"x-emulator-branch") {
+    Some(value) => {
+      let branch = @utf8.decode_lossy(value[:])
+      if branch == "" {
+        "main"
+      } else {
+        branch
+      }
+    }
+    None => "main"
+  }
+}
+
+///|
+fn register_proxy_paths(engine : @moonrpc.H2Server) -> Unit {
+  for path in firestore_rpc_paths {
+    engine.register(path, _req => b"")
+  }
+}
+
+///|
+async fn scan_proxy_streams(
+  server : RouterServer,
+  live : Live,
+  group : @async.TaskGroup[Unit],
+) -> Unit {
+  let stream_ids : Array[Int32] = []
+  for stream_id, _stream in live.engine.streams {
+    stream_ids.push(stream_id)
+  }
+  for stream_id in stream_ids {
+    match live.engine.streams.get(stream_id) {
+      Some(stream) => {
+        if live.proxies.get(stream_id) is None && stream.headers_complete {
+          let branch = branch_from_metadata(stream.ctx)
+          let worker_id = server.affinity.assign(branch)
+          let metadata : Array[(Bytes, Bytes)] = []
+          for header in stream.ctx.metadata {
+            metadata.push((header.name, header.value))
+          }
+          let st = ProxyStream::{
+            stream_id,
+            live,
+            path: stream.path,
+            branch,
+            worker_id,
+            deadline_millis: stream.ctx.deadline_millis,
+            metadata,
+            inbound: @async.Queue(kind=Unbounded),
+            next_req_index: 0,
+            halfclose_sent: false,
+            cancel_sent: false,
+            finished: false,
+          }
+          live.proxies[stream_id] = st
+          group.spawn_bg(allow_failure=true, () => proxy_stream(server, st))
+        }
+        match live.proxies.get(stream_id) {
+          Some(st) => {
+            let start = st.next_req_index
+            let end = stream.req_msgs.length()
+            if end > start {
+              for index in start..<end {
+                put_inbound(st, InboundMessage(stream.req_msgs[index.to_int()]))
+              }
+              st.next_req_index = end
+            }
+            if stream.end_stream_recv && !st.halfclose_sent {
+              st.halfclose_sent = true
+              put_inbound(st, InboundHalfClose)
+            }
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+///|
+async fn drive_connection(
+  server : RouterServer,
+  live : Live,
+  group : @async.TaskGroup[Unit],
+) -> Unit {
+  let engine = live.engine
+  let preface = live.conn.read_exactly(@http2.preface.length())
+  if !@http2.has_preface(preface) {
+    return
+  }
+  send_frames(live, engine.preface())
+  group.spawn_bg(allow_failure=true, () => {
+    for ;; {
+      @async.sleep(10)
+      send_frames(live, engine.tick()) catch {
+        _ => return
+      }
+      for stream_id in engine.ended_streams() {
+        cancel_proxy(live, stream_id)
+      }
+      if engine.closing() || engine.goaway_received() {
+        return
+      }
+    }
+  })
+  for ;; {
+    let frame = read_h2_frame(live.conn) catch { _ => break }
+    let outbound = engine.feed(frame)
+    scan_proxy_streams(server, live, group)
+    send_frames(live, outbound) catch {
+      _ => break
+    }
+    ignore(engine.take_calls())
+    for stream_id in engine.ended_streams() {
+      cancel_proxy(live, stream_id)
+    }
+    if engine.closing() || engine.goaway_received() {
+      break
+    }
+  }
+  let ids : Array[Int32] = []
+  for stream_id, _proxy in live.proxies {
+    ids.push(stream_id)
+  }
+  for stream_id in ids {
+    cancel_proxy(live, stream_id)
+  }
+}
+
+///|
+/// Router state: worker endpoints and fixed branch affinity.
+pub struct RouterServer {
+  worker_paths : Array[String]
+  affinity : BranchAffinity
+  priv mut listener : @tcp.Listener?
+  priv mut next_conn : Int32
+}
+
+///|
+pub fn RouterServer::new(worker_paths : Array[String]) -> RouterServer raise {
+  if worker_paths.length() == 0 {
+    raise Failure::Failure("at least one worker is required")
+  }
+  RouterServer::{
+    worker_paths,
+    affinity: BranchAffinity::new(worker_paths.length()),
+    listener: None,
+    next_conn: 0,
+  }
+}
+
+///|
+pub async fn RouterServer::bind(
+  self : RouterServer,
+  host~ : String = "127.0.0.1",
+  port~ : Int32 = 0,
+) -> @socket.Addr {
+  let listener = @tcp.listen(host~, port~)
+  self.listener = Some(listener)
+  listener.addr()
+}
+
+///|
+pub async fn RouterServer::serve(self : RouterServer) -> Unit {
+  let listener = match self.listener {
+    Some(listener) => listener
+    None => @tcp.listen(host="127.0.0.1", port=0)
+  }
+  self.listener = Some(listener)
+  defer listener.close()
+  @async.with_task_group(group => {
+    for ;; {
+      let (conn, _addr) = listener.accept() catch { _ => continue }
+      let engine = @moonrpc.H2Server::new()
+      engine.set_clock(() => @async.now())
+      engine.concurrent()
+      register_proxy_paths(engine)
+      let id = self.next_conn
+      self.next_conn = id + 1
+      let live = Live::{
+        conn,
+        engine,
+        writes: @async.Mutex::Mutex(),
+        proxies: Map([]),
+      }
+      group.spawn_bg(allow_failure=true, () => {
+        defer conn.close()
+        drive_connection(self, live, group) catch {
+          _ => ()
+        }
+      })
+    }
+  })
+}
+
+///|
+fn parse_host_port(addr : String) -> (String, Int32) raise {
+  let parts = addr.split(":").map(part => part.to_owned()).collect()
+  if parts.length() != 2 {
+    raise Failure::Failure("listen address must be host:port")
+  }
+  let port = @string.parse_int(parts[1]) catch {
+    _ => raise Failure::Failure("listen port must be an integer")
+  }
+  (parts[0], port)
+}
+
+///|
+pub struct WorkerSupervisor {
+  restarts : Array[Int32]
+}
+
+///|
+pub fn WorkerSupervisor::new(worker_count : Int32) -> WorkerSupervisor {
+  let restarts : Array[Int32] = []
+  for _ in 0..<worker_count {
+    restarts.push(0)
+  }
+  WorkerSupervisor::{ restarts, }
+}
+
+///|
+pub fn WorkerSupervisor::restart_count(
+  self : WorkerSupervisor,
+  worker_id : Int32,
+) -> Int32 {
+  self.restarts[worker_id.to_int()]
+}
+
+///|
+fn worker_pid_path(socket_dir : String, worker_id : Int32) -> String {
+  socket_dir + "/worker-" + worker_id.to_string() + ".pid"
+}
+
+///|
+async fn supervise_worker(
+  group : @async.TaskGroup[Unit],
+  supervisor : WorkerSupervisor,
+  self_exe : String,
+  socket_dir : String,
+  worker_id : Int32,
+  socket_path : String,
+) -> Unit {
+  for ;; {
+    let process = @process.spawn(
+      group,
+      self_exe,
+      ["worker", worker_id.to_string(), socket_path],
+      no_wait=true,
+    )
+    @fs.write_file(
+      worker_pid_path(socket_dir, worker_id),
+      process.pid.to_string(),
+      create_mode=CreateOrTruncate,
+    )
+    let code = process.wait()
+    if code == 0 {
+      return
+    }
+    supervisor.restarts[worker_id.to_int()] = supervisor.restarts[worker_id.to_int()] +
+      1
+    eprintln(
+      "firestore-emulator: worker \{worker_id} exited with \{code}; restarting",
+    )
+    @async.sleep(100)
+  }
+}
+
+///|
+pub async fn wait_unix_ready(path : String) -> Unit {
+  for _ in 0..<200 {
+    let connected = try {
+      let conn = UnixConn::connect(path)
+      conn.close()
+      true
+    } catch {
+      _ => false
+    }
+    if connected {
+      return
+    }
+    @async.sleep(10)
+  }
+  raise Failure::Failure("Unix listener did not become ready: \{path}")
+}
+
+///|
+pub async fn run_router(
+  listen_addr : String,
+  worker_count : Int32,
+  socket_dir : String,
+) -> Unit {
+  let workers = if worker_count <= 0 { cpu_count() } else { worker_count }
+  if workers <= 0 {
+    raise Failure::Failure("worker count must be positive")
+  }
+  @fs.mkdir(socket_dir, recursive=true, allow_exist=true)
+  let self_exe = @env.args()[0]
+  @async.with_task_group(group => {
+    let supervisor = WorkerSupervisor::new(workers)
+    let worker_paths : Array[String] = []
+    for i in 0..<workers {
+      worker_paths.push(socket_dir + "/worker-" + i.to_string() + ".sock")
+    }
+    for i in 0..<workers {
+      group.spawn_bg(allow_failure=true, () => {
+        supervise_worker(
+          group,
+          supervisor,
+          self_exe,
+          socket_dir,
+          i,
+          worker_paths[i.to_int()],
+        )
+      })
+    }
+    for path in worker_paths {
+      wait_unix_ready(path)
+    }
+    let server = RouterServer::new(worker_paths)
+    let (host, port) = parse_host_port(listen_addr)
+    let bound = server.bind(host~, port~)
+    println(
+      "mode=router status=serving listen=\{bound} workers=\{workers} socket-dir=\{socket_dir}",
+    )
+    server.serve()
+  })
+}
+
+///|
+fn deadline_expired(deadline_millis : Int32?, started : Int64) -> Bool {
+  match deadline_millis {
+    Some(value) => @async.now() - started >= value.to_int64()
+    None => false
+  }
+}
+
+///|
+async fn write_end(conn : UnixConn, status : Int32, message : String) -> Unit {
+  write_frame(conn, ResponseEnd(status~, message~))
+}
+
+///|
+fn debug_echo_response(
+  worker_id : Int32,
+  branch : String,
+  deadline_millis : Int32?,
+  payload : Bytes,
+) -> Bytes {
+  let deadline = deadline_millis.unwrap_or(-1)
+  let buf = @buffer.Buffer()
+  buf.write_string_utf8(
+    "worker=" +
+    worker_id.to_string() +
+    "\nbranch=" +
+    branch +
+    "\ndeadline=" +
+    deadline.to_string() +
+    "\npayload=",
+  )
+  buf.write_bytesview(payload[:])
+  buf.to_bytes()
+}
+
+///|
+async fn worker_connection(conn : UnixConn, worker_id : Int32) -> Unit {
+  defer conn.close()
+  let first = read_frame(conn) catch { _ => return }
+  match first {
+    Open(path~, branch~, deadline_millis~, ..) => {
+      let started = @async.now()
+      for ;; {
+        if deadline_expired(deadline_millis, started) {
+          write_end(conn, status_deadline_exceeded(), "deadline exceeded") catch {
+            _ => ()
+          }
+          return
+        }
+        let frame = read_frame(conn) catch { _ => return }
+        match frame {
+          Message(payload) =>
+            if path == debug_echo_path {
+              write_frame(
+                conn,
+                ResponseMessage(
+                  debug_echo_response(
+                    worker_id, branch, deadline_millis, payload,
+                  ),
+                ),
+              )
+            }
+          HalfClose => {
+            if path == debug_echo_path {
+              write_end(conn, 0, "")
+            } else {
+              write_end(
+                conn,
+                status_unimplemented(),
+                "Firestore request dispatch is implemented by CORE-003 and later issues",
+              )
+            }
+            return
+          }
+          Cancel => return
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
+pub async fn run_worker(worker_id : Int32, socket_path : String) -> Unit {
+  let listener = UnixListener::listen(socket_path)
+  defer listener.close()
+  println(
+    "mode=worker worker-id=\{worker_id} status=serving socket=\{socket_path}",
+  )
+  @async.with_task_group(group => {
+    for ;; {
+      let conn = listener.accept()
+      group.spawn_bg(allow_failure=true, () => {
+        worker_connection(conn, worker_id)
+      })
+    }
+  })
+}
