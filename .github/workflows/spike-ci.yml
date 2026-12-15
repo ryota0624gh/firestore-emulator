@@ -9,7 +9,7 @@ on:
       - "cmd/**"
       - "spikes/gate-001-moonrpc-listen/**"
       - "spikes/gate-004-moonbit-client/**"
-      - ".github/workflows/ci.yml"
+      - ".github/workflows/spike-ci.yml"
   push:
     branches: [main]
     paths:
@@ -18,7 +18,7 @@ on:
       - "cmd/**"
       - "spikes/gate-001-moonrpc-listen/**"
       - "spikes/gate-004-moonbit-client/**"
-      - ".github/workflows/ci.yml"
+      - ".github/workflows/spike-ci.yml"
   workflow_dispatch:
 
 concurrency:
