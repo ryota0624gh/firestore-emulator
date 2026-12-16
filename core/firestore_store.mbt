@@ -267,10 +267,7 @@ fn DocumentStore::reset_main_to_seed_baseline(self : DocumentStore) -> Unit {
 }
 
 ///|
-fn DocumentStore::set_main_frozen(
-  self : DocumentStore,
-  frozen : Bool,
-) -> Unit {
+fn DocumentStore::set_main_frozen(self : DocumentStore, frozen : Bool) -> Unit {
   self.main_frozen = frozen
 }
 
