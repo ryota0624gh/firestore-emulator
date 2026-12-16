@@ -31,20 +31,6 @@ pub fn LaunchConfig::describe(Self) -> String
 pub(all) enum Mode {
   Router
   Worker
-  RouterWorkerSmoke
-  DocumentCrudSmoke
-  StructuredQuerySmoke
-  TransactionIsolationSmoke
-  TimestampPrecisionSmoke
-  BranchSeedFreezeSmoke
-  BranchControlLifecycleSmoke
-  BranchRestartRecoverySmoke
-  DeterministicSimulationSmoke
-  FaultInjectionSmoke
-  ListenWriteStreamsSmoke
-  ProductionStrictProfileSmoke
-  SeedImportExportSmoke
-  DeterministicRestartReplaySmoke
 }
 
 // Type aliases
