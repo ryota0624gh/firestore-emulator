@@ -141,6 +141,32 @@ against that shape. Cursor position, offset, and limit are intentionally not
 part of the conflict shape, so those pagination forms conservatively use the
 same filter/order-key shape.
 
+Read-write transactions use a first-read snapshot rather than a
+BeginTransaction snapshot. BeginTransaction allocates the token, and the first
+transactional GetDocument, BatchGetDocuments, ListDocuments, or RunQuery
+materializes the branch snapshot at that read. A write committed after Begin
+but before the first read is visible; a write committed after the first read
+is invisible to later reads in the same transaction. Conflict tracking moves
+to the first-read revision when the snapshot is materialized. A transaction
+that performs no reads keeps its Begin revision, so blind write-write
+conflicts still abort. The official emulator v1.22.0 additionally shows
+pessimistic lock-like behavior after the first read, while this emulator keeps
+the production-oriented optimistic concurrency decision from CORE-005: the
+outside write succeeds and the conflicting transaction fails at Commit with
+ABORTED. Production documentation describes serializable isolation by commit
+time. The first-read snapshot is the emulator's implementation of that rule
+for raw transactions: optimistic validation rejects changes to read documents
+and query shapes before Commit, so a successful transaction's first-read
+contents are the versions still current at its logical commit position; it is
+not a BeginTransaction snapshot. Transactional ListDocuments treats the scanned
+collection shape as read and conservatively ignores page boundaries and ordering
+for phantom conflict detection: a post-snapshot create, update, or delete that
+could affect that scanned shape aborts Commit. BatchGetDocuments and
+GetDocument track their explicitly requested document names, including missing
+reads. BatchGetDocuments response `read_time` is the requested timestamp for a
+direct `read_time` read and the transaction snapshot time for a transactional
+read; strong reads use the RPC's virtual-clock time.
+
 ## Branch control API
 
 The emulator exposes an emulator-local unary gRPC service,

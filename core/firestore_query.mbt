@@ -1510,7 +1510,9 @@ pub async fn DocumentStore::run_query(
     }
     @firestore.RunQueryRequest_ConsistencySelector::Transaction(token) => {
       let (snapshot, active_transaction) = self.transaction_snapshot(
-        branch, token,
+        branch,
+        token,
+        Some(now_millis),
       )
       require_transaction_database(active_transaction, database_name)
       transaction = Some(active_transaction)
@@ -1522,14 +1524,15 @@ pub async fn DocumentStore::run_query(
       begin_request.database = database_name
       begin_request.options = Some(run_query_new_transaction_options(options))
       let begun = self.begin_transaction(branch, begin_request, now_millis)
-      let active_transaction = self.require_transaction(
+      let (snapshot, active_transaction) = self.transaction_snapshot(
         branch,
         begun.transaction,
+        Some(now_millis),
       )
       transaction = Some(active_transaction)
       response_transaction = begun.transaction
       read_time = active_transaction.snapshot_time
-      active_transaction.snapshot_documents
+      snapshot
     }
   }
   let parent_parts = split_resource_name(request.parent)

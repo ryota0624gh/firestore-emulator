@@ -958,6 +958,13 @@ pub fn DocumentStore::encode_branch_state(
       },
     )
     buf.write_int64_be(transaction.sequence)
+    buf.write_byte(
+      if transaction.snapshot_initialized {
+        b'\x01'
+      } else {
+        b'\x00'
+      },
+    )
     buf.write_int64_be(transaction.snapshot_revision)
     buf.write_int64_be(transaction.snapshot_time.seconds)
     buf.write_int_be(transaction.snapshot_time.nanos)
@@ -984,6 +991,13 @@ pub fn DocumentStore::encode_branch_state(
     buf.write_int_be(write_names.length())
     for name in write_names {
       sim_write_len_string(buf, name)
+    }
+
+    buf.write_int_be(transaction.list_reads.length())
+    for list_read in transaction.list_reads {
+      sim_write_len_string(buf, list_read.parent)
+      sim_write_len_string(buf, list_read.collection_id)
+      buf.write_byte(if list_read.show_missing { b'\x01' } else { b'\x00' })
     }
 
     buf.write_int_be(transaction.query_reads.length())

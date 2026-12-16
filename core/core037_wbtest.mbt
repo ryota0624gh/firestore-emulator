@@ -67,7 +67,7 @@ async test "read-only transaction query reads the transaction snapshot" {
 }
 
 ///|
-async test "read-write transaction query snapshot stays stable" {
+async test "read-write transaction query snapshot starts at first read and stays stable" {
   let store = DocumentStore::new()
   core037_create_user(store, "branch-a", "alice", 1000L)
   let transaction = store.begin_transaction(
@@ -76,7 +76,7 @@ async test "read-write transaction query snapshot stays stable" {
     2000L,
   )
   core037_create_user(store, "branch-a", "bob", 2500L)
-  let responses = store.run_query(
+  let first = store.run_query(
     "branch-a",
     core037_run_users(
       @firestore.RunQueryRequest_ConsistencySelector::Transaction(
@@ -85,7 +85,33 @@ async test "read-write transaction query snapshot stays stable" {
     ),
     3000L,
   )
-  assert_eq(core004_names(responses), [core003_alice()])
+  assert_eq(core004_names(first), [core003_alice(), core004_user_name("bob")])
+
+  core037_create_user(store, "branch-a", "carol", 3500L)
+  let second = store.run_query(
+    "branch-a",
+    core037_run_users(
+      @firestore.RunQueryRequest_ConsistencySelector::Transaction(
+        transaction.transaction,
+      ),
+    ),
+    3600L,
+  )
+  assert_eq(core004_names(second), [core003_alice(), core004_user_name("bob")])
+  expect_status_error(
+    () => {
+      ignore(
+        store.commit_documents(
+          "branch-a",
+          core005_commit(transaction.transaction, [
+            core005_score_write(core003_alice(), 2L),
+          ]),
+          4000L,
+        ),
+      )
+    },
+    @moonrpc.Status::Aborted,
+  )
 }
 
 ///|
