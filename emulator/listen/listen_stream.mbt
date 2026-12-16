@@ -4,12 +4,6 @@
 /// revisions; Write stream tokens bind the stream ID to a branch revision.
 
 ///|
-pub let listen_stream_path : String = "/google.firestore.v1.Firestore/Listen"
-
-///|
-pub let write_stream_path : String = "/google.firestore.v1.Firestore/Write"
-
-///|
 priv struct RevisionChange {
   name : String
   revision : Int64
@@ -91,7 +85,7 @@ pub fn ListenRegistry::close_client(self : ListenRegistry, id : Int32) -> Unit {
 }
 
 ///|
-fn[T : @protobuf.Write] encode_stream_proto(message : T) -> Bytes raise {
+pub fn[T : @protobuf.Write] encode_stream_proto(message : T) -> Bytes raise {
   let writer = @buffer.Buffer()
   @protobuf.Write::write(message, writer)
   writer.to_bytes()
@@ -110,7 +104,7 @@ fn decode_listen_request(payload : Bytes) -> @firestore.ListenRequest raise {
 }
 
 ///|
-fn decode_write_stream_request(
+pub fn decode_write_stream_request(
   payload : Bytes,
 ) -> @firestore.WriteRequest raise {
   decode_stream_proto(payload) catch {
@@ -314,7 +308,7 @@ async fn evaluate_query_target(
   let responses = store.run_query(
     branch,
     request,
-    store.branch_clock_millis(branch),
+    store.branch(branch).clock_millis,
   )
   let documents : Map[String, @firestore.Document] = Map([])
   let ordered_names : Array[String] = []
@@ -961,7 +955,7 @@ pub async fn publish_listen_branch(
 }
 
 ///|
-fn DocumentStore::apply_write_stream_request(
+pub fn apply_write_stream_request(
   self : DocumentStore,
   branch : String,
   request : @firestore.WriteRequest,

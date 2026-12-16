@@ -176,14 +176,14 @@ async test "explicit seed is recorded and used by operation log replay" {
     document_crud_smoke_encode(deterministic_simulation_create_request("")),
   )
   assert_eq(created.status, 0)
-  let log = store.operation_log(branch)
+  let log = operation_log(store, branch)
   assert_eq(log.seed, 77L)
-  let state_before = store.encode_branch_state(branch)
+  let state_before = encode_branch_state(store, branch)
 
   let replay_store = DocumentStore::new()
-  let replayed = replay_store.replay_operation_log(log)
+  let replayed = replay_operation_log(replay_store, log)
   assert_eq(replayed, log.entries)
-  assert_eq(replay_store.encode_branch_state(branch), state_before)
+  assert_eq(encode_branch_state(replay_store, branch), state_before)
 }
 
 ///|
@@ -298,8 +298,8 @@ async test "scenario fault rules evaluate before branch-scoped rules determinist
   assert_eq(second.status, @moonrpc.Status::Unavailable.code())
   assert_eq(third.status, @moonrpc.Status::NotFound.code())
 
-  let log = store.operation_log(branch)
-  let replayed = store.replay_operation_log(log)
+  let log = operation_log(store, branch)
+  let replayed = replay_operation_log(store, log)
   assert_eq(replayed, log.entries)
 }
 

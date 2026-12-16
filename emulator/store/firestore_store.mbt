@@ -3,99 +3,14 @@
 /// RPC dispatch for CORE-003 document operations.
 
 ///|
-priv struct DocumentRevision {
-  revision : Int64
-  timestamp : @wellknown.Timestamp
-  document : @firestore.Document?
-}
-
-///|
-priv struct CompositeIndexState {
-  collection_id : String
-  all_descendants : Bool
-  fields : Array[CompositeIndexField]
-  ready_millis : Int64
-}
-
-///|
-priv struct BranchDocuments {
-  mut documents : Map[String, @firestore.Document]
-  mut next_auto_id : Int64
-  mut revision : Int64
-  mut document_revisions : Map[String, Int64]
-  mut history : Map[String, Array[DocumentRevision]]
-  mut copy_on_write : Bool
-  mut rng_state : Int64
-  mut initial_seed : Int64
-  mut clock_millis : Int64
-  mut pitr_enabled_at_millis : Int64?
-  mut next_transaction_id : Int64
-  mut operation_log : Array[OperationLogEntry]
-  mut replaying_operation_log : Bool
-  mut fault_rng_state : Int64
-  mut fault_rules : Array[FaultRule]
-  mut fault_hits : Array[Int64]
-  mut hot_write_times : Map[String, Array[Int64]]
-  mut composite_indexes : Map[String, CompositeIndexState]
-  mut rpc_lock : @async.Mutex
-  mut replay_baseline_kind : OperationLogBaselineKind
-  mut replay_baseline_fingerprint : String
-  mut replay_baseline_snapshot : Bytes
-}
-
-///|
-priv enum TransactionMode {
-  ReadWrite
-  ReadOnly
-}
-
-///|
-priv struct TransactionQueryRead {
-  parent_parts : Array[String]
-  selector : @firestore.StructuredQuery_CollectionSelector
-  query : @firestore.StructuredQuery
-  orders : Array[QueryOrderSpec]
-}
-
-///|
-priv struct TransactionQueryConflictWindow {
-  bounded : Bool
-  boundary_keys : Array[@firestore.Value]
-}
-
-///|
-priv struct TransactionListRead {
-  parent : String
-  collection_id : String
-  show_missing : Bool
-}
-
-///|
-priv struct TransactionState {
-  database : String
-  branch : String
-  mode : TransactionMode
-  sequence : Int64
-  mut snapshot_revision : Int64
-  mut snapshot_time : @wellknown.Timestamp
-  mut snapshot_documents : Map[String, @firestore.Document]
-  mut snapshot_initialized : Bool
-  read_names : Map[String, Bool]
-  write_names : Map[String, Bool]
-  query_reads : Array[TransactionQueryRead]
-  list_reads : Array[TransactionListRead]
-  mut active : Bool
-}
-
-///|
-pub struct DocumentStore {
-  priv branches : Map[String, BranchDocuments]
-  priv transactions : Map[String, TransactionState]
-  priv mut main_frozen : Bool
-  priv mut main_seed_baseline : BranchDocuments?
-  priv fault_rules : Array[FaultRule]
-  priv mut production_strict : Bool
-  priv mut pitr_enabled : Bool
+pub(all) struct DocumentStore {
+  branches : Map[String, BranchDocuments]
+  transactions : Map[String, TransactionState]
+  mut main_frozen : Bool
+  mut main_seed_baseline : BranchDocuments?
+  fault_rules : Array[FaultRule]
+  mut production_strict : Bool
+  mut pitr_enabled : Bool
 }
 
 ///|
@@ -158,7 +73,7 @@ pub fn DocumentStore::is_pitr_enabled(self : DocumentStore) -> Bool {
 }
 
 ///|
-fn initial_pitr_enabled_at(enabled : Bool, clock_millis : Int64) -> Int64? {
+pub fn initial_pitr_enabled_at(enabled : Bool, clock_millis : Int64) -> Int64? {
   if enabled {
     Some(clock_millis)
   } else {
@@ -167,7 +82,7 @@ fn initial_pitr_enabled_at(enabled : Bool, clock_millis : Int64) -> Int64? {
 }
 
 ///|
-fn DocumentStore::branch(
+pub fn DocumentStore::branch(
   self : DocumentStore,
   branch : String,
 ) -> BranchDocuments {
@@ -248,129 +163,12 @@ fn DocumentStore::branch(
 }
 
 ///|
-/// Copy only the document map ownership. Stored documents are immutable after
-/// being written: update paths replace them with a new Document value instead
-/// of mutating the stored value in place. Branch baselines, MVCC snapshots,
-/// and transaction snapshots can therefore share the same document values.
-fn share_documents(
-  documents : Map[String, @firestore.Document],
-) -> Map[String, @firestore.Document] {
-  let copied : Map[String, @firestore.Document] = Map([])
-  for name, document in documents {
-    copied[name] = document
-  }
-  copied
-}
-
-///|
-fn clone_document_revisions(
-  revisions : Map[String, Int64],
-) -> Map[String, Int64] {
-  let cloned : Map[String, Int64] = Map([])
-  for name, revision in revisions {
-    cloned[name] = revision
-  }
-  cloned
-}
-
-///|
-fn clone_history(
-  history : Map[String, Array[DocumentRevision]],
-) -> Map[String, Array[DocumentRevision]] {
-  let cloned : Map[String, Array[DocumentRevision]] = Map([])
-  for name, revisions in history {
-    let copied : Array[DocumentRevision] = []
-    for revision in revisions {
-      copied.push(revision)
-    }
-    cloned[name] = copied
-  }
-  cloned
-}
-
-///|
-fn clone_hot_write_times(
-  times : Map[String, Array[Int64]],
-) -> Map[String, Array[Int64]] {
-  let cloned : Map[String, Array[Int64]] = Map([])
-  for name, values in times {
-    cloned[name] = values.copy()
-  }
-  cloned
-}
-
-///|
-fn clone_composite_index_state(
-  state : CompositeIndexState,
-) -> CompositeIndexState {
-  CompositeIndexState::{
-    collection_id: state.collection_id,
-    all_descendants: state.all_descendants,
-    fields: clone_index_fields(state.fields),
-    ready_millis: state.ready_millis,
-  }
-}
-
-///|
-fn clone_composite_indexes(
-  indexes : Map[String, CompositeIndexState],
-) -> Map[String, CompositeIndexState] {
-  let cloned : Map[String, CompositeIndexState] = Map([])
-  for name, index in indexes {
-    cloned[name] = clone_composite_index_state(index)
-  }
-  cloned
-}
-
-///|
-/// Copy index definitions into a newly created branch and start their
-/// deterministic build anew on that branch clock. Branch inheritance is an
-/// emulator-local copy operation rather than a production Firestore concept;
-/// rebuilding avoids depending on the parent branch clock, which is not part of
-/// the immutable document baseline and would make replay sensitive to unrelated
-/// parent virtual-time advances.
-fn inherit_composite_indexes(
-  indexes : Map[String, CompositeIndexState],
-  child_clock_millis : Int64,
-) -> Map[String, CompositeIndexState] {
-  let inherited : Map[String, CompositeIndexState] = Map([])
-  for name, index in indexes {
-    inherited[name] = CompositeIndexState::{
-      collection_id: index.collection_id,
-      all_descendants: index.all_descendants,
-      fields: clone_index_fields(index.fields),
-      ready_millis: child_clock_millis + strict_composite_index_build_millis,
-    }
-  }
-  inherited
-}
-
-///|
-fn clone_branch(state : BranchDocuments) -> BranchDocuments {
-  BranchDocuments::{
-    documents: share_documents(state.documents),
-    next_auto_id: state.next_auto_id,
-    revision: state.revision,
-    document_revisions: clone_document_revisions(state.document_revisions),
-    history: clone_history(state.history),
-    copy_on_write: false,
-    rng_state: state.rng_state,
-    initial_seed: state.initial_seed,
-    clock_millis: state.clock_millis,
-    pitr_enabled_at_millis: state.pitr_enabled_at_millis,
-    next_transaction_id: state.next_transaction_id,
-    operation_log: state.operation_log.copy(),
-    replaying_operation_log: false,
-    fault_rng_state: state.fault_rng_state,
-    fault_rules: state.fault_rules.copy(),
-    fault_hits: state.fault_hits.copy(),
-    hot_write_times: clone_hot_write_times(state.hot_write_times),
-    composite_indexes: clone_composite_indexes(state.composite_indexes),
-    rpc_lock: @async.Mutex::Mutex(),
-    replay_baseline_kind: state.replay_baseline_kind,
-    replay_baseline_fingerprint: state.replay_baseline_fingerprint,
-    replay_baseline_snapshot: state.replay_baseline_snapshot,
-  }
+/// Advance the branch virtual clock by one deterministic tick.
+fn DocumentStore::tick_branch_clock(
+  self : DocumentStore,
+  branch : String,
+) -> Int64 {
+  tick_branch_state_clock(self.branch(branch))
 }
 
 ///|
@@ -385,7 +183,7 @@ pub fn DocumentStore::capture_main_seed_baseline(self : DocumentStore) -> Unit {
 /// branches. Existing copy-on-write branches keep sharing the old immutable
 /// baseline objects, which remains valid because frozen main is never mutated
 /// in place.
-fn DocumentStore::reset_main_to_seed_baseline(self : DocumentStore) -> Unit {
+pub fn DocumentStore::reset_main_to_seed_baseline(self : DocumentStore) -> Unit {
   let baseline = match self.main_seed_baseline {
     Some(state) => clone_branch(state)
     None => {
@@ -407,57 +205,11 @@ fn DocumentStore::reset_main_to_seed_baseline(self : DocumentStore) -> Unit {
 }
 
 ///|
-fn DocumentStore::set_main_frozen(self : DocumentStore, frozen : Bool) -> Unit {
+pub fn DocumentStore::set_main_frozen(
+  self : DocumentStore,
+  frozen : Bool,
+) -> Unit {
   self.main_frozen = frozen
-}
-
-///|
-fn materialize_copy_on_write(state : BranchDocuments) -> Unit {
-  if state.copy_on_write {
-    state.documents = share_documents(state.documents)
-    state.document_revisions = clone_document_revisions(
-      state.document_revisions,
-    )
-    state.history = clone_history(state.history)
-    state.hot_write_times = clone_hot_write_times(state.hot_write_times)
-    state.composite_indexes = clone_composite_indexes(state.composite_indexes)
-    state.copy_on_write = false
-  }
-}
-
-///|
-let strict_max_document_bytes : Int32 = 1048576
-
-///|
-let strict_hot_write_window_millis : Int64 = 1000L
-
-///|
-let strict_hot_write_burst : Int32 = 5
-
-///|
-let strict_max_document_name_bytes : Int32 = 6144
-
-///|
-let strict_max_field_name_bytes : Int32 = 1500
-
-///|
-let strict_max_value_depth : Int32 = 20
-
-///|
-/// Firestore read_time reads are valid for one hour when PITR is disabled and
-/// for seven days when the emulator's database-wide PITR config is enabled.
-let disabled_pitr_read_time_retention_window_millis : Int64 = 3600000L
-
-///|
-let pitr_read_time_retention_window_millis : Int64 = 604800000L
-
-///|
-fn read_time_retention_window_millis(state : BranchDocuments) -> Int64 {
-  if state.pitr_enabled_at_millis is Some(_) {
-    pitr_read_time_retention_window_millis
-  } else {
-    disabled_pitr_read_time_retention_window_millis
-  }
 }
 
 ///|
@@ -467,196 +219,7 @@ fn read_time_retention_window_millis(state : BranchDocuments) -> Int64 {
 let max_active_transactions_per_branch : Int32 = 128
 
 ///|
-fn utf8_byte_length(text : String) -> Int32 {
-  @utf8.encode(text).length()
-}
-
-///|
-fn validate_strict_field_name(name : String, path : String) -> Unit raise {
-  if utf8_byte_length(name) > strict_max_field_name_bytes {
-    raise invalid_argument("field name exceeds the production limit: " + path)
-  }
-  if name.length() >= 4 && name.has_prefix("__") && name.has_suffix("__") {
-    raise invalid_argument(
-      "field name uses the reserved __*__ production form: " + path,
-    )
-  }
-}
-
-///|
-fn validate_strict_value_depth(
-  value : @firestore.Value,
-  depth : Int32,
-  path : String,
-) -> Unit raise {
-  if depth > strict_max_value_depth {
-    raise invalid_argument(
-      "document field depth exceeds the production limit at " + path,
-    )
-  }
-  match value.value_type {
-    @firestore.Value_ValueType::ArrayValue(array) =>
-      for item in array.values {
-        validate_strict_value_depth(item, depth + 1, path + "[]")
-      }
-    @firestore.Value_ValueType::MapValue(map) =>
-      for key, item in map.fields {
-        let child_path = path + "." + key
-        validate_strict_field_name(key, child_path)
-        validate_strict_value_depth(item, depth + 1, child_path)
-      }
-    _ => ()
-  }
-}
-
-///|
-fn validate_strict_document_limits(
-  strict : Bool,
-  document : @firestore.Document,
-) -> Unit raise {
-  if !strict {
-    return
-  }
-  if utf8_byte_length(document.name) > strict_max_document_name_bytes {
-    raise invalid_argument(
-      "document name exceeds the production limit: " + document.name,
-    )
-  }
-  for field, value in document.fields {
-    validate_strict_field_name(field, field)
-    validate_strict_value_depth(value, 1, field)
-  }
-  let size = encode_document(document).length()
-  if size > strict_max_document_bytes {
-    raise resource_exhausted(
-      "document size " +
-      size.to_string() +
-      " bytes exceeds the production limit of " +
-      strict_max_document_bytes.to_string() +
-      " bytes",
-    )
-  }
-}
-
-///|
-fn recent_hot_write_times(
-  values : Array[Int64],
-  now_millis : Int64,
-) -> Array[Int64] {
-  let recent : Array[Int64] = []
-  for value in values {
-    if value + strict_hot_write_window_millis > now_millis {
-      recent.push(value)
-    }
-  }
-  recent
-}
-
-///|
-fn hot_write_times_in_window(
-  state : BranchDocuments,
-  name : String,
-  now_millis : Int64,
-) -> Array[Int64] {
-  match state.hot_write_times.get(name) {
-    Some(values) => recent_hot_write_times(values, now_millis)
-    None => []
-  }
-}
-
-///|
-fn check_hot_document_write(
-  strict : Bool,
-  state : BranchDocuments,
-  name : String,
-  now_millis : Int64,
-) -> Unit raise {
-  if !strict {
-    return
-  }
-  if hot_write_times_in_window(state, name, now_millis).length() >=
-    strict_hot_write_burst {
-    raise resource_exhausted(
-      "write rate for hot document exceeds the strict profile burst limit: " +
-      name,
-    )
-  }
-}
-
-///|
-fn record_hot_document_write(
-  strict : Bool,
-  state : BranchDocuments,
-  name : String,
-  now_millis : Int64,
-) -> Unit {
-  if !strict {
-    return
-  }
-  let recent = hot_write_times_in_window(state, name, now_millis)
-  recent.push(now_millis)
-  state.hot_write_times[name] = recent
-}
-
-///|
-let strict_ttl_delete_delay_millis : Int64 = 86400000L
-
-///|
-fn timestamp_unix_millis(timestamp : @wellknown.Timestamp) -> Int64 {
-  timestamp.seconds * 1000L + timestamp.nanos.to_int64() / 1000000L
-}
-
-///|
-fn strict_ttl_expiration_millis(document : @firestore.Document) -> Int64? {
-  match document.fields.get("ttl") {
-    Some(value) =>
-      match value.value_type {
-        @firestore.Value_ValueType::TimestampValue(timestamp) =>
-          Some(timestamp_unix_millis(timestamp))
-        _ => None
-      }
-    None => None
-  }
-}
-
-///|
-/// Firestore TTL deletion is asynchronous in production. STRICT-001 uses the
-/// emulator-local top-level `ttl` timestamp field as the enabled TTL field and
-/// models the documented deletion delay deterministically as the 24 hour upper
-/// bound on the branch virtual clock.
-fn DocumentStore::cleanup_strict_ttl_documents(
-  self : DocumentStore,
-  branch : String,
-  now_millis : Int64,
-) -> Unit {
-  if !self.production_strict {
-    return
-  }
-  let state = self.branch(branch)
-  let expired : Array[String] = []
-  for name, document in state.documents {
-    match strict_ttl_expiration_millis(document) {
-      Some(expiration) =>
-        if expiration + strict_ttl_delete_delay_millis <= now_millis {
-          expired.push(name)
-        }
-      None => ()
-    }
-  }
-  if expired.length() == 0 {
-    return
-  }
-  materialize_copy_on_write(state)
-  for name in expired {
-    if state.documents.get(name) is Some(_) {
-      state.documents.remove(name)
-      record_document_revision(state, name, None, now_millis)
-    }
-  }
-}
-
-///|
-fn frozen_main_error() -> @wire.StatusError {
+pub fn frozen_main_error() -> @wire.StatusError {
   @wire.StatusError(
     @moonrpc.Status::FailedPrecondition,
     "main is frozen and accepts no writes",
@@ -875,7 +438,7 @@ pub fn DocumentStore::reset_branch_with_fault_rules(
 /// The router remains the external existence authority, so a missing worker-local
 /// branch means the in-memory state was already discarded rather than a client
 /// request to reset a nonexistent branch.
-fn DocumentStore::reset_branch_with_fault_rules_allow_missing(
+pub fn DocumentStore::reset_branch_with_fault_rules_allow_missing(
   self : DocumentStore,
   branch : String,
   parent_branch : String,
@@ -899,36 +462,7 @@ fn DocumentStore::reset_branch_with_fault_rules_allow_missing(
 }
 
 ///|
-fn composite_index_key_part(text : String) -> String {
-  text.length().to_string() + ":" + text
-}
-
-///|
-fn composite_index_key(
-  collection_id : String,
-  all_descendants : Bool,
-  fields : Array[CompositeIndexField],
-) -> String {
-  let mut key = "indexes/collection=" +
-    composite_index_key_part(collection_id) +
-    "|scope=" +
-    (if all_descendants { "collection-group" } else { "collection" }) +
-    "|fields="
-  for field in fields {
-    let kind = if field.array_contains {
-      "array_contains"
-    } else if field.descending {
-      "descending"
-    } else {
-      "ascending"
-    }
-    key = key + composite_index_key_part(field.field_path) + "=" + kind + ";"
-  }
-  key
-}
-
-///|
-fn validate_composite_index_definition(
+pub fn validate_composite_index_definition(
   collection_id : String,
   fields : Array[CompositeIndexField],
 ) -> Unit raise {
@@ -1077,94 +611,7 @@ fn next_auto_document_id(state : BranchDocuments) -> String {
 }
 
 ///|
-fn observe_branch_time(state : BranchDocuments, now_millis : Int64) -> Unit {
-  if now_millis > state.clock_millis {
-    state.clock_millis = now_millis
-  }
-}
-
-///|
-/// Keep only the history needed by the branch's currently selected read_time
-/// window. For each document, retain every revision newer than the cutoff plus
-/// the newest live revision at or before it. The boundary revision is required
-/// to answer a read exactly at the oldest valid timestamp. A tombstone at the
-/// boundary can be dropped because absence already represents the deleted
-/// state.
-fn compact_history(state : BranchDocuments, now_millis : Int64) -> Unit {
-  let retention_window_millis = read_time_retention_window_millis(state)
-  if now_millis < retention_window_millis {
-    return
-  }
-  let cutoff_millis = now_millis - retention_window_millis
-  let empty_names : Array[String] = []
-  for name, revisions in state.history {
-    let compacted : Array[DocumentRevision] = []
-    let mut boundary : DocumentRevision? = None
-    let mut boundary_written = false
-    for revision in revisions {
-      if timestamp_unix_millis(revision.timestamp) <= cutoff_millis {
-        boundary = Some(revision)
-      } else {
-        if !boundary_written {
-          match boundary {
-            Some(preserved) =>
-              if preserved.document is Some(_) {
-                compacted.push(preserved)
-              }
-            None => ()
-          }
-          boundary_written = true
-        }
-        compacted.push(revision)
-      }
-    }
-    if !boundary_written {
-      match boundary {
-        Some(preserved) =>
-          if preserved.document is Some(_) {
-            compacted.push(preserved)
-          }
-        None => ()
-      }
-    }
-    if compacted.length() == 0 {
-      empty_names.push(name)
-    } else {
-      state.history[name] = compacted
-    }
-  }
-  for name in empty_names {
-    state.history.remove(name)
-  }
-}
-
-///|
-fn record_document_revision(
-  state : BranchDocuments,
-  name : String,
-  document : @firestore.Document?,
-  now_millis : Int64,
-) -> Unit {
-  observe_branch_time(state, now_millis)
-  state.revision = state.revision + 1
-  state.document_revisions[name] = state.revision
-  let revision = DocumentRevision::{
-    revision: state.revision,
-    timestamp: timestamp_from_unix_millis(now_millis),
-    document: match document {
-      Some(current) => Some(clone_document(current))
-      None => None
-    },
-  }
-  match state.history.get(name) {
-    Some(revisions) => revisions.push(revision)
-    None => state.history[name] = [revision]
-  }
-  compact_history(state, now_millis)
-}
-
-///|
-fn timestamp_compare(
+pub fn timestamp_compare(
   left : @wellknown.Timestamp,
   right : @wellknown.Timestamp,
 ) -> Int64 {
@@ -1182,7 +629,7 @@ fn timestamp_compare(
 }
 
 ///|
-fn validate_read_time(
+pub fn validate_read_time(
   state : BranchDocuments,
   read_time : @wellknown.Timestamp,
 ) -> Unit raise {
@@ -1633,27 +1080,6 @@ pub fn DocumentStore::delete_document(
     request.name,
     now_millis,
   )
-}
-
-///|
-fn compare_resource_names(left : String, right : String) -> Int32 {
-  let left_parts = split_resource_name(left)
-  let right_parts = split_resource_name(right)
-  let shared = if left_parts.length() < right_parts.length() {
-    left_parts.length()
-  } else {
-    right_parts.length()
-  }
-  for i in 0..<shared {
-    let compared = compare_bytes(
-      @utf8.encode(left_parts[i]),
-      @utf8.encode(right_parts[i]),
-    )
-    if compared != 0 {
-      return compared
-    }
-  }
-  compare_int32(left_parts.length(), right_parts.length())
 }
 
 ///|
@@ -2606,127 +2032,4 @@ pub fn DocumentStore::commit_documents(
   response.write_results = results
   response.commit_time = Some(timestamp_from_unix_millis(now_millis))
   response
-}
-
-///|
-pub let get_document_path : String = "/google.firestore.v1.Firestore/GetDocument"
-
-///|
-pub let create_document_path : String = "/google.firestore.v1.Firestore/CreateDocument"
-
-///|
-pub let update_document_path : String = "/google.firestore.v1.Firestore/UpdateDocument"
-
-///|
-pub let delete_document_path : String = "/google.firestore.v1.Firestore/DeleteDocument"
-
-///|
-pub let batch_get_documents_path : String = "/google.firestore.v1.Firestore/BatchGetDocuments"
-
-///|
-pub let commit_path : String = "/google.firestore.v1.Firestore/Commit"
-
-///|
-pub let begin_transaction_path : String = "/google.firestore.v1.Firestore/BeginTransaction"
-
-///|
-pub let rollback_path : String = "/google.firestore.v1.Firestore/Rollback"
-
-///|
-pub let list_documents_path : String = "/google.firestore.v1.Firestore/ListDocuments"
-
-///|
-pub let run_query_path : String = "/google.firestore.v1.Firestore/RunQuery"
-
-///|
-/// Dispatch one unary request payload. BatchGetDocuments is server-streaming,
-/// so every dispatch returns the response messages to write before OK.
-pub fn dispatch_document_rpc(
-  store : DocumentStore,
-  branch : String,
-  path : String,
-  payload : Bytes,
-  now_millis : Int64,
-) -> Array[Bytes] raise {
-  if path == get_document_path {
-    let request = decode_get_document_request(payload)
-    let response = store.get_document(branch, request)
-    [encode_document(response)]
-  } else if path == create_document_path {
-    let request = decode_create_document_request(payload)
-    let response = store.create_document(branch, request, now_millis)
-    [encode_document(response)]
-  } else if path == update_document_path {
-    let request = decode_update_document_request(payload)
-    let response = store.update_document(branch, request, now_millis)
-    [encode_document(response)]
-  } else if path == delete_document_path {
-    let request = decode_delete_document_request(payload)
-    store.delete_document(branch, request, now_millis)
-    [b""]
-  } else if path == batch_get_documents_path {
-    let request = decode_batch_get_documents_request(payload)
-    let responses = store.batch_get_documents(branch, request, now_millis)
-    let encoded : Array[Bytes] = []
-    for response in responses {
-      encoded.push(encode_batch_get_documents_response(response))
-    }
-    encoded
-  } else if path == commit_path {
-    let request = decode_commit_request(payload)
-    let response = store.commit_documents(branch, request, now_millis)
-    [encode_commit_response(response)]
-  } else if path == begin_transaction_path {
-    let request = decode_begin_transaction_request(payload)
-    let response = store.begin_transaction(branch, request, now_millis)
-    [encode_begin_transaction_response(response)]
-  } else if path == rollback_path {
-    let request = decode_rollback_request(payload)
-    store.rollback_transaction(branch, request)
-    [b""]
-  } else if path == list_documents_path {
-    let request = decode_list_documents_request(payload)
-    let response = store.list_documents(branch, request)
-    [encode_list_documents_response(response)]
-  } else if path == write_stream_path {
-    let request = decode_write_stream_request(payload)
-    let response = store.apply_write_stream_request(branch, request, now_millis)
-    [encode_stream_proto(response)]
-  } else {
-    raise @wire.StatusError(
-      @moonrpc.Status::Unimplemented,
-      "Firestore RPC is implemented by CORE-005 and later issues: " + path,
-    )
-  }
-}
-
-///|
-/// Async dispatch used by worker processes. RunQuery copies a lightweight
-/// snapshot first, then scans/filters/encodes in bounded chunks and yields
-/// between chunks to reduce head-of-line blocking in the worker event loop.
-pub async fn dispatch_document_rpc_async(
-  store : DocumentStore,
-  branch : String,
-  path : String,
-  payload : Bytes,
-  now_millis : Int64,
-) -> Array[Bytes] {
-  if branch_control_path(path) {
-    return dispatch_branch_control_rpc(store, branch, path, payload)
-  }
-  if path != run_query_path {
-    return dispatch_document_rpc(store, branch, path, payload, now_millis)
-  }
-  let request = decode_run_query_request(payload)
-  let responses = store.run_query(branch, request, now_millis)
-  let encoded : Array[Bytes] = []
-  let mut count = 0
-  for response in responses {
-    encoded.push(encode_run_query_response(response))
-    count += 1
-    if count % query_scan_chunk == 0 {
-      @async.sleep(0)
-    }
-  }
-  encoded
 }

@@ -1,0 +1,133 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/firestore-emulator/emulator/store_internal"
+
+import {
+  "moonbitlang/async",
+  "moonbitlang/protobuf/google/protobuf",
+  "ryota0624gh/firestore-emulator/emulator/control_wire",
+  "ryota0624gh/firestore-emulator/emulator/fault",
+  "ryota0624gh/firestore-emulator/emulator/simulation_types",
+  "ryota0624gh/firestore_v1_proto/google/firestore/v1",
+}
+
+// Values
+pub fn clone_branch(BranchDocuments) -> BranchDocuments
+
+pub fn clone_composite_index_state(CompositeIndexState) -> CompositeIndexState
+
+pub fn clone_composite_indexes(Map[String, CompositeIndexState]) -> Map[String, CompositeIndexState]
+
+pub fn clone_document_revisions(Map[String, Int64]) -> Map[String, Int64]
+
+pub fn clone_history(Map[String, Array[DocumentRevision]]) -> Map[String, Array[DocumentRevision]]
+
+pub fn clone_hot_write_times(Map[String, Array[Int64]]) -> Map[String, Array[Int64]]
+
+pub fn compact_history(BranchDocuments, Int64) -> Unit
+
+pub fn composite_index_key(String, Bool, Array[@control_wire.CompositeIndexField]) -> String
+
+pub fn composite_index_key_part(String) -> String
+
+pub let disabled_pitr_read_time_retention_window_millis : Int64
+
+pub fn materialize_copy_on_write(BranchDocuments) -> Unit
+
+pub fn observe_branch_time(BranchDocuments, Int64) -> Unit
+
+pub let pitr_read_time_retention_window_millis : Int64
+
+pub fn read_time_retention_window_millis(BranchDocuments) -> Int64
+
+pub fn record_document_revision(BranchDocuments, String, @v1.Document?, Int64) -> Unit
+
+pub fn share_documents(Map[String, @v1.Document]) -> Map[String, @v1.Document]
+
+// Errors
+
+// Types and methods
+pub(all) struct BranchDocuments {
+  mut documents : Map[String, @v1.Document]
+  mut next_auto_id : Int64
+  mut revision : Int64
+  mut document_revisions : Map[String, Int64]
+  mut history : Map[String, Array[DocumentRevision]]
+  mut copy_on_write : Bool
+  mut rng_state : Int64
+  mut initial_seed : Int64
+  mut clock_millis : Int64
+  mut pitr_enabled_at_millis : Int64?
+  mut next_transaction_id : Int64
+  mut operation_log : Array[@simulation_types.OperationLogEntry]
+  mut replaying_operation_log : Bool
+  mut fault_rng_state : Int64
+  mut fault_rules : Array[@fault.FaultRule]
+  mut fault_hits : Array[Int64]
+  mut hot_write_times : Map[String, Array[Int64]]
+  mut composite_indexes : Map[String, CompositeIndexState]
+  mut rpc_lock : @async.Mutex
+  mut replay_baseline_kind : @simulation_types.OperationLogBaselineKind
+  mut replay_baseline_fingerprint : String
+  mut replay_baseline_snapshot : Bytes
+}
+
+pub(all) struct CompositeIndexState {
+  collection_id : String
+  all_descendants : Bool
+  fields : Array[@control_wire.CompositeIndexField]
+  ready_millis : Int64
+}
+
+pub(all) struct DocumentRevision {
+  revision : Int64
+  timestamp : @protobuf.Timestamp
+  document : @v1.Document?
+}
+
+pub(all) struct QueryOrderSpec {
+  field_path : String
+  descending : Bool
+}
+
+pub(all) struct TransactionListRead {
+  parent : String
+  collection_id : String
+  show_missing : Bool
+}
+
+pub(all) enum TransactionMode {
+  ReadWrite
+  ReadOnly
+}
+
+pub(all) struct TransactionQueryConflictWindow {
+  bounded : Bool
+  boundary_keys : Array[@v1.Value]
+}
+
+pub(all) struct TransactionQueryRead {
+  parent_parts : Array[String]
+  selector : @v1.StructuredQuery_CollectionSelector
+  query : @v1.StructuredQuery
+  orders : Array[QueryOrderSpec]
+}
+
+pub(all) struct TransactionState {
+  database : String
+  branch : String
+  mode : TransactionMode
+  sequence : Int64
+  mut snapshot_revision : Int64
+  mut snapshot_time : @protobuf.Timestamp
+  mut snapshot_documents : Map[String, @v1.Document]
+  mut snapshot_initialized : Bool
+  read_names : Map[String, Bool]
+  write_names : Map[String, Bool]
+  query_reads : Array[TransactionQueryRead]
+  list_reads : Array[TransactionListRead]
+  mut active : Bool
+}
+
+// Type aliases
+
+// Traits

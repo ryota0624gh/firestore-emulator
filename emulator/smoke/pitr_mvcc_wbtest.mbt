@@ -141,7 +141,7 @@ test "pitr config wire roundtrip and earliest version time gate" {
       base + 60000L,
     ),
   )
-  ignore(store.advance_branch_clock("branch-a", 3600001L))
+  ignore(advance_branch_clock(store, "branch-a", 3600001L))
 
   store.set_pitr_enabled(true)
   assert_true(store.is_pitr_enabled())
@@ -157,7 +157,7 @@ test "pitr config wire roundtrip and earliest version time gate" {
     @moonrpc.Status::InvalidArgument,
   )
 
-  ignore(store.advance_branch_clock("branch-a", 59999L))
+  ignore(advance_branch_clock(store, "branch-a", 59999L))
   let first_whole_minute = pitr_mvcc_get_at(
     document_crud_alice(),
     timestamp_from_unix_millis(base + 3720000L),
@@ -227,7 +227,7 @@ test "pitr read_time seven-day window and retention compaction boundary" {
     integer_value(1L),
   )
 
-  ignore(store.advance_branch_clock("branch-a", 1L))
+  ignore(advance_branch_clock(store, "branch-a", 1L))
   let now_outside_window = pitr_mvcc_get_at(
     document_crud_alice(),
     timestamp_from_unix_millis(base + 60000L),

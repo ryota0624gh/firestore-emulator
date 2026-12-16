@@ -268,7 +268,7 @@ pub fn parse_seed_fixture(text : String) -> Array[@firestore.Document] raise {
 /// reproducible when frozen main is exported and imported again. Imported
 /// create/update times are the branch's current virtual clock because neither
 /// official exports nor JSON fixtures carry authoritative server timestamps.
-pub fn DocumentStore::import_seed_documents(
+pub fn import_seed_documents(
   self : DocumentStore,
   seed_documents : Array[@firestore.Document],
 ) -> Int32 raise {
@@ -308,7 +308,7 @@ let emulator_index_metadata_filename : String = "firestore-emulator-indexes.json
 let emulator_index_metadata_kind : String = "firestore-emulator/composite-indexes"
 
 ///|
-priv struct SeedCompositeIndexMetadata {
+pub(all) struct SeedCompositeIndexMetadata {
   name : String
   collection_id : String
   all_descendants : Bool
@@ -407,7 +407,7 @@ fn parse_seed_index_field(value : @json.Json) -> CompositeIndexField raise {
 /// Parse the emulator-local index sidecar. Unknown additional keys are ignored
 /// so version 1 metadata can be extended without breaking this reader, but all
 /// required version 1 fields and canonical names are validated strictly.
-fn parse_seed_index_metadata(
+pub fn parse_seed_index_metadata(
   text : String,
 ) -> (Int64, Array[SeedCompositeIndexMetadata]) raise {
   let json = @json.parse(text) catch {
@@ -497,7 +497,7 @@ fn parse_seed_index_metadata(
 /// was READY at export is ready immediately, while a BUILDING index keeps only
 /// its remaining build duration. This keeps portable replay deterministic even
 /// though the official export does not carry the main virtual clock itself.
-fn DocumentStore::import_seed_composite_indexes(
+fn import_seed_composite_indexes(
   self : DocumentStore,
   exported_at_virtual_millis : Int64,
   indexes : Array[SeedCompositeIndexMetadata],
@@ -538,9 +538,7 @@ async fn read_seed_index_metadata(
 }
 
 ///|
-fn DocumentStore::frozen_main_documents(
-  self : DocumentStore,
-) -> Array[@firestore.Document] {
+fn frozen_main_documents(self : DocumentStore) -> Array[@firestore.Document] {
   // The router owns the cross-worker logical freeze decision. Worker-local
   // main_frozen is only set on workers that have materialized a non-main
   // branch, so it cannot be used here without making ExportMain depend on
@@ -557,11 +555,11 @@ fn DocumentStore::frozen_main_documents(
 
 ///|
 /// Export frozen main in the official emulator export directory shape.
-pub async fn DocumentStore::export_frozen_main(
+pub async fn export_frozen_main(
   self : DocumentStore,
   output_dir : String,
 ) -> Int32 {
-  let documents = self.frozen_main_documents()
+  let documents = frozen_main_documents(self)
   let state = self.branch("main")
   let count = write_official_seed_export(
     documents,
@@ -620,10 +618,10 @@ pub async fn load_seed_import_file(
       documents.push(document)
     }
   }
-  let count = store.import_seed_documents(documents)
+  let count = import_seed_documents(store, documents)
   match index_metadata {
     Some((exported_at, indexes)) =>
-      store.import_seed_composite_indexes(exported_at, indexes)
+      import_seed_composite_indexes(store, exported_at, indexes)
     None => ()
   }
   count

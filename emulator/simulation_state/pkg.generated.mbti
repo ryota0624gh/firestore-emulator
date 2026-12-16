@@ -1,0 +1,74 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/firestore-emulator/emulator/simulation_state"
+
+import {
+  "moonbitlang/core/buffer",
+  "moonbitlang/protobuf/google/protobuf",
+  "ryota0624gh/firestore-emulator/emulator/fault",
+  "ryota0624gh/firestore-emulator/emulator/simulation_types",
+  "ryota0624gh/firestore-emulator/emulator/store_internal",
+  "ryota0624gh/firestore_v1_proto/google/firestore/v1",
+}
+
+// Values
+pub fn advance_branch_state_clock(@store_internal.BranchDocuments, Int64) -> Int64 raise
+
+pub fn branch_baseline_fingerprint(@store_internal.BranchDocuments) -> String
+
+pub fn canonical_simulation_document(@v1.Document) -> @v1.Document
+
+pub fn capture_main_replay_baseline(@store_internal.BranchDocuments) -> Unit
+
+pub fn capture_mutable_parent_replay_baseline(@store_internal.BranchDocuments) -> Unit raise
+
+pub fn compare_plain_strings(String, String) -> Int32
+
+pub fn copy_entries(Array[@simulation_types.OperationLogEntry]) -> Array[@simulation_types.OperationLogEntry]
+
+pub fn decode_operation_log(Bytes) -> @simulation_types.OperationLog raise
+
+pub fn decode_replay_baseline_state(Bytes, Int64, Int32, Array[@fault.FaultRule], String) -> @store_internal.BranchDocuments raise
+
+pub fn encode_canonical_simulation_document(@v1.Document) -> Bytes raise
+
+pub fn encode_composite_index_state(@buffer.Buffer, String, @store_internal.CompositeIndexState) -> Unit
+
+pub fn encode_logical_optional_simulation_document(@buffer.Buffer, @v1.Document?) -> Unit
+
+pub fn encode_logical_simulation_document(@buffer.Buffer, @v1.Document) -> Unit
+
+pub fn encode_logical_simulation_timestamp(@buffer.Buffer, @protobuf.Timestamp?) -> Unit
+
+pub fn encode_logical_simulation_value(@buffer.Buffer, @v1.Value) -> Unit
+
+pub fn encode_operation_log(@simulation_types.OperationLog) -> Bytes
+
+pub fn encode_optional_document(@buffer.Buffer, @v1.Document?) -> Unit raise
+
+pub fn encode_replay_baseline_snapshot(@store_internal.BranchDocuments) -> Bytes raise
+
+pub fn next_seeded_document_id(@store_internal.BranchDocuments) -> String
+
+pub fn operation_log_baseline_kind_name(@simulation_types.OperationLogBaselineKind) -> String
+
+pub fn parse_operation_log_baseline_kind(String) -> @simulation_types.OperationLogBaselineKind raise
+
+pub fn replay_baseline_snapshot_fingerprint(Bytes) -> String
+
+pub fn sim_write_len_bytes(@buffer.Buffer, Bytes) -> Unit
+
+pub fn sim_write_len_string(@buffer.Buffer, String) -> Unit
+
+pub fn simulation_modular_hash(Bytes, Int64) -> Int64
+
+pub fn[T] sorted_string_keys(Map[String, T]) -> Array[String]
+
+pub fn tick_branch_state_clock(@store_internal.BranchDocuments) -> Int64
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

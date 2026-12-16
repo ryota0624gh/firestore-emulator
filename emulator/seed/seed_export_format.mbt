@@ -317,20 +317,20 @@ fn crc32c_append_byte(initial : UInt32, byte : Byte) -> UInt32 {
 }
 
 ///|
-fn leveldb_masked_crc(kind : Int32, payload : Bytes) -> UInt32 {
+pub fn leveldb_masked_crc(kind : Int32, payload : Bytes) -> UInt32 {
   let first = crc32c_append_byte(0U, kind.to_byte())
   let crc = crc32c_append(first, payload)
   ((crc >> 15) | (crc << 17)) + 0xa282ead8U
 }
 
 ///|
-priv struct LevelLogWriter {
+pub(all) struct LevelLogWriter {
   buf : @buffer.Buffer
   mut block_position : Int32
 }
 
 ///|
-fn LevelLogWriter::new() -> LevelLogWriter {
+pub fn LevelLogWriter::new() -> LevelLogWriter {
   LevelLogWriter::{ buf: @buffer.Buffer(), block_position: 0, }
 }
 
@@ -353,7 +353,10 @@ fn level_log_write_fragment(
 }
 
 ///|
-fn LevelLogWriter::write_record(self : LevelLogWriter, record : Bytes) -> Unit {
+pub fn LevelLogWriter::write_record(
+  self : LevelLogWriter,
+  record : Bytes,
+) -> Unit {
   let mut position = 0
   let mut first = true
   for ;; {
@@ -388,19 +391,19 @@ fn LevelLogWriter::write_record(self : LevelLogWriter, record : Bytes) -> Unit {
 }
 
 ///|
-fn LevelLogWriter::bytes(self : LevelLogWriter) -> Bytes {
+pub fn LevelLogWriter::bytes(self : LevelLogWriter) -> Bytes {
   self.buf.to_bytes()
 }
 
 ///|
-priv struct LevelLogReader {
+pub(all) struct LevelLogReader {
   data : Bytes
   mut position : Int32
   mut assembly : Array[Byte]?
 }
 
 ///|
-fn LevelLogReader::new(data : Bytes) -> LevelLogReader {
+pub fn LevelLogReader::new(data : Bytes) -> LevelLogReader {
   LevelLogReader::{ data, position: 0, assembly: None, }
 }
 
@@ -497,7 +500,7 @@ fn bytes_from_array(bytes : Array[Byte]) -> Bytes {
 }
 
 ///|
-fn LevelLogReader::next_record(self : LevelLogReader) -> Bytes? raise {
+pub fn LevelLogReader::next_record(self : LevelLogReader) -> Bytes? raise {
   for ;; {
     let fragment = self.read_fragment()
     match fragment {
@@ -741,7 +744,7 @@ fn export_micros_from_timestamp(
 }
 
 ///|
-fn null_firestore_value() -> @firestore.Value {
+pub fn null_firestore_value() -> @firestore.Value {
   let value : @firestore.Value = Default::default()
   value.value_type = @firestore.Value_ValueType::NullValue(
     @wellknown.NullValue::NULL_VALUE,
@@ -750,28 +753,28 @@ fn null_firestore_value() -> @firestore.Value {
 }
 
 ///|
-fn bool_firestore_value(boolean : Bool) -> @firestore.Value {
+pub fn bool_firestore_value(boolean : Bool) -> @firestore.Value {
   let value : @firestore.Value = Default::default()
   value.value_type = @firestore.Value_ValueType::BooleanValue(boolean)
   value
 }
 
 ///|
-fn bytes_firestore_value(bytes : Bytes) -> @firestore.Value {
+pub fn bytes_firestore_value(bytes : Bytes) -> @firestore.Value {
   let value : @firestore.Value = Default::default()
   value.value_type = @firestore.Value_ValueType::BytesValue(bytes)
   value
 }
 
 ///|
-fn reference_firestore_value(reference : String) -> @firestore.Value {
+pub fn reference_firestore_value(reference : String) -> @firestore.Value {
   let value : @firestore.Value = Default::default()
   value.value_type = @firestore.Value_ValueType::ReferenceValue(reference)
   value
 }
 
 ///|
-fn timestamp_firestore_value(
+pub fn timestamp_firestore_value(
   timestamp : @wellknown.Timestamp,
 ) -> @firestore.Value {
   let value : @firestore.Value = Default::default()
@@ -780,7 +783,7 @@ fn timestamp_firestore_value(
 }
 
 ///|
-fn geo_firestore_value(
+pub fn geo_firestore_value(
   latitude : Double,
   longitude : Double,
 ) -> @firestore.Value {
@@ -1011,7 +1014,7 @@ fn decode_export_entity_properties(
 }
 
 ///|
-fn decode_export_entity(record : Bytes) -> @firestore.Document raise {
+pub fn decode_export_entity(record : Bytes) -> @firestore.Document raise {
   let entity_fields = parse_wire_fields(record)
   let key_fields = parse_wire_fields(
     export_bytes_field(entity_fields, 13, "entity key"),
@@ -1274,7 +1277,7 @@ fn encode_embedded_export_entity(
 }
 
 ///|
-fn encode_export_entity(document : @firestore.Document) -> Bytes raise {
+pub fn encode_export_entity(document : @firestore.Document) -> Bytes raise {
   let (project, database, relative) = split_export_document_name(document.name)
   let elements = export_elements_from_relative_path(relative)
   if elements.length() == 0 {

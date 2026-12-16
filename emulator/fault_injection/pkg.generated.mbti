@@ -1,0 +1,20 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/firestore-emulator/emulator/fault_injection"
+
+import {
+  "ryota0624gh/firestore-emulator/emulator/fault",
+  "ryota0624gh/firestore-emulator/emulator/store",
+}
+
+// Values
+pub fn decode_fault_request_context(@store.DocumentStore, String, String, Bytes) -> @fault.FaultRequestContext raise
+
+pub fn triggered_fault_rule(@store.DocumentStore, String, @fault.FaultRequestContext) -> (Int32, @fault.FaultRule)?
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

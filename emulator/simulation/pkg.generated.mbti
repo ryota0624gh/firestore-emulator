@@ -1,0 +1,44 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/firestore-emulator/emulator/simulation"
+
+import {
+  "ryota0624gh/firestore-emulator/emulator/simulation_types",
+  "ryota0624gh/firestore-emulator/emulator/store",
+}
+
+// Values
+pub fn advance_branch_clock(@store.DocumentStore, String, Int64) -> Int64 raise
+
+pub let advance_virtual_clock_path : String
+
+pub fn branch_clock_millis(@store.DocumentStore, String) -> Int64
+
+pub let debug_echo_path : String
+
+pub fn encode_branch_state(@store.DocumentStore, String) -> Bytes raise
+
+pub async fn execute_simulation_rpc_async(@store.DocumentStore, String, String, Bytes) -> @simulation_types.OperationLogEntry
+
+pub let get_branch_state_path : String
+
+pub let get_main_replication_state_path : String
+
+pub let get_operation_log_path : String
+
+pub fn main_baseline_fingerprint(@store.DocumentStore) -> String
+
+pub fn operation_log(@store.DocumentStore, String) -> @simulation_types.OperationLog
+
+pub let replay_main_baseline_path : String
+
+pub async fn replay_operation_log(@store.DocumentStore, @simulation_types.OperationLog) -> Array[@simulation_types.OperationLogEntry]
+
+pub let replay_operation_log_path : String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

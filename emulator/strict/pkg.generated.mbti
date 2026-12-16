@@ -1,0 +1,81 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/firestore-emulator/emulator/strict"
+
+import {
+  "ryota0624gh/firestore-emulator/emulator/control_wire",
+  "ryota0624gh/firestore-emulator/emulator/store_internal",
+  "ryota0624gh/firestore_v1_proto/google/firestore/v1",
+}
+
+// Values
+pub fn check_hot_document_write(Bool, @store_internal.BranchDocuments, String, Int64) -> Unit raise
+
+pub fn cleanup_strict_ttl_documents(Bool, @store_internal.BranchDocuments, Int64) -> Unit
+
+pub fn collect_query_index_terms(@v1.StructuredQuery_Filter, QueryIndexTerms) -> Unit
+
+pub fn enforce_strict_composite_index(Bool, Map[String, @store_internal.CompositeIndexState], @v1.StructuredQuery_CollectionSelector, @v1.StructuredQuery, Array[@store_internal.QueryOrderSpec], Int64) -> Unit raise
+
+pub fn hot_write_times_in_window(@store_internal.BranchDocuments, String, Int64) -> Array[Int64]
+
+pub fn inherit_composite_indexes(Map[String, @store_internal.CompositeIndexState], Int64) -> Map[String, @store_internal.CompositeIndexState]
+
+pub fn push_strict_query_index_field(Array[@control_wire.CompositeIndexField], String, Bool, Bool) -> Bool
+
+pub fn push_unique_string(Array[String], String) -> Unit
+
+pub fn recent_hot_write_times(Array[Int64], Int64) -> Array[Int64]
+
+pub fn record_hot_document_write(Bool, @store_internal.BranchDocuments, String, Int64) -> Unit
+
+pub let strict_composite_index_build_millis : Int64
+
+pub let strict_hot_write_burst : Int32
+
+pub let strict_hot_write_window_millis : Int64
+
+pub let strict_max_document_bytes : Int32
+
+pub let strict_max_document_name_bytes : Int32
+
+pub let strict_max_field_name_bytes : Int32
+
+pub let strict_max_value_depth : Int32
+
+pub fn strict_query_index_field_present(Array[@control_wire.CompositeIndexField], String) -> Bool
+
+pub fn strict_query_index_shape(@v1.StructuredQuery, Array[@store_internal.QueryOrderSpec]) -> StrictQueryIndexShape
+
+pub fn strict_query_requires_explicit_index(@v1.StructuredQuery_CollectionSelector, StrictQueryIndexShape) -> Bool
+
+pub fn strict_query_terms_contain(Array[String], String) -> Bool
+
+pub let strict_ttl_delete_delay_millis : Int64
+
+pub fn strict_ttl_expiration_millis(@v1.Document) -> Int64?
+
+pub fn utf8_byte_length(String) -> Int32
+
+pub fn validate_strict_document_limits(Bool, @v1.Document) -> Unit raise
+
+pub fn validate_strict_field_name(String, String) -> Unit raise
+
+pub fn validate_strict_value_depth(@v1.Value, Int32, String) -> Unit raise
+
+// Errors
+
+// Types and methods
+pub(all) struct QueryIndexTerms {
+  equality_fields : Array[String]
+  array_contains_fields : Array[String]
+}
+
+pub(all) struct StrictQueryIndexShape {
+  fields : Array[@control_wire.CompositeIndexField]
+  array_contains_count : Int32
+  ordered_count : Int32
+}
+
+// Type aliases
+
+// Traits

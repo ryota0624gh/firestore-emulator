@@ -1,0 +1,11 @@
+import {
+  "ryota0624gh/firestore-emulator/emulator/firestore_wire",
+  "ryota0624gh/firestore-emulator/emulator/simulation_types",
+  "ryota0624gh/firestore_v1_proto/google/firestore/v1" @firestore,
+  "moonbitlang/core/json",
+  "moonbitlang/async/fs",
+  "moonbitstack/moonrpc",
+  "moonbitstack/moonrpc/wire",
+}
+
+supported_targets = "native"

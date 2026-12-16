@@ -1,0 +1,9 @@
+import {
+  "ryota0624gh/firestore-emulator/emulator/store",
+  "ryota0624gh/firestore-emulator/emulator/listen",
+  "moonbitlang/async",
+  "moonbitstack/moonrpc",
+  "moonbitstack/moonrpc/wire",
+}
+
+supported_targets = "native"

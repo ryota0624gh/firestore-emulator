@@ -2,12 +2,6 @@
 /// StructuredQuery evaluation for CORE-004 RunQuery.
 
 ///|
-priv struct QueryOrderSpec {
-  field_path : String
-  descending : Bool
-}
-
-///|
 priv struct QueryEntry {
   document : @firestore.Document
   keys : Array[@firestore.Value]
@@ -20,10 +14,10 @@ priv struct QuerySnapshotEntry {
 }
 
 ///|
-let query_scan_chunk : Int32 = 128
+pub let query_scan_chunk : Int32 = 128
 
 ///|
-fn reference_value(name : String) -> @firestore.Value {
+pub fn reference_value(name : String) -> @firestore.Value {
   let value : @firestore.Value = Default::default()
   value.value_type = @firestore.Value_ValueType::ReferenceValue(name)
   value
@@ -38,33 +32,6 @@ fn compare_bool(left : Bool, right : Bool) -> Int32 {
   } else {
     1
   }
-}
-
-///|
-fn compare_int_double(left : Int64, right : Double) -> Int32 {
-  if right.is_nan() {
-    return 1
-  }
-  let exact_double_limit = 9007199254740992L
-  if left >= -exact_double_limit && left <= exact_double_limit {
-    return 0 - right.total_compare(left.to_double())
-  }
-  if left >= 0L {
-    if right < exact_double_limit.to_double() {
-      return 1
-    }
-    if right >= 9223372036854775808.0 {
-      return -1
-    }
-    return compare_int64(left, right.to_int64())
-  }
-  if right > -exact_double_limit.to_double() {
-    return -1
-  }
-  if right < -9223372036854775808.0 {
-    return 1
-  }
-  compare_int64(left, right.to_int64())
 }
 
 ///|
@@ -548,7 +515,7 @@ fn eval_unary_filter(
 }
 
 ///|
-fn eval_query_filter(
+pub fn eval_query_filter(
   document : @firestore.Document,
   filter : @firestore.StructuredQuery_Filter,
 ) -> Bool raise {
@@ -585,16 +552,6 @@ fn eval_query_filter(
     @firestore.StructuredQuery_Filter_FilterType::NotSet =>
       raise invalid_argument("query filter type is required")
   }
-}
-
-///|
-fn push_unique_string(values : Array[String], value : String) -> Unit {
-  for existing in values {
-    if existing == value {
-      return
-    }
-  }
-  values.push(value)
 }
 
 ///|
@@ -863,228 +820,7 @@ fn validate_query_filter_and_collect_inequalities(
 }
 
 ///|
-priv struct QueryIndexTerms {
-  equality_fields : Array[String]
-  array_contains_fields : Array[String]
-}
-
-///|
-fn collect_query_index_terms(
-  filter : @firestore.StructuredQuery_Filter,
-  terms : QueryIndexTerms,
-) -> Unit {
-  match filter.filter_type {
-    @firestore.StructuredQuery_Filter_FilterType::CompositeFilter(composite) =>
-      for child in composite.filters {
-        collect_query_index_terms(child, terms)
-      }
-    @firestore.StructuredQuery_Filter_FilterType::FieldFilter(field_filter) =>
-      match field_filter.field {
-        Some(field) =>
-          if field.field_path != "__name__" {
-            match field_filter.op {
-              @firestore.StructuredQuery_FieldFilter_Operator::EQUAL =>
-                push_unique_string(terms.equality_fields, field.field_path)
-              @firestore.StructuredQuery_FieldFilter_Operator::IN =>
-                push_unique_string(terms.equality_fields, field.field_path)
-              @firestore.StructuredQuery_FieldFilter_Operator::ARRAY_CONTAINS =>
-                push_unique_string(
-                  terms.array_contains_fields,
-                  field.field_path,
-                )
-              @firestore.StructuredQuery_FieldFilter_Operator::ARRAY_CONTAINS_ANY =>
-                push_unique_string(
-                  terms.array_contains_fields,
-                  field.field_path,
-                )
-              _ => ()
-            }
-          }
-        None => ()
-      }
-    @firestore.StructuredQuery_Filter_FilterType::UnaryFilter(unary_filter) =>
-      match unary_filter.operand_type {
-        @firestore.StructuredQuery_UnaryFilter_OperandType::Field(field) =>
-          if field.field_path != "__name__" {
-            match unary_filter.op {
-              @firestore.StructuredQuery_UnaryFilter_Operator::IS_NAN =>
-                push_unique_string(terms.equality_fields, field.field_path)
-              @firestore.StructuredQuery_UnaryFilter_Operator::IS_NULL =>
-                push_unique_string(terms.equality_fields, field.field_path)
-              _ => ()
-            }
-          }
-        @firestore.StructuredQuery_UnaryFilter_OperandType::NotSet => ()
-      }
-    @firestore.StructuredQuery_Filter_FilterType::NotSet => ()
-  }
-}
-
-///|
-priv struct StrictQueryIndexShape {
-  fields : Array[CompositeIndexField]
-  array_contains_count : Int32
-  ordered_count : Int32
-}
-
-///|
-fn strict_query_index_field_present(
-  fields : Array[CompositeIndexField],
-  field_path : String,
-) -> Bool {
-  for field in fields {
-    if field.field_path == field_path {
-      return true
-    }
-  }
-  false
-}
-
-///|
-fn push_strict_query_index_field(
-  fields : Array[CompositeIndexField],
-  field_path : String,
-  descending : Bool,
-  array_contains : Bool,
-) -> Bool {
-  if strict_query_index_field_present(fields, field_path) {
-    return false
-  }
-  fields.push(CompositeIndexField::{ field_path, descending, array_contains, })
-  true
-}
-
-///|
-fn strict_query_terms_contain(
-  fields : Array[String],
-  field_path : String,
-) -> Bool {
-  for field in fields {
-    if field == field_path {
-      return true
-    }
-  }
-  false
-}
-
-///|
-/// Build the deterministic normalized index shape for a query. Equality-like
-/// fields come first in lexical order, then the array-contains field, then the
-/// effective non-name ordering (including implicit inequality ordering). The
-/// exact production index-planning algorithm is intentionally out of scope;
-/// this shape is the emulator-local contract accepted by CreateIndex.
-fn strict_query_index_shape(
-  query : @firestore.StructuredQuery,
-  orders : Array[QueryOrderSpec],
-) -> StrictQueryIndexShape {
-  let terms = QueryIndexTerms::{
-    equality_fields: [],
-    array_contains_fields: [],
-  }
-  match query.where_ {
-    Some(filter) => collect_query_index_terms(filter, terms)
-    None => ()
-  }
-  terms.equality_fields.sort_by(compare_resource_names)
-  terms.array_contains_fields.sort_by(compare_resource_names)
-  let fields : Array[CompositeIndexField] = []
-  for field_path in terms.equality_fields {
-    ignore(push_strict_query_index_field(fields, field_path, false, false))
-  }
-  let mut array_contains_count = 0
-  for field_path in terms.array_contains_fields {
-    if push_strict_query_index_field(fields, field_path, false, true) {
-      array_contains_count += 1
-    }
-  }
-  let mut ordered_count = 0
-  for order in orders {
-    if order.field_path == "__name__" ||
-      strict_query_terms_contain(terms.equality_fields, order.field_path) ||
-      strict_query_terms_contain(terms.array_contains_fields, order.field_path) {
-      continue
-    }
-    if push_strict_query_index_field(
-        fields,
-        order.field_path,
-        order.descending,
-        false,
-      ) {
-      ordered_count += 1
-    }
-  }
-  StrictQueryIndexShape::{ fields, array_contains_count, ordered_count, }
-}
-
-///|
-fn strict_query_requires_explicit_index(
-  selector : @firestore.StructuredQuery_CollectionSelector,
-  shape : StrictQueryIndexShape,
-) -> Bool {
-  if shape.fields.length() == 0 {
-    return false
-  }
-  // Automatic single-field indexes are collection-scoped. A collection-group
-  // query with any field constraint or ordering therefore needs an explicit
-  // index even when that index has only one field.
-  if selector.all_descendants {
-    return true
-  }
-  if shape.fields.length() <= 1 {
-    return false
-  }
-  // Equality-only conjunctions can be served by single-field index merging in
-  // this emulator-local model. Any array-contains or ordered/range component
-  // combined with another indexed component requires an explicit index.
-  shape.array_contains_count > 0 || shape.ordered_count > 0
-}
-
-///|
-let strict_composite_index_build_millis : Int64 = 5000L
-
-///|
-/// STRICT-001-followup uses explicit index definitions instead of the original
-/// on-demand approximation. A strict query that needs an index never creates
-/// one implicitly: it fails until CreateIndex has registered the exact
-/// emulator-local shape and the deterministic virtual-time build has finished.
-fn DocumentStore::enforce_strict_composite_index(
-  self : DocumentStore,
-  branch : String,
-  selector : @firestore.StructuredQuery_CollectionSelector,
-  query : @firestore.StructuredQuery,
-  orders : Array[QueryOrderSpec],
-  now_millis : Int64,
-) -> Unit raise {
-  if !self.production_strict {
-    return
-  }
-  let shape = strict_query_index_shape(query, orders)
-  if !strict_query_requires_explicit_index(selector, shape) {
-    return
-  }
-  let key = composite_index_key(
-    selector.collection_id,
-    selector.all_descendants,
-    shape.fields,
-  )
-  let state = self.branch(branch)
-  match state.composite_indexes.get(key) {
-    Some(index) =>
-      if index.ready_millis > now_millis {
-        raise failed_precondition(
-          "the required composite index is still building in the strict profile",
-        )
-      }
-    None =>
-      raise failed_precondition(
-        "the query requires an explicit composite index in the strict profile: " +
-        key,
-      )
-  }
-}
-
-///|
-fn database_name_of_parent(parent : String) -> String {
+pub fn database_name_of_parent(parent : String) -> String {
   let parts = split_resource_name(parent)
   if parts.length() < 4 {
     return ""
@@ -1298,7 +1034,7 @@ fn parts_have_prefix(parts : Array[String], prefix : Array[String]) -> Bool {
 }
 
 ///|
-fn document_matches_collection(
+pub fn document_matches_collection(
   name : String,
   parent_parts : Array[String],
   selector : @firestore.StructuredQuery_CollectionSelector,
@@ -1493,8 +1229,13 @@ pub async fn DocumentStore::run_query(
   }
   validate_cursor(query.start_at, orders, "start_at", database_name)
   validate_cursor(query.end_at, orders, "end_at", database_name)
-  self.enforce_strict_composite_index(
-    branch, selector, query, orders, now_millis,
+  enforce_strict_composite_index(
+    self.production_strict,
+    self.branch(branch).composite_indexes,
+    selector,
+    query,
+    orders,
+    now_millis,
   )
   let mask = projection_mask(query.select)
   let state = self.branch(branch)

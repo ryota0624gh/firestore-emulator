@@ -1,0 +1,76 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/firestore-emulator/emulator/seed"
+
+import {
+  "moonbitlang/core/buffer",
+  "moonbitlang/protobuf/google/protobuf",
+  "ryota0624gh/firestore-emulator/emulator/control_wire",
+  "ryota0624gh/firestore-emulator/emulator/store",
+  "ryota0624gh/firestore_v1_proto/google/firestore/v1",
+}
+
+// Values
+pub fn bool_firestore_value(Bool) -> @v1.Value
+
+pub fn bytes_firestore_value(Bytes) -> @v1.Value
+
+pub fn decode_export_entity(Bytes) -> @v1.Document raise
+
+pub fn encode_export_entity(@v1.Document) -> Bytes raise
+
+pub async fn export_frozen_main(@store.DocumentStore, String) -> Int32
+
+pub let export_main_path : String
+
+pub fn geo_firestore_value(Double, Double) -> @v1.Value
+
+pub fn import_seed_documents(@store.DocumentStore, Array[@v1.Document]) -> Int32 raise
+
+pub fn leveldb_masked_crc(Int32, Bytes) -> UInt32
+
+pub async fn load_seed_import_file(@store.DocumentStore, String) -> Int32
+
+pub fn null_firestore_value() -> @v1.Value
+
+pub fn parse_seed_fixture(String) -> Array[@v1.Document] raise
+
+pub fn parse_seed_index_metadata(String) -> (Int64, Array[SeedCompositeIndexMetadata]) raise
+
+pub async fn read_official_seed_export(String) -> Array[@v1.Document]
+
+pub fn reference_firestore_value(String) -> @v1.Value
+
+pub fn timestamp_firestore_value(@protobuf.Timestamp) -> @v1.Value
+
+pub async fn write_official_seed_export(Array[@v1.Document], String, Int64) -> Int32
+
+// Errors
+
+// Types and methods
+pub(all) struct LevelLogReader {
+  data : Bytes
+  mut position : Int32
+  mut assembly : Array[Byte]?
+}
+pub fn LevelLogReader::new(Bytes) -> Self
+pub fn LevelLogReader::next_record(Self) -> Bytes? raise
+
+pub(all) struct LevelLogWriter {
+  buf : @buffer.Buffer
+  mut block_position : Int32
+}
+pub fn LevelLogWriter::bytes(Self) -> Bytes
+pub fn LevelLogWriter::new() -> Self
+pub fn LevelLogWriter::write_record(Self, Bytes) -> Unit
+
+pub(all) struct SeedCompositeIndexMetadata {
+  name : String
+  collection_id : String
+  all_descendants : Bool
+  fields : Array[@control_wire.CompositeIndexField]
+  ready_at_virtual_millis : Int64
+}
+
+// Type aliases
+
+// Traits

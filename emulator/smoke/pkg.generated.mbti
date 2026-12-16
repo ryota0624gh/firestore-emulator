@@ -1,0 +1,39 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/firestore-emulator/emulator/smoke"
+
+// Values
+pub async fn run_branch_control_lifecycle_smoke(String) -> Unit
+
+pub async fn run_branch_restart_recovery_smoke(String, String) -> Unit
+
+pub async fn run_branch_seed_freeze_smoke(String) -> Unit
+
+pub async fn run_deterministic_restart_replay_smoke(String, String, String) -> Unit
+
+pub async fn run_deterministic_simulation_smoke(String) -> Unit
+
+pub async fn run_document_crud_smoke(String) -> Unit
+
+pub async fn run_fault_injection_smoke(String) -> Unit
+
+pub async fn run_listen_write_streams_smoke(String) -> Unit
+
+pub async fn run_production_strict_profile_smoke(String) -> Unit
+
+pub async fn run_router_worker_smoke(String, String) -> Unit
+
+pub async fn run_seed_import_export_smoke(String, String, String) -> Unit
+
+pub async fn run_structured_query_smoke(String) -> Unit
+
+pub async fn run_timestamp_precision_smoke(String) -> Unit
+
+pub async fn run_transaction_isolation_smoke(String) -> Unit
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits
