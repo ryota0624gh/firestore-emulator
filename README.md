@@ -165,7 +165,11 @@ the branch virtual clock so their ordering is reproducible; new indexes become
 ready after five virtual seconds. Index definitions and build readiness are
 copied with branch baselines, restored by branch reset, encoded in canonical
 state fingerprints, and replayed because index-admin operations are recorded
-in branch operation logs. Main accepts index writes only before it is frozen;
+in branch operation logs. Branch inheritance is an emulator-local copy
+operation, so creating or resetting a branch copies index definitions but
+starts a fresh deterministic five-second build on the child branch clock. This
+avoids depending on unrelated parent-clock advances during replay. Main
+accepts index writes only before it is frozen;
 those writes are replicated to every worker like main seed writes.
 
 For strict-query matching, the normalized field order is equality-like fields

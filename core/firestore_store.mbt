@@ -164,8 +164,9 @@ fn DocumentStore::branch(
           fault_rng_state: fault_initial_rng_state(branch),
           fault_hits: fault_initial_hits(self.fault_rules.length()),
           hot_write_times: Map([]),
-          composite_indexes: clone_composite_indexes(
+          composite_indexes: inherit_composite_indexes(
             main_state.composite_indexes,
+            simulation_initial_clock_millis(),
           ),
           rpc_lock: @async.Mutex::Mutex(),
           replay_baseline_kind: OperationLogBaselineKind::Main,
@@ -255,6 +256,29 @@ fn clone_composite_indexes(
     cloned[name] = clone_composite_index_state(index)
   }
   cloned
+}
+
+///|
+/// Copy index definitions into a newly created branch and start their
+/// deterministic build anew on that branch clock. Branch inheritance is an
+/// emulator-local copy operation rather than a production Firestore concept;
+/// rebuilding avoids depending on the parent branch clock, which is not part of
+/// the immutable document baseline and would make replay sensitive to unrelated
+/// parent virtual-time advances.
+fn inherit_composite_indexes(
+  indexes : Map[String, CompositeIndexState],
+  child_clock_millis : Int64,
+) -> Map[String, CompositeIndexState] {
+  let inherited : Map[String, CompositeIndexState] = Map([])
+  for name, index in indexes {
+    inherited[name] = CompositeIndexState::{
+      collection_id: index.collection_id,
+      all_descendants: index.all_descendants,
+      fields: clone_index_fields(index.fields),
+      ready_millis: child_clock_millis + strict_composite_index_build_millis,
+    }
+  }
+  inherited
 }
 
 ///|
@@ -614,7 +638,10 @@ fn copy_baseline_from_parent(
       fault_rng_state: fault_rng_state_from_seed(initial_seed),
       fault_hits: fault_initial_hits(fault_rule_count),
       hot_write_times: Map([]),
-      composite_indexes: clone_composite_indexes(parent_state.composite_indexes),
+      composite_indexes: inherit_composite_indexes(
+        parent_state.composite_indexes,
+        simulation_initial_clock_millis(),
+      ),
       rpc_lock: @async.Mutex::Mutex(),
       replay_baseline_kind: OperationLogBaselineKind::Main,
       replay_baseline_fingerprint: "",
@@ -630,6 +657,10 @@ fn copy_baseline_from_parent(
     snapshot.hot_write_times = Map([])
     snapshot.fault_rng_state = fault_rng_state_from_seed(initial_seed)
     snapshot.fault_hits = fault_initial_hits(fault_rule_count)
+    snapshot.composite_indexes = inherit_composite_indexes(
+      parent_state.composite_indexes,
+      snapshot.clock_millis,
+    )
     snapshot
   }
   if parent_branch == "main" {
@@ -852,6 +883,10 @@ pub fn DocumentStore::create_index(
   }
   materialize_copy_on_write(state)
   let now = self.tick_branch_clock(branch)
+  require_argument(
+    now <= @int64.MAX_VALUE - strict_composite_index_build_millis,
+    "index build completion overflows Int64",
+  )
   let index = CompositeIndexState::{
     collection_id: request.collection_id,
     all_descendants: request.all_descendants,

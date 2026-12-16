@@ -674,6 +674,57 @@ async test "branch reset restores the parent index definition set deterministica
 }
 
 ///|
+async test "branch baselines restart inherited index builds deterministically" {
+  let store = strict001_strict_store()
+  let base = simulation_initial_clock_millis()
+  store.create_branch("ready-parent", "main", 0L)
+  ignore(
+    store.create_index("ready-parent", strict001_composite_index_request()),
+  )
+  ignore(
+    store.advance_branch_clock(
+      "ready-parent", strict_composite_index_build_millis,
+    ),
+  )
+  store.create_branch("ready-child", "ready-parent", 0L)
+
+  store.create_branch("building-parent", "main", 0L)
+  ignore(
+    store.create_index("building-parent", strict001_composite_index_request()),
+  )
+  ignore(store.advance_branch_clock("building-parent", 2000L))
+  store.create_branch("building-child", "building-parent", 0L)
+
+  for branch in ["ready-child", "building-child"] {
+    let indexes = store.list_indexes(branch)
+    assert_eq(indexes.indexes.length(), 1)
+    assert_eq(indexes.indexes[0].state, "BUILDING")
+    assert_eq(
+      indexes.indexes[0].ready_at_virtual_millis,
+      base + strict_composite_index_build_millis,
+    )
+    assert_eq(
+      strict001_run_query_status(
+        store,
+        branch,
+        strict001_composite_query(),
+        base + strict_composite_index_build_millis - 1L,
+      ),
+      @moonrpc.Status::FailedPrecondition.code(),
+    )
+    assert_eq(
+      strict001_run_query_status(
+        store,
+        branch,
+        strict001_composite_query(),
+        base + strict_composite_index_build_millis,
+      ),
+      0,
+    )
+  }
+}
+
+///|
 async test "mutable parent replay baseline preserves explicit index definitions" {
   let store = strict001_strict_store()
   store.create_branch("index-parent", "main", 0L)
@@ -702,6 +753,36 @@ async test "mutable parent replay baseline preserves explicit index definitions"
   assert_true(log.baseline_snapshot.length() > 0)
   let decoded = decode_operation_log(encode_operation_log(log))
   let replay_store = strict001_strict_store()
+  let replayed = replay_store.replay_operation_log(decoded)
+  assert_eq(replayed, decoded.entries)
+}
+
+///|
+async test "main baseline index replay is independent of parent clock advances" {
+  let store = strict001_strict_store()
+  ignore(store.create_index("main", strict001_composite_index_request()))
+  let branch = "main-index-replay"
+  let advanced = execute_simulation_rpc_async(
+    store,
+    branch,
+    advance_virtual_clock_path,
+    sim001_clock_payload(strict_composite_index_build_millis),
+  )
+  assert_eq(advanced.status, 0)
+  let query = execute_simulation_rpc_async(
+    store,
+    branch,
+    run_query_path,
+    core004_smoke_encode(strict001_smoke_composite_query()),
+  )
+  assert_eq(query.status, 0)
+  let decoded = decode_operation_log(
+    encode_operation_log(store.operation_log(branch)),
+  )
+
+  let replay_store = strict001_strict_store()
+  ignore(replay_store.create_index("main", strict001_composite_index_request()))
+  ignore(replay_store.advance_branch_clock("main", 1234L))
   let replayed = replay_store.replay_operation_log(decoded)
   assert_eq(replayed, decoded.entries)
 }

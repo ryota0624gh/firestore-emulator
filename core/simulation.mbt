@@ -349,10 +349,14 @@ fn branch_baseline_fingerprint(state : BranchDocuments) -> String {
     }
   }
 
-  let index_names = sorted_string_keys(state.composite_indexes)
+  let inherited_indexes = inherit_composite_indexes(
+    state.composite_indexes,
+    simulation_initial_clock_millis(),
+  )
+  let index_names = sorted_string_keys(inherited_indexes)
   buf.write_int_be(index_names.length())
   for name in index_names {
-    encode_composite_index_state(buf, name, state.composite_indexes[name])
+    encode_composite_index_state(buf, name, inherited_indexes[name])
   }
 
   let encoded = buf.to_bytes()
@@ -1078,7 +1082,10 @@ fn reset_branch_for_replay(
         fault_rng_state: fault_rng_state_from_seed(seed),
         fault_hits: fault_initial_hits(store.fault_rules.length()),
         hot_write_times: Map([]),
-        composite_indexes: clone_composite_indexes(main_state.composite_indexes),
+        composite_indexes: inherit_composite_indexes(
+          main_state.composite_indexes,
+          simulation_initial_clock_millis(),
+        ),
         rpc_lock: @async.Mutex::Mutex(),
         replay_baseline_kind: log.baseline_kind,
         replay_baseline_fingerprint: log.baseline_fingerprint,
