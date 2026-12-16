@@ -27,7 +27,7 @@ priv struct BranchDocuments {
   mut fault_hits : Array[Int64]
   mut hot_write_times : Map[String, Array[Int64]]
   mut composite_index_ready : Map[String, Int64]
-  rpc_lock : @async.Mutex
+  mut rpc_lock : @async.Mutex
 }
 
 ///|
@@ -64,6 +64,7 @@ pub struct DocumentStore {
   priv branches : Map[String, BranchDocuments]
   priv transactions : Map[String, TransactionState]
   priv mut main_frozen : Bool
+  priv mut main_seed_baseline : BranchDocuments?
   priv fault_rules : Array[FaultRule]
   priv mut production_strict : Bool
 }
@@ -81,6 +82,7 @@ pub fn DocumentStore::new_with_fault_rules(
     branches: Map([]),
     transactions: Map([]),
     main_frozen: false,
+    main_seed_baseline: None,
     fault_rules,
     production_strict: false,
   }
@@ -225,7 +227,7 @@ fn clone_branch(state : BranchDocuments) -> BranchDocuments {
     initial_seed: state.initial_seed,
     clock_millis: state.clock_millis,
     next_transaction_id: state.next_transaction_id,
-    operation_log: state.operation_log,
+    operation_log: state.operation_log.copy(),
     replaying_operation_log: false,
     fault_rng_state: state.fault_rng_state,
     fault_hits: state.fault_hits.copy(),
@@ -233,6 +235,43 @@ fn clone_branch(state : BranchDocuments) -> BranchDocuments {
     composite_index_ready: clone_document_revisions(state.composite_index_ready),
     rpc_lock: @async.Mutex::Mutex(),
   }
+}
+
+///|
+/// Capture the post-import main baseline that worker replication recovery
+/// rewinds to before replaying the router's seed operation journal.
+fn DocumentStore::capture_main_seed_baseline(self : DocumentStore) -> Unit {
+  self.main_seed_baseline = Some(clone_branch(self.branch("main")))
+}
+
+///|
+/// Restore main to the captured post-import baseline without touching other
+/// branches. Existing copy-on-write branches keep sharing the old immutable
+/// baseline objects, which remains valid because frozen main is never mutated
+/// in place.
+fn DocumentStore::reset_main_to_seed_baseline(self : DocumentStore) -> Unit {
+  let baseline = match self.main_seed_baseline {
+    Some(state) => clone_branch(state)
+    None => {
+      self.branches.remove("main")
+      clone_branch(self.branch("main"))
+    }
+  }
+  match self.branches.get("main") {
+    Some(current) => baseline.rpc_lock = current.rpc_lock
+    None => ()
+  }
+  self.branches["main"] = baseline
+  self.main_frozen = false
+  self.remove_branch_transactions("main")
+}
+
+///|
+fn DocumentStore::set_main_frozen(
+  self : DocumentStore,
+  frozen : Bool,
+) -> Unit {
+  self.main_frozen = frozen
 }
 
 ///|

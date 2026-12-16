@@ -15,6 +15,12 @@ pub let replay_operation_log_path : String = "/firestore.emulator.Debug/ReplayOp
 pub let get_branch_state_path : String = "/firestore.emulator.Debug/GetBranchState"
 
 ///|
+let get_main_replication_state_path : String = "/firestore.emulator.Debug/GetMainReplicationState"
+
+///|
+let replay_main_baseline_path : String = "/firestore.emulator.Debug/ReplayMainBaseline"
+
+///|
 #derive(Eq, Debug)
 pub(all) struct OperationLogEntry {
   path : String
@@ -529,16 +535,17 @@ fn encode_optional_document(
 ///|
 /// Serialize the replay-relevant branch state in a deterministic canonical
 /// order. This includes document contents, revision history, transaction
-/// snapshots and read/write metadata, the virtual clock, and random generator
-/// state. Document map fields are sorted recursively so protobuf map insertion
-/// order does not affect the fingerprint.
+/// snapshots and read/write metadata, the virtual clock, random generator
+/// state, hot-write rate state, and composite-index build state. Document map
+/// fields are sorted recursively so protobuf map insertion order does not
+/// affect the fingerprint.
 pub fn DocumentStore::encode_branch_state(
   self : DocumentStore,
   branch : String,
 ) -> Bytes raise {
   let state = self.branch(branch)
   let buf = @buffer.Buffer()
-  buf.write_bytesview(b"FSESTATE02"[:])
+  buf.write_bytesview(b"FSESTATE04"[:])
   sim_write_len_string(buf, branch)
   buf.write_int64_be(state.clock_millis)
   buf.write_int64_be(state.rng_state)
@@ -550,6 +557,24 @@ pub fn DocumentStore::encode_branch_state(
   buf.write_int_be(state.fault_hits.length())
   for hits in state.fault_hits {
     buf.write_int64_be(hits)
+  }
+
+  let hot_write_names = sorted_string_keys(state.hot_write_times)
+  buf.write_int_be(hot_write_names.length())
+  for name in hot_write_names {
+    sim_write_len_string(buf, name)
+    let times = state.hot_write_times[name]
+    buf.write_int_be(times.length())
+    for time in times {
+      buf.write_int64_be(time)
+    }
+  }
+
+  let index_names = sorted_string_keys(state.composite_index_ready)
+  buf.write_int_be(index_names.length())
+  for name in index_names {
+    sim_write_len_string(buf, name)
+    buf.write_int64_be(state.composite_index_ready[name])
   }
 
   let document_names = sorted_string_keys(state.documents)
@@ -601,7 +626,10 @@ pub fn DocumentStore::encode_branch_state(
         TransactionMode::ReadOnly => b'\x01'
       },
     )
+    buf.write_int64_be(transaction.sequence)
     buf.write_int64_be(transaction.snapshot_revision)
+    buf.write_int64_be(transaction.snapshot_time.seconds)
+    buf.write_int_be(transaction.snapshot_time.nanos)
     buf.write_byte(if transaction.active { b'\x01' } else { b'\x00' })
 
     let snapshot_names = sorted_string_keys(transaction.snapshot_documents)
@@ -625,6 +653,30 @@ pub fn DocumentStore::encode_branch_state(
     buf.write_int_be(write_names.length())
     for name in write_names {
       sim_write_len_string(buf, name)
+    }
+
+    buf.write_int_be(transaction.query_reads.length())
+    for query_read in transaction.query_reads {
+      buf.write_int_be(query_read.parent_parts.length())
+      for part in query_read.parent_parts {
+        sim_write_len_string(buf, part)
+      }
+      sim_write_len_string(buf, query_read.selector.collection_id)
+      buf.write_byte(
+        if query_read.selector.all_descendants {
+          b'\x01'
+        } else {
+          b'\x00'
+        },
+      )
+      buf.write_int_be(query_read.orders.length())
+      for order in query_read.orders {
+        sim_write_len_string(buf, order.field_path)
+        buf.write_byte(if order.descending { b'\x01' } else { b'\x00' })
+      }
+      let encoded_query = @buffer.Buffer()
+      @protobuf.Write::write(query_read.query, encoded_query)
+      sim_write_len_bytes(buf, encoded_query.to_bytes())
     }
   }
   buf.to_bytes()
@@ -656,6 +708,8 @@ fn should_record_operation(path : String) -> Bool {
   path != get_operation_log_path &&
   path != replay_operation_log_path &&
   path != get_branch_state_path &&
+  path != get_main_replication_state_path &&
+  path != replay_main_baseline_path &&
   path != export_main_path &&
   path != debug_echo_path
 }
@@ -697,6 +751,35 @@ fn reset_branch_for_replay(
 ///|
 fn clear_operation_log_replay(state : BranchDocuments) -> Unit {
   state.replaying_operation_log = false
+}
+
+///|
+/// Restore main from the worker's captured post-import baseline and replay the
+/// router-owned seed operation journal. The journal is authoritative once the
+/// router accepts a replicated main RPC; replaying it is the recovery mechanism
+/// for crashed or diverged replicas. Entries are intentionally recorded again
+/// so the rebuilt worker has the same subsequent main operation log shape as
+/// its replicas.
+async fn DocumentStore::replay_main_baseline_log(
+  self : DocumentStore,
+  log : OperationLog,
+) -> Unit {
+  require_argument(
+    log.branch == "main",
+    "main baseline log branch must be main",
+  )
+  require_argument(
+    log.initial_clock_millis == simulation_initial_clock_millis(),
+    "main baseline log initial clock does not match this emulator",
+  )
+  let was_frozen = self.main_frozen
+  self.reset_main_to_seed_baseline()
+  defer self.set_main_frozen(was_frozen)
+  for entry in log.entries {
+    ignore(
+      execute_simulation_rpc_unlocked(self, "main", entry.path, entry.payload),
+    )
+  }
 }
 
 ///|
@@ -747,6 +830,26 @@ async fn execute_simulation_payload(
 ) -> Array[Bytes] {
   if branch_control_path(path) {
     return dispatch_branch_control_rpc(store, branch, path, payload)
+  }
+  if path == get_main_replication_state_path {
+    require_argument(
+      branch == "main",
+      "GetMainReplicationState must run on the main branch",
+    )
+    let state = store.branch("main")
+    let encoded = @buffer.Buffer()
+    encoded.write_bytesview(store.encode_branch_state("main")[:])
+    encoded.write_int64_be(state.operation_log.length().to_int64())
+    return [encoded.to_bytes()]
+  }
+  if path == replay_main_baseline_path {
+    require_argument(
+      branch == "main",
+      "ReplayMainBaseline must run on the main branch",
+    )
+    let log = decode_operation_log(payload)
+    store.replay_main_baseline_log(log)
+    return [store.encode_branch_state("main")]
   }
   if path == get_operation_log_path {
     return [encode_operation_log(store.operation_log(branch))]
