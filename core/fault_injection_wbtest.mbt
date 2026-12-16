@@ -1,5 +1,5 @@
 ///|
-fn fault001_rule(
+fn fault_injection_rule(
   branch : String,
   rpc : String,
   collection : String,
@@ -20,7 +20,7 @@ fn fault001_rule(
     probability,
     action,
     delay_millis,
-    message: "fault001 injected",
+    message: "fault_injection injected",
   }
 }
 
@@ -48,8 +48,8 @@ test "fault scenario JSON parses targets, conditions, and actions" {
 ///|
 async test "first-N rule injects UNAVAILABLE only for the targeted branch and collection" {
   let rules = [
-    fault001_rule(
-      "fault001-first",
+    fault_injection_rule(
+      "fault-injection-first",
       "GetDocument",
       "missing",
       "",
@@ -62,28 +62,30 @@ async test "first-N rule injects UNAVAILABLE only for the targeted branch and co
   ]
   let store = DocumentStore::new_with_fault_rules(rules)
   let same_store = DocumentStore::new_with_fault_rules(rules)
-  let payload = core003_smoke_encode(fault001_get_request("missing", "doc"))
+  let payload = document_crud_smoke_encode(
+    fault_injection_get_request("missing", "doc"),
+  )
 
   let first = execute_simulation_rpc_async(
-    store, "fault001-first", get_document_path, payload,
+    store, "fault-injection-first", get_document_path, payload,
   )
   let second = execute_simulation_rpc_async(
-    store, "fault001-first", get_document_path, payload,
+    store, "fault-injection-first", get_document_path, payload,
   )
   assert_eq(first.status, @moonrpc.Status::Unavailable.code())
   assert_eq(second.status, @moonrpc.Status::NotFound.code())
 
   let repeated_first = execute_simulation_rpc_async(
-    same_store, "fault001-first", get_document_path, payload,
+    same_store, "fault-injection-first", get_document_path, payload,
   )
   let repeated_second = execute_simulation_rpc_async(
-    same_store, "fault001-first", get_document_path, payload,
+    same_store, "fault-injection-first", get_document_path, payload,
   )
   assert_eq(repeated_first.status, first.status)
   assert_eq(repeated_second.status, second.status)
 
   let other_branch = execute_simulation_rpc_async(
-    store, "fault001-other", get_document_path, payload,
+    store, "fault-injection-other", get_document_path, payload,
   )
   assert_eq(other_branch.status, @moonrpc.Status::NotFound.code())
 }
@@ -91,8 +93,8 @@ async test "first-N rule injects UNAVAILABLE only for the targeted branch and co
 ///|
 async test "every-k rule and seeded probability reproduce with a fixed branch seed" {
   let every_rules = [
-    fault001_rule(
-      "fault001-every",
+    fault_injection_rule(
+      "fault-injection-every",
       "GetDocument",
       "",
       "",
@@ -104,23 +106,25 @@ async test "every-k rule and seeded probability reproduce with a fixed branch se
     ),
   ]
   let every_store = DocumentStore::new_with_fault_rules(every_rules)
-  let payload = core003_smoke_encode(fault001_get_request("missing", "doc"))
+  let payload = document_crud_smoke_encode(
+    fault_injection_get_request("missing", "doc"),
+  )
   let first = execute_simulation_rpc_async(
-    every_store, "fault001-every", get_document_path, payload,
+    every_store, "fault-injection-every", get_document_path, payload,
   )
   let second = execute_simulation_rpc_async(
-    every_store, "fault001-every", get_document_path, payload,
+    every_store, "fault-injection-every", get_document_path, payload,
   )
   let third = execute_simulation_rpc_async(
-    every_store, "fault001-every", get_document_path, payload,
+    every_store, "fault-injection-every", get_document_path, payload,
   )
   assert_eq(first.status, @moonrpc.Status::NotFound.code())
   assert_eq(second.status, @moonrpc.Status::Aborted.code())
   assert_eq(third.status, @moonrpc.Status::NotFound.code())
 
   let probability_rules = [
-    fault001_rule(
-      "fault001-probability",
+    fault_injection_rule(
+      "fault-injection-probability",
       "GetDocument",
       "",
       "",
@@ -138,12 +142,12 @@ async test "every-k rule and seeded probability reproduce with a fixed branch se
   for _ in 0..<50 {
     left_statuses.push(
       execute_simulation_rpc_async(
-        left, "fault001-probability", get_document_path, payload,
+        left, "fault-injection-probability", get_document_path, payload,
       ).status,
     )
     right_statuses.push(
       execute_simulation_rpc_async(
-        right, "fault001-probability", get_document_path, payload,
+        right, "fault-injection-probability", get_document_path, payload,
       ).status,
     )
   }
@@ -155,8 +159,8 @@ async test "every-k rule and seeded probability reproduce with a fixed branch se
 ///|
 async test "virtual delay advances the branch clock before a successful RPC" {
   let rules = [
-    fault001_rule(
-      "fault001-delay",
+    fault_injection_rule(
+      "fault-injection-delay",
       "CreateDocument",
       "delayed",
       "",
@@ -170,19 +174,21 @@ async test "virtual delay advances the branch clock before a successful RPC" {
   let store = DocumentStore::new_with_fault_rules(rules)
   let outcome = execute_simulation_rpc_async(
     store,
-    "fault001-delay",
+    "fault-injection-delay",
     create_document_path,
-    core003_smoke_encode(fault001_create_request("delayed", "item")),
+    document_crud_smoke_encode(
+      fault_injection_create_request("delayed", "item"),
+    ),
   )
   assert_eq(outcome.status, 0)
-  let created = core003_smoke_decode_document(outcome.responses[0])
+  let created = document_crud_smoke_decode_document(outcome.responses[0])
   let expected = timestamp_from_unix_millis(
     simulation_initial_clock_millis() + 21L,
   )
   assert_eq(created.create_time, Some(expected))
   assert_eq(created.update_time, Some(expected))
   assert_eq(
-    store.branch_clock_millis("fault001-delay"),
+    store.branch_clock_millis("fault-injection-delay"),
     simulation_initial_clock_millis() + 21L,
   )
 }
@@ -190,8 +196,8 @@ async test "virtual delay advances the branch clock before a successful RPC" {
 ///|
 async test "failBeforeCommit prevents writes and failAfterCommit preserves them while returning an error" {
   let before_rules = [
-    fault001_rule(
-      "fault001-before",
+    fault_injection_rule(
+      "fault-injection-before",
       "Commit",
       "",
       "writes/item",
@@ -203,24 +209,24 @@ async test "failBeforeCommit prevents writes and failAfterCommit preserves them 
     ),
   ]
   let before_store = DocumentStore::new_with_fault_rules(before_rules)
-  let commit_payload = core003_smoke_encode(
-    fault001_commit_request("writes", "item", 1),
+  let commit_payload = document_crud_smoke_encode(
+    fault_injection_commit_request("writes", "item", 1),
   )
   let before = execute_simulation_rpc_async(
-    before_store, "fault001-before", commit_path, commit_payload,
+    before_store, "fault-injection-before", commit_path, commit_payload,
   )
   assert_eq(before.status, @moonrpc.Status::Aborted.code())
   let missing = execute_simulation_rpc_async(
     before_store,
-    "fault001-before",
+    "fault-injection-before",
     get_document_path,
-    core003_smoke_encode(fault001_get_request("writes", "item")),
+    document_crud_smoke_encode(fault_injection_get_request("writes", "item")),
   )
   assert_eq(missing.status, @moonrpc.Status::NotFound.code())
 
   let after_rules = [
-    fault001_rule(
-      "fault001-after",
+    fault_injection_rule(
+      "fault-injection-after",
       "Commit",
       "",
       "writes/item",
@@ -233,44 +239,46 @@ async test "failBeforeCommit prevents writes and failAfterCommit preserves them 
   ]
   let after_store = DocumentStore::new_with_fault_rules(after_rules)
   let after = execute_simulation_rpc_async(
-    after_store, "fault001-after", commit_path, commit_payload,
+    after_store, "fault-injection-after", commit_path, commit_payload,
   )
   assert_eq(after.status, @moonrpc.Status::Unavailable.code())
   let fetched = execute_simulation_rpc_async(
     after_store,
-    "fault001-after",
+    "fault-injection-after",
     get_document_path,
-    core003_smoke_encode(fault001_get_request("writes", "item")),
+    document_crud_smoke_encode(fault_injection_get_request("writes", "item")),
   )
   assert_eq(fetched.status, 0)
-  let document = core003_smoke_decode_document(fetched.responses[0])
+  let document = document_crud_smoke_decode_document(fetched.responses[0])
   assert_eq(document.fields["score"], integer_value(1))
 
-  let log = after_store.operation_log("fault001-after")
-  let state_before_replay = after_store.encode_branch_state("fault001-after")
+  let log = after_store.operation_log("fault-injection-after")
+  let state_before_replay = after_store.encode_branch_state(
+    "fault-injection-after",
+  )
   let replayed = after_store.replay_operation_log(log)
   assert_eq(replayed, log.entries)
   assert_eq(
-    after_store.encode_branch_state("fault001-after"),
+    after_store.encode_branch_state("fault-injection-after"),
     state_before_replay,
   )
 }
 
 ///|
 async test "documentPath rules can target an auto-generated CreateDocument ID" {
-  let branch = "fault001-auto-id-target"
+  let branch = "fault-injection-auto-id-target"
   let probe_store = DocumentStore::new()
   let probe = execute_simulation_rpc_async(
     probe_store,
     branch,
     create_document_path,
-    core003_smoke_encode(fault001_create_request("users", "")),
+    document_crud_smoke_encode(fault_injection_create_request("users", "")),
   )
   assert_eq(probe.status, 0)
-  let probe_document = core003_smoke_decode_document(probe.responses[0])
+  let probe_document = document_crud_smoke_decode_document(probe.responses[0])
   let relative_path = relative_document_path(probe_document.name)
   let rules = [
-    fault001_rule(
+    fault_injection_rule(
       branch,
       "CreateDocument",
       "",
@@ -287,7 +295,7 @@ async test "documentPath rules can target an auto-generated CreateDocument ID" {
     store,
     branch,
     create_document_path,
-    core003_smoke_encode(fault001_create_request("users", "")),
+    document_crud_smoke_encode(fault_injection_create_request("users", "")),
   )
   assert_eq(outcome.status, @moonrpc.Status::Unavailable.code())
 }
@@ -296,20 +304,20 @@ async test "documentPath rules can target an auto-generated CreateDocument ID" {
 async test "disconnect and scenario file rules are recorded as deterministic fault outcomes" {
   let rules = parse_fault_scenario(
     (
-      #|{"rules":[{"branch":"fault001-disconnect","rpc":"GetDocument","first":1,"action":"disconnect"}]}
+      #|{"rules":[{"branch":"fault-injection-disconnect","rpc":"GetDocument","first":1,"action":"disconnect"}]}
     ),
   )
   let store = DocumentStore::new_with_fault_rules(rules)
   let outcome = execute_simulation_rpc_async(
     store,
-    "fault001-disconnect",
+    "fault-injection-disconnect",
     get_document_path,
-    core003_smoke_encode(fault001_get_request("missing", "doc")),
+    document_crud_smoke_encode(fault_injection_get_request("missing", "doc")),
   )
   assert_eq(outcome.status, fault_disconnect_status)
   assert_eq(outcome.message, "injected connection disconnect")
   let replayed = store.replay_operation_log(
-    store.operation_log("fault001-disconnect"),
+    store.operation_log("fault-injection-disconnect"),
   )
   assert_eq(replayed.length(), 1)
   assert_eq(replayed[0].status, fault_disconnect_status)

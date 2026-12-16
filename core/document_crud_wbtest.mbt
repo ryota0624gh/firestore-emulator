@@ -1,20 +1,20 @@
 ///|
-fn core003_parent() -> String {
+fn document_crud_parent() -> String {
   "projects/demo/databases/(default)/documents"
 }
 
 ///|
-fn core003_database() -> String {
+fn document_crud_database() -> String {
   "projects/demo/databases/(default)"
 }
 
 ///|
-fn core003_alice() -> String {
-  core003_parent() + "/users/alice"
+fn document_crud_alice() -> String {
+  document_crud_parent() + "/users/alice"
 }
 
 ///|
-fn core003_document(name : String) -> @firestore.Document {
+fn document_crud_document(name : String) -> @firestore.Document {
   let document : @firestore.Document = Default::default()
   document.name = name
   document.fields["displayName"] = string_value("Alice")
@@ -23,14 +23,14 @@ fn core003_document(name : String) -> @firestore.Document {
 }
 
 ///|
-fn core003_create_request(
+fn document_crud_create_request(
   document_id : String,
   document : @firestore.Document,
 ) -> @firestore.CreateDocumentRequest {
   let input : @firestore.Document = Default::default()
   input.fields = document.fields
   let request : @firestore.CreateDocumentRequest = Default::default()
-  request.parent = core003_parent()
+  request.parent = document_crud_parent()
   request.collection_id = "users"
   request.document_id = document_id
   request.document = Some(input)
@@ -38,14 +38,14 @@ fn core003_create_request(
 }
 
 ///|
-fn core003_get_request(name : String) -> @firestore.GetDocumentRequest {
+fn document_crud_get_request(name : String) -> @firestore.GetDocumentRequest {
   let request : @firestore.GetDocumentRequest = Default::default()
   request.name = name
   request
 }
 
 ///|
-fn core003_exists_precondition(exists : Bool) -> @firestore.Precondition {
+fn document_crud_exists_precondition(exists : Bool) -> @firestore.Precondition {
   let precondition : @firestore.Precondition = Default::default()
   precondition.condition_type = @firestore.Precondition_ConditionType::Exists(
     exists,
@@ -54,7 +54,7 @@ fn core003_exists_precondition(exists : Bool) -> @firestore.Precondition {
 }
 
 ///|
-fn core003_update_time_precondition(
+fn document_crud_update_time_precondition(
   update_time : @wellknown.Timestamp,
 ) -> @firestore.Precondition {
   let precondition : @firestore.Precondition = Default::default()
@@ -84,10 +84,10 @@ test "document create get update delete lifecycle and error codes" {
   let store = DocumentStore::new()
   let created = store.create_document(
     "branch-a",
-    core003_create_request("alice", core003_document("")),
+    document_crud_create_request("alice", document_crud_document("")),
     1000L,
   )
-  assert_eq(created.name, core003_alice())
+  assert_eq(created.name, document_crud_alice())
   assert_eq(created.create_time, Some(timestamp_from_unix_millis(1000L)))
   assert_eq(created.update_time, Some(timestamp_from_unix_millis(1000L)))
   assert_eq(created.fields["displayName"], string_value("Alice"))
@@ -97,7 +97,7 @@ test "document create get update delete lifecycle and error codes" {
       ignore(
         store.create_document(
           "branch-a",
-          core003_create_request("alice", core003_document("")),
+          document_crud_create_request("alice", document_crud_document("")),
           1001L,
         ),
       )
@@ -107,12 +107,12 @@ test "document create get update delete lifecycle and error codes" {
 
   let fetched = store.get_document(
     "branch-a",
-    core003_get_request(core003_alice()),
+    document_crud_get_request(document_crud_alice()),
   )
   assert_eq(fetched.fields["score"], integer_value(1))
 
   let update_input : @firestore.Document = Default::default()
-  update_input.name = core003_alice()
+  update_input.name = document_crud_alice()
   update_input.fields["score"] = integer_value(5)
   let update_mask : @firestore.DocumentMask = Default::default()
   update_mask.field_paths.push("score")
@@ -126,12 +126,15 @@ test "document create get update delete lifecycle and error codes" {
   assert_eq(updated.update_time, Some(timestamp_from_unix_millis(2000L)))
 
   let delete : @firestore.DeleteDocumentRequest = Default::default()
-  delete.name = core003_alice()
+  delete.name = document_crud_alice()
   store.delete_document("branch-a", delete, 4000L)
   expect_status_error(
     () => {
       ignore(
-        store.get_document("branch-a", core003_get_request(core003_alice())),
+        store.get_document(
+          "branch-a",
+          document_crud_get_request(document_crud_alice()),
+        ),
       )
     },
     @moonrpc.Status::NotFound,
@@ -147,29 +150,29 @@ test "preconditions enforce exists and exact update time" {
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("alice", core003_document("")),
+      document_crud_create_request("alice", document_crud_document("")),
       1000L,
     ),
   )
   let update_input : @firestore.Document = Default::default()
-  update_input.name = core003_alice()
+  update_input.name = document_crud_alice()
   update_input.fields["score"] = integer_value(2)
   let update : @firestore.UpdateDocumentRequest = Default::default()
   update.document = Some(update_input)
-  update.current_document = Some(core003_exists_precondition(false))
+  update.current_document = Some(document_crud_exists_precondition(false))
   expect_status_error(
     () => ignore(store.update_document("branch-a", update, 2000L)),
     @moonrpc.Status::FailedPrecondition,
   )
 
   update.current_document = Some(
-    core003_update_time_precondition(timestamp_from_unix_millis(1000L)),
+    document_crud_update_time_precondition(timestamp_from_unix_millis(1000L)),
   )
   let updated = store.update_document("branch-a", update, 2000L)
   assert_eq(updated.fields["score"], integer_value(2))
 
   update.current_document = Some(
-    core003_update_time_precondition(timestamp_from_unix_millis(1000L)),
+    document_crud_update_time_precondition(timestamp_from_unix_millis(1000L)),
   )
   expect_status_error(
     () => ignore(store.update_document("branch-a", update, 3000L)),
@@ -178,7 +181,7 @@ test "preconditions enforce exists and exact update time" {
 }
 
 ///|
-fn core003_transform(
+fn document_crud_transform(
   field_path : String,
   transform_type : @firestore.DocumentTransform_FieldTransform_TransformType,
 ) -> @firestore.DocumentTransform_FieldTransform {
@@ -189,7 +192,7 @@ fn core003_transform(
 }
 
 ///|
-fn core003_transform_write(
+fn document_crud_transform_write(
   name : String,
   transforms : Array[@firestore.DocumentTransform_FieldTransform],
 ) -> @firestore.Write {
@@ -202,14 +205,16 @@ fn core003_transform_write(
 }
 
 ///|
-fn core003_array(elements : Array[@firestore.Value]) -> @firestore.ArrayValue {
+fn document_crud_array(
+  elements : Array[@firestore.Value],
+) -> @firestore.ArrayValue {
   let array : @firestore.ArrayValue = Default::default()
   array.values = elements
   array
 }
 
 ///|
-fn core003_timestamp_value(millis : Int64) -> @firestore.Value {
+fn document_crud_timestamp_value(millis : Int64) -> @firestore.Value {
   let value : @firestore.Value = Default::default()
   value.value_type = @firestore.Value_ValueType::TimestampValue(
     timestamp_from_unix_millis(millis),
@@ -218,7 +223,7 @@ fn core003_timestamp_value(millis : Int64) -> @firestore.Value {
 }
 
 ///|
-fn core003_assert_nan(value : @firestore.Value) -> Unit raise {
+fn document_crud_assert_nan(value : @firestore.Value) -> Unit raise {
   match value.value_type {
     @firestore.Value_ValueType::DoubleValue(double) =>
       assert_true(double.is_nan())
@@ -229,7 +234,7 @@ fn core003_assert_nan(value : @firestore.Value) -> Unit raise {
 ///|
 test "maximum and minimum transforms implement official numeric semantics" {
   let store = DocumentStore::new()
-  let input = core003_document("")
+  let input = document_crud_document("")
   input.fields["textMax"] = string_value("not numeric")
   input.fields["maxMixed"] = integer_value(3)
   input.fields["maxKeep"] = integer_value(5)
@@ -244,78 +249,78 @@ test "maximum and minimum transforms implement official numeric semantics" {
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("alice", input),
+      document_crud_create_request("alice", input),
       1000L,
     ),
   )
 
   let nan = double_value(0.0 / 0.0)
   let transforms = [
-    core003_transform(
+    document_crud_transform(
       "missingMax",
       @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(
         integer_value(5),
       ),
     ),
-    core003_transform(
+    document_crud_transform(
       "textMax",
       @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(
         integer_value(2),
       ),
     ),
-    core003_transform(
+    document_crud_transform(
       "maxMixed",
       @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(
         double_value(3.5),
       ),
     ),
-    core003_transform(
+    document_crud_transform(
       "maxKeep",
       @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(
         double_value(4.5),
       ),
     ),
-    core003_transform(
+    document_crud_transform(
       "minMixed",
       @firestore.DocumentTransform_FieldTransform_TransformType::Minimum(
         double_value(2.5),
       ),
     ),
-    core003_transform(
+    document_crud_transform(
       "minKeep",
       @firestore.DocumentTransform_FieldTransform_TransformType::Minimum(
         integer_value(4),
       ),
     ),
-    core003_transform(
+    document_crud_transform(
       "eqInt",
       @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(
         double_value(3.0),
       ),
     ),
-    core003_transform(
+    document_crud_transform(
       "eqDouble",
       @firestore.DocumentTransform_FieldTransform_TransformType::Minimum(
         integer_value(3),
       ),
     ),
-    core003_transform(
+    document_crud_transform(
       "zeroInt",
       @firestore.DocumentTransform_FieldTransform_TransformType::Minimum(
         double_value(-0.0),
       ),
     ),
-    core003_transform(
+    document_crud_transform(
       "zeroDouble",
       @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(
         integer_value(0),
       ),
     ),
-    core003_transform(
+    document_crud_transform(
       "nanInput",
       @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(nan),
     ),
-    core003_transform(
+    document_crud_transform(
       "nanCurrent",
       @firestore.DocumentTransform_FieldTransform_TransformType::Minimum(
         integer_value(1),
@@ -323,8 +328,10 @@ test "maximum and minimum transforms implement official numeric semantics" {
     ),
   ]
   let commit : @firestore.CommitRequest = Default::default()
-  commit.database = core003_database()
-  commit.writes.push(core003_transform_write(core003_alice(), transforms))
+  commit.database = document_crud_database()
+  commit.writes.push(
+    document_crud_transform_write(document_crud_alice(), transforms),
+  )
   let response = store.commit_documents("branch-a", commit, 5000L)
   assert_eq(response.write_results.length(), 1)
   let results = response.write_results[0].transform_results
@@ -338,12 +345,12 @@ test "maximum and minimum transforms implement official numeric semantics" {
   assert_eq(results[6], integer_value(3))
   assert_eq(results[7], double_value(3.0))
   assert_eq(results[8], integer_value(0))
-  core003_assert_nan(results[10])
-  core003_assert_nan(results[11])
+  document_crud_assert_nan(results[10])
+  document_crud_assert_nan(results[11])
 
   let fetched = store.get_document(
     "branch-a",
-    core003_get_request(core003_alice()),
+    document_crud_get_request(document_crud_alice()),
   )
   assert_eq(fetched.fields["missingMax"], integer_value(5))
   assert_eq(fetched.fields["textMax"], integer_value(2))
@@ -359,23 +366,23 @@ test "maximum and minimum transforms implement official numeric semantics" {
       assert_true(1.0 / zero < 0.0)
     _ => fail("zeroDouble did not keep the stored double type")
   }
-  core003_assert_nan(fetched.fields["nanInput"])
-  core003_assert_nan(fetched.fields["nanCurrent"])
+  document_crud_assert_nan(fetched.fields["nanInput"])
+  document_crud_assert_nan(fetched.fields["nanCurrent"])
 
   // Numerically equivalent maximum/minimum operations and an already-NaN
   // minimum do not mutate the document, so WriteResult keeps the previous
   // update_time while still returning the resulting field values.
   let unchanged_commit : @firestore.CommitRequest = Default::default()
-  unchanged_commit.database = core003_database()
+  unchanged_commit.database = document_crud_database()
   unchanged_commit.writes.push(
-    core003_transform_write(core003_alice(), [
-      core003_transform(
+    document_crud_transform_write(document_crud_alice(), [
+      document_crud_transform(
         "eqInt",
         @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(
           double_value(3.0),
         ),
       ),
-      core003_transform(
+      document_crud_transform(
         "nanCurrent",
         @firestore.DocumentTransform_FieldTransform_TransformType::Minimum(
           integer_value(1),
@@ -399,19 +406,19 @@ test "maximum and minimum reject non numeric operands" {
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("alice", core003_document("")),
+      document_crud_create_request("alice", document_crud_document("")),
       1000L,
     ),
   )
 
   let timestamp_commit : @firestore.CommitRequest = Default::default()
-  timestamp_commit.database = core003_database()
+  timestamp_commit.database = document_crud_database()
   timestamp_commit.writes.push(
-    core003_transform_write(core003_alice(), [
-      core003_transform(
+    document_crud_transform_write(document_crud_alice(), [
+      document_crud_transform(
         "score",
         @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(
-          core003_timestamp_value(1000L),
+          document_crud_timestamp_value(1000L),
         ),
       ),
     ]),
@@ -422,10 +429,10 @@ test "maximum and minimum reject non numeric operands" {
   )
 
   let string_commit : @firestore.CommitRequest = Default::default()
-  string_commit.database = core003_database()
+  string_commit.database = document_crud_database()
   string_commit.writes.push(
-    core003_transform_write(core003_alice(), [
-      core003_transform(
+    document_crud_transform_write(document_crud_alice(), [
+      document_crud_transform(
         "score",
         @firestore.DocumentTransform_FieldTransform_TransformType::Minimum(
           string_value("1"),
@@ -439,7 +446,7 @@ test "maximum and minimum reject non numeric operands" {
   )
   let fetched = store.get_document(
     "branch-a",
-    core003_get_request(core003_alice()),
+    document_crud_get_request(document_crud_alice()),
   )
   assert_eq(fetched.fields["score"], integer_value(1))
 }
@@ -450,25 +457,25 @@ test "commit applies increment server timestamp and array transforms atomically"
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("alice", core003_document("")),
+      document_crud_create_request("alice", document_crud_document("")),
       1000L,
     ),
   )
 
   let first_transforms = [
-    core003_transform(
+    document_crud_transform(
       "score",
       @firestore.DocumentTransform_FieldTransform_TransformType::Increment(
         integer_value(2),
       ),
     ),
-    core003_transform(
+    document_crud_transform(
       "tags",
       @firestore.DocumentTransform_FieldTransform_TransformType::AppendMissingElements(
-        core003_array([string_value("a"), string_value("b")]),
+        document_crud_array([string_value("a"), string_value("b")]),
       ),
     ),
-    core003_transform(
+    document_crud_transform(
       "serverTime",
       @firestore.DocumentTransform_FieldTransform_TransformType::SetToServerValue(
         @firestore.DocumentTransform_FieldTransform_ServerValue::REQUEST_TIME,
@@ -476,18 +483,20 @@ test "commit applies increment server timestamp and array transforms atomically"
     ),
   ]
   let second_transforms = [
-    core003_transform(
+    document_crud_transform(
       "tags",
       @firestore.DocumentTransform_FieldTransform_TransformType::RemoveAllFromArray(
-        core003_array([string_value("a")]),
+        document_crud_array([string_value("a")]),
       ),
     ),
   ]
   let commit : @firestore.CommitRequest = Default::default()
-  commit.database = core003_database()
-  commit.writes.push(core003_transform_write(core003_alice(), first_transforms))
+  commit.database = document_crud_database()
   commit.writes.push(
-    core003_transform_write(core003_alice(), second_transforms),
+    document_crud_transform_write(document_crud_alice(), first_transforms),
+  )
+  commit.writes.push(
+    document_crud_transform_write(document_crud_alice(), second_transforms),
   )
   let response = store.commit_documents("branch-a", commit, 5000L)
   assert_eq(response.write_results.length(), 2)
@@ -495,7 +504,7 @@ test "commit applies increment server timestamp and array transforms atomically"
 
   let fetched = store.get_document(
     "branch-a",
-    core003_get_request(core003_alice()),
+    document_crud_get_request(document_crud_alice()),
   )
   assert_eq(fetched.fields["score"], integer_value(3))
   match fetched.fields["tags"].value_type {
@@ -514,15 +523,19 @@ test "commit applies increment server timestamp and array transforms atomically"
 
   // A later precondition failure rolls back the earlier write in the same commit.
   let update_input : @firestore.Document = Default::default()
-  update_input.name = core003_alice()
+  update_input.name = document_crud_alice()
   update_input.fields["score"] = integer_value(99)
   let update_write : @firestore.Write = Default::default()
   update_write.operation = @firestore.Write_Operation::Update(update_input)
   let failing_delete : @firestore.Write = Default::default()
-  failing_delete.operation = @firestore.Write_Operation::Delete(core003_alice())
-  failing_delete.current_document = Some(core003_exists_precondition(false))
+  failing_delete.operation = @firestore.Write_Operation::Delete(
+    document_crud_alice(),
+  )
+  failing_delete.current_document = Some(
+    document_crud_exists_precondition(false),
+  )
   let atomic_commit : @firestore.CommitRequest = Default::default()
-  atomic_commit.database = core003_database()
+  atomic_commit.database = document_crud_database()
   atomic_commit.writes.push(update_write)
   atomic_commit.writes.push(failing_delete)
   expect_status_error(
@@ -531,7 +544,7 @@ test "commit applies increment server timestamp and array transforms atomically"
   )
   let after = store.get_document(
     "branch-a",
-    core003_get_request(core003_alice()),
+    document_crud_get_request(document_crud_alice()),
   )
   assert_eq(after.fields["score"], integer_value(3))
 }
@@ -542,39 +555,39 @@ test "batch get list pagination read mask and branch isolation" {
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("bob", core003_document("")),
+      document_crud_create_request("bob", document_crud_document("")),
       1000L,
     ),
   )
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("alice", core003_document("")),
+      document_crud_create_request("alice", document_crud_document("")),
       1001L,
     ),
   )
 
   let batch : @firestore.BatchGetDocumentsRequest = Default::default()
-  batch.database = core003_database()
-  batch.documents.push(core003_parent() + "/users/alice")
-  batch.documents.push(core003_parent() + "/users/missing")
-  batch.documents.push(core003_parent() + "/users/alice")
+  batch.database = document_crud_database()
+  batch.documents.push(document_crud_parent() + "/users/alice")
+  batch.documents.push(document_crud_parent() + "/users/missing")
+  batch.documents.push(document_crud_parent() + "/users/alice")
   let responses = store.batch_get_documents("branch-a", batch, 2000L)
   assert_eq(responses.length(), 2)
   match responses[0].result {
     @firestore.BatchGetDocumentsResponse_Result::Found(document) =>
-      assert_eq(document.name, core003_parent() + "/users/alice")
+      assert_eq(document.name, document_crud_parent() + "/users/alice")
     _ => fail("first batch result was not found")
   }
   match responses[1].result {
     @firestore.BatchGetDocumentsResponse_Result::Missing(name) =>
-      assert_eq(name, core003_parent() + "/users/missing")
+      assert_eq(name, document_crud_parent() + "/users/missing")
     _ => fail("second batch result was not missing")
   }
   assert_eq(responses[0].read_time, Some(timestamp_from_unix_millis(2000L)))
 
   let list : @firestore.ListDocumentsRequest = Default::default()
-  list.parent = core003_parent()
+  list.parent = document_crud_parent()
   list.collection_id = "users"
   list.page_size = 1
   let mask : @firestore.DocumentMask = Default::default()
@@ -582,7 +595,7 @@ test "batch get list pagination read mask and branch isolation" {
   list.mask = Some(mask)
   let page1 = store.list_documents("branch-a", list)
   assert_eq(page1.documents.length(), 1)
-  assert_eq(page1.documents[0].name, core003_parent() + "/users/alice")
+  assert_eq(page1.documents[0].name, document_crud_parent() + "/users/alice")
   assert_eq(page1.documents[0].fields.length(), 1)
   assert_true(page1.documents[0].fields.get("displayName") is Some(_))
   assert_eq(page1.next_page_token, "1")
@@ -590,7 +603,7 @@ test "batch get list pagination read mask and branch isolation" {
   list.page_token = page1.next_page_token
   let page2 = store.list_documents("branch-a", list)
   assert_eq(page2.documents.length(), 1)
-  assert_eq(page2.documents[0].name, core003_parent() + "/users/bob")
+  assert_eq(page2.documents[0].name, document_crud_parent() + "/users/bob")
   assert_eq(page2.next_page_token, "")
 
   list.page_token = ""
@@ -601,7 +614,7 @@ test "batch get list pagination read mask and branch isolation" {
 ///|
 test "invalid names malformed protobuf and unknown transactions return canonical statuses" {
   let store = DocumentStore::new()
-  let invalid_get = core003_get_request("bad/name")
+  let invalid_get = document_crud_get_request("bad/name")
   expect_status_error(
     () => ignore(store.get_document("branch-a", invalid_get)),
     @moonrpc.Status::InvalidArgument,
@@ -617,7 +630,7 @@ test "invalid names malformed protobuf and unknown transactions return canonical
     @moonrpc.Status::InvalidArgument,
   )
 
-  let transactional_get = core003_get_request(core003_alice())
+  let transactional_get = document_crud_get_request(document_crud_alice())
   transactional_get.consistency_selector = @firestore.GetDocumentRequest_ConsistencySelector::Transaction(
     b"tx",
   )
@@ -633,7 +646,7 @@ test "delete after commit removes transformed document" {
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("alice", core003_document("")),
+      document_crud_create_request("alice", document_crud_document("")),
       1000L,
     ),
   )
@@ -643,16 +656,21 @@ test "delete after commit removes transformed document" {
     integer_value(2),
   )
   let commit : @firestore.CommitRequest = Default::default()
-  commit.database = core003_database()
-  commit.writes.push(core003_transform_write(core003_alice(), [increment]))
+  commit.database = document_crud_database()
+  commit.writes.push(
+    document_crud_transform_write(document_crud_alice(), [increment]),
+  )
   ignore(store.commit_documents("branch-a", commit, 2000L))
   let delete : @firestore.DeleteDocumentRequest = Default::default()
-  delete.name = core003_alice()
+  delete.name = document_crud_alice()
   store.delete_document("branch-a", delete, 4000L)
   expect_status_error(
     () => {
       ignore(
-        store.get_document("branch-a", core003_get_request(core003_alice())),
+        store.get_document(
+          "branch-a",
+          document_crud_get_request(document_crud_alice()),
+        ),
       )
     },
     @moonrpc.Status::NotFound,
@@ -665,13 +683,13 @@ test "update mask merges deletes and upserts documents" {
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("alice", core003_document("")),
+      document_crud_create_request("alice", document_crud_document("")),
       1000L,
     ),
   )
 
   let input : @firestore.Document = Default::default()
-  input.name = core003_alice()
+  input.name = document_crud_alice()
   input.fields["score"] = integer_value(7)
   let mask : @firestore.DocumentMask = Default::default()
   mask.field_paths.push("score")
@@ -684,7 +702,7 @@ test "update mask merges deletes and upserts documents" {
   assert_true(updated.fields.get("displayName") is None)
 
   let upsert_input : @firestore.Document = Default::default()
-  upsert_input.name = core003_parent() + "/users/new"
+  upsert_input.name = document_crud_parent() + "/users/new"
   upsert_input.fields["score"] = integer_value(1)
   let upsert : @firestore.UpdateDocumentRequest = Default::default()
   upsert.document = Some(upsert_input)

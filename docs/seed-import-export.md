@@ -10,7 +10,7 @@ worker starts serving, so all workers have the same initial `main` baseline:
 
 ```sh
 moon run cmd/firestore-emulator --target native -- \
-  router --listen 127.0.0.1:8080 --seed-import examples/import001-seed.json
+  router --listen 127.0.0.1:8080 --seed-import examples/typed-values-seed.json
 ```
 
 Two input shapes are supported:
@@ -67,7 +67,7 @@ with tagged objects. Typed values use:
 `[0, 999999999]`. `$reference` accepts either a document path relative to the
 fixture project/database or a full `projects/.../documents/...` resource name.
 `$bytes` is standard base64. `$integer` and `$double` accept numbers or decimal
-strings. `examples/import001-official-export` is a small synthetic export
+strings. `examples/official-export-fixture` is a small synthetic export
 captured from the official emulator and is used by CI as an import oracle.
 
 ## Frozen-main export

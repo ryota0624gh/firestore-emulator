@@ -89,7 +89,7 @@ async fn wait_worker_restart(
 /// End-to-end smoke check used by CI. It expects a router started with two
 /// workers and verifies branch distribution, fixed affinity, router survival,
 /// and worker restart after SIGKILL.
-pub async fn run_core002_smoke(
+pub async fn run_router_worker_smoke(
   listen_addr : String,
   socket_dir : String,
 ) -> Unit {
@@ -167,6 +167,6 @@ pub async fn run_core002_smoke(
 
     channel.close()
     pump.cancel()
-    println("core002-smoke status=ok")
+    println("router-worker-smoke status=ok")
   })
 }

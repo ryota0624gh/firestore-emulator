@@ -3,20 +3,20 @@
 pub(all) enum Mode {
   Router
   Worker
-  Core002Smoke
-  Core003Smoke
-  Core004Smoke
-  Core005Smoke
-  Core034Smoke
-  Branch001Smoke
-  Branch002Smoke
-  Branch036Smoke
-  Sim001Smoke
-  Fault001Smoke
-  Listen001Smoke
-  Strict001Smoke
-  Import001Smoke
-  Sim001RestartSmoke
+  RouterWorkerSmoke
+  DocumentCrudSmoke
+  StructuredQuerySmoke
+  TransactionIsolationSmoke
+  TimestampPrecisionSmoke
+  BranchSeedFreezeSmoke
+  BranchControlLifecycleSmoke
+  BranchRestartRecoverySmoke
+  DeterministicSimulationSmoke
+  FaultInjectionSmoke
+  ListenWriteStreamsSmoke
+  ProductionStrictProfileSmoke
+  SeedImportExportSmoke
+  DeterministicRestartReplaySmoke
 }
 
 ///|
@@ -201,9 +201,9 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         production_profile: "compat",
         seed_import,
       }
-    ["import001-smoke", listen_addr, output_dir, phase] =>
+    ["seed-import-export-smoke", listen_addr, output_dir, phase] =>
       LaunchConfig::{
-        mode: Import001Smoke,
+        mode: SeedImportExportSmoke,
         worker_id: None,
         listen_addr,
         workers: 0,
@@ -213,9 +213,9 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         production_profile: "compat",
         seed_import: "",
       }
-    ["sim001-restart-smoke", listen_addr, work_dir, phase] =>
+    ["deterministic-restart-replay-smoke", listen_addr, work_dir, phase] =>
       LaunchConfig::{
-        mode: Sim001RestartSmoke,
+        mode: DeterministicRestartReplaySmoke,
         worker_id: None,
         listen_addr,
         workers: 0,
@@ -225,9 +225,9 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         production_profile: "compat",
         seed_import: "",
       }
-    ["core002-smoke", listen_addr, socket_dir] =>
+    ["router-worker-smoke", listen_addr, socket_dir] =>
       LaunchConfig::{
-        mode: Core002Smoke,
+        mode: RouterWorkerSmoke,
         worker_id: None,
         listen_addr,
         workers: 0,
@@ -237,9 +237,9 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         production_profile: "compat",
         seed_import: "",
       }
-    ["core003-smoke", listen_addr] =>
+    ["document-crud-smoke", listen_addr] =>
       LaunchConfig::{
-        mode: Core003Smoke,
+        mode: DocumentCrudSmoke,
         worker_id: None,
         listen_addr,
         workers: 0,
@@ -249,9 +249,9 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         production_profile: "compat",
         seed_import: "",
       }
-    ["core004-smoke", listen_addr] =>
+    ["structured-query-smoke", listen_addr] =>
       LaunchConfig::{
-        mode: Core004Smoke,
+        mode: StructuredQuerySmoke,
         worker_id: None,
         listen_addr,
         workers: 0,
@@ -261,9 +261,9 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         production_profile: "compat",
         seed_import: "",
       }
-    ["core005-smoke", listen_addr] =>
+    ["transaction-isolation-smoke", listen_addr] =>
       LaunchConfig::{
-        mode: Core005Smoke,
+        mode: TransactionIsolationSmoke,
         worker_id: None,
         listen_addr,
         workers: 0,
@@ -273,9 +273,9 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         production_profile: "compat",
         seed_import: "",
       }
-    ["core034-smoke", listen_addr] =>
+    ["timestamp-precision-smoke", listen_addr] =>
       LaunchConfig::{
-        mode: Core034Smoke,
+        mode: TimestampPrecisionSmoke,
         worker_id: None,
         listen_addr,
         workers: 0,
@@ -285,9 +285,9 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         production_profile: "compat",
         seed_import: "",
       }
-    ["branch001-smoke", listen_addr] =>
+    ["branch-seed-freeze-smoke", listen_addr] =>
       LaunchConfig::{
-        mode: Branch001Smoke,
+        mode: BranchSeedFreezeSmoke,
         worker_id: None,
         listen_addr,
         workers: 0,
@@ -297,9 +297,9 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         production_profile: "compat",
         seed_import: "",
       }
-    ["branch002-smoke", listen_addr] =>
+    ["branch-control-lifecycle-smoke", listen_addr] =>
       LaunchConfig::{
-        mode: Branch002Smoke,
+        mode: BranchControlLifecycleSmoke,
         worker_id: None,
         listen_addr,
         workers: 0,
@@ -309,9 +309,9 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         production_profile: "compat",
         seed_import: "",
       }
-    ["branch036-smoke", listen_addr, socket_dir] =>
+    ["branch-restart-recovery-smoke", listen_addr, socket_dir] =>
       LaunchConfig::{
-        mode: Branch036Smoke,
+        mode: BranchRestartRecoverySmoke,
         worker_id: None,
         listen_addr,
         workers: 0,
@@ -321,9 +321,9 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         production_profile: "compat",
         seed_import: "",
       }
-    ["sim001-smoke", listen_addr] =>
+    ["deterministic-simulation-smoke", listen_addr] =>
       LaunchConfig::{
-        mode: Sim001Smoke,
+        mode: DeterministicSimulationSmoke,
         worker_id: None,
         listen_addr,
         workers: 0,
@@ -333,9 +333,9 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         production_profile: "compat",
         seed_import: "",
       }
-    ["fault001-smoke", listen_addr] =>
+    ["fault-injection-smoke", listen_addr] =>
       LaunchConfig::{
-        mode: Fault001Smoke,
+        mode: FaultInjectionSmoke,
         worker_id: None,
         listen_addr,
         workers: 0,
@@ -345,9 +345,9 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         production_profile: "compat",
         seed_import: "",
       }
-    ["strict001-smoke", listen_addr] =>
+    ["production-strict-profile-smoke", listen_addr] =>
       LaunchConfig::{
-        mode: Strict001Smoke,
+        mode: ProductionStrictProfileSmoke,
         worker_id: None,
         listen_addr,
         workers: 0,
@@ -357,9 +357,9 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         production_profile: "compat",
         seed_import: "",
       }
-    ["listen001-smoke", listen_addr] =>
+    ["listen-write-streams-smoke", listen_addr] =>
       LaunchConfig::{
-        mode: Listen001Smoke,
+        mode: ListenWriteStreamsSmoke,
         worker_id: None,
         listen_addr,
         workers: 0,
@@ -380,23 +380,32 @@ pub fn LaunchConfig::describe(self : LaunchConfig) -> String {
       "mode=router listen=\{self.listen_addr} workers=\{self.workers} socket-dir=\{self.socket_dir}"
     Worker =>
       "mode=worker worker-id=\{self.worker_id.unwrap_or(-1)} socket=\{self.worker_socket_path.unwrap_or("")}"
-    Core002Smoke =>
-      "mode=core002-smoke listen=\{self.listen_addr} socket-dir=\{self.socket_dir}"
-    Core003Smoke => "mode=core003-smoke listen=\{self.listen_addr}"
-    Core004Smoke => "mode=core004-smoke listen=\{self.listen_addr}"
-    Core005Smoke => "mode=core005-smoke listen=\{self.listen_addr}"
-    Core034Smoke => "mode=core034-smoke listen=\{self.listen_addr}"
-    Branch001Smoke => "mode=branch001-smoke listen=\{self.listen_addr}"
-    Branch002Smoke => "mode=branch002-smoke listen=\{self.listen_addr}"
-    Branch036Smoke =>
-      "mode=branch036-smoke listen=\{self.listen_addr} socket-dir=\{self.socket_dir}"
-    Sim001Smoke => "mode=sim001-smoke listen=\{self.listen_addr}"
-    Fault001Smoke => "mode=fault001-smoke listen=\{self.listen_addr}"
-    Listen001Smoke => "mode=listen001-smoke listen=\{self.listen_addr}"
-    Strict001Smoke => "mode=strict001-smoke listen=\{self.listen_addr}"
-    Import001Smoke =>
-      "mode=import001-smoke listen=\{self.listen_addr} output=\{self.socket_dir}"
-    Sim001RestartSmoke =>
-      "mode=sim001-restart-smoke listen=\{self.listen_addr} work-dir=\{self.socket_dir}"
+    RouterWorkerSmoke =>
+      "mode=router-worker-smoke listen=\{self.listen_addr} socket-dir=\{self.socket_dir}"
+    DocumentCrudSmoke => "mode=document-crud-smoke listen=\{self.listen_addr}"
+    StructuredQuerySmoke =>
+      "mode=structured-query-smoke listen=\{self.listen_addr}"
+    TransactionIsolationSmoke =>
+      "mode=transaction-isolation-smoke listen=\{self.listen_addr}"
+    TimestampPrecisionSmoke =>
+      "mode=timestamp-precision-smoke listen=\{self.listen_addr}"
+    BranchSeedFreezeSmoke =>
+      "mode=branch-seed-freeze-smoke listen=\{self.listen_addr}"
+    BranchControlLifecycleSmoke =>
+      "mode=branch-control-lifecycle-smoke listen=\{self.listen_addr}"
+    BranchRestartRecoverySmoke =>
+      "mode=branch-restart-recovery-smoke listen=\{self.listen_addr} socket-dir=\{self.socket_dir}"
+    DeterministicSimulationSmoke =>
+      "mode=deterministic-simulation-smoke listen=\{self.listen_addr}"
+    FaultInjectionSmoke =>
+      "mode=fault-injection-smoke listen=\{self.listen_addr}"
+    ListenWriteStreamsSmoke =>
+      "mode=listen-write-streams-smoke listen=\{self.listen_addr}"
+    ProductionStrictProfileSmoke =>
+      "mode=production-strict-profile-smoke listen=\{self.listen_addr}"
+    SeedImportExportSmoke =>
+      "mode=seed-import-export-smoke listen=\{self.listen_addr} output=\{self.socket_dir}"
+    DeterministicRestartReplaySmoke =>
+      "mode=deterministic-restart-replay-smoke listen=\{self.listen_addr} work-dir=\{self.socket_dir}"
   }
 }

@@ -7,6 +7,8 @@ Operating rules for agents working in this repository.
 - Implementation language is MoonBit only. The emulator is a single binary
   with router and worker modes; parallelism comes from the worker process
   pool, not threads.
+- Do not use issue numbers in file names or identifiers. Choose names
+  that describe the content or behavior instead.
 - Verifying compatibility with any specific client language is not the
   tool's responsibility. Do not add client-language verification work.
 - If work on an issue reveals new facts, gaps, or follow-up work, create a

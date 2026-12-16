@@ -95,7 +95,7 @@ test "JSON fixture parses tagged values and relative references" {
 }
 
 ///|
-fn import001_index_metadata_error(text : String) -> String {
+fn seed_import_export_index_metadata_error(text : String) -> String {
   try {
     ignore(parse_seed_index_metadata(text))
     "expected index metadata parsing to fail"
@@ -107,10 +107,10 @@ fn import001_index_metadata_error(text : String) -> String {
 
 ///|
 test "composite index metadata rejects malformed input and version mismatch" {
-  let malformed = import001_index_metadata_error("{")
+  let malformed = seed_import_export_index_metadata_error("{")
   assert_true(malformed.contains("index metadata JSON parse failed"))
 
-  let version_mismatch = import001_index_metadata_error(
+  let version_mismatch = seed_import_export_index_metadata_error(
     (
       #|{
       #|  "kind": "firestore-emulator/composite-indexes",
@@ -122,7 +122,7 @@ test "composite index metadata rejects malformed input and version mismatch" {
   )
   assert_true(version_mismatch.contains("unsupported index metadata version 2"))
 
-  let wrong_shape = import001_index_metadata_error(
+  let wrong_shape = seed_import_export_index_metadata_error(
     (
       #|{
       #|  "kind": "firestore-emulator/composite-indexes",
@@ -143,12 +143,15 @@ test "composite index metadata rejects malformed input and version mismatch" {
 
 ///|
 async test "frozen main export/import restores indexes for fingerprint replay and strict readiness" {
-  let source = strict001_strict_store()
+  let source = production_strict_profile_strict_store()
   let seed_document : @firestore.Document = Default::default()
   seed_document.name = "projects/p/databases/(default)/documents/users/seeded"
   seed_document.fields["score"] = integer_value(1)
   assert_eq(source.import_seed_documents([seed_document]), 1)
-  let created = source.create_index("main", strict001_composite_index_request())
+  let created = source.create_index(
+    "main",
+    production_strict_profile_composite_index_request(),
+  )
   ignore(source.advance_branch_clock("main", 2000L))
   let export_clock = source.branch_clock_millis("main")
 
@@ -158,9 +161,9 @@ async test "frozen main export/import restores indexes for fingerprint replay an
     branch,
     create_index_path,
     encode_control_message(
-      strict001_index_request("users", false, [
-        strict001_index_field("state", false, false),
-        strict001_index_field("age", false, false),
+      production_strict_profile_index_request("users", false, [
+        production_strict_profile_index_field("state", false, false),
+        production_strict_profile_index_field("age", false, false),
       ]),
     ),
   )
@@ -169,21 +172,27 @@ async test "frozen main export/import restores indexes for fingerprint replay an
     source,
     branch,
     advance_virtual_clock_path,
-    sim001_clock_payload(strict_composite_index_build_millis),
+    deterministic_simulation_clock_payload(strict_composite_index_build_millis),
   )
   assert_eq(advanced.status, 0)
   let query = execute_simulation_rpc_async(
     source,
     branch,
     run_query_path,
-    core004_smoke_encode(strict001_smoke_composite_query()),
+    structured_query_smoke_encode(
+      production_strict_profile_smoke_composite_query(),
+    ),
   )
   assert_eq(query.status, 0)
   let branch_index_query = execute_simulation_rpc_async(
     source,
     branch,
     run_query_path,
-    core004_smoke_encode(core004_run_request(strict001_equality_range_query())),
+    structured_query_smoke_encode(
+      structured_query_run_request(
+        production_strict_profile_equality_range_query(),
+      ),
+    ),
   )
   assert_eq(branch_index_query.status, 0)
   let log = source.operation_log(branch)
@@ -198,10 +207,10 @@ async test "frozen main export/import restores indexes for fingerprint replay an
     @fs.exists(dir + "/firestore_export/firestore-emulator-indexes.json"),
   )
 
-  let imported = strict001_strict_store()
+  let imported = production_strict_profile_strict_store()
   assert_eq(load_seed_import_file(imported, dir), 1)
   assert_eq(imported.main_baseline_fingerprint(), source_fingerprint)
-  let imported_direct = strict001_strict_store()
+  let imported_direct = production_strict_profile_strict_store()
   assert_eq(
     load_seed_import_file(
       imported_direct,
@@ -221,9 +230,9 @@ async test "frozen main export/import restores indexes for fingerprint replay an
   let expected_ready = simulation_initial_clock_millis() +
     (created.ready_at_virtual_millis - export_clock)
   assert_eq(indexes.indexes[0].ready_at_virtual_millis, expected_ready)
-  let strict_query = strict001_composite_query()
+  let strict_query = production_strict_profile_composite_query()
   assert_eq(
-    strict001_run_query_status(
+    production_strict_profile_run_query_status(
       imported,
       "main",
       strict_query,
@@ -232,7 +241,9 @@ async test "frozen main export/import restores indexes for fingerprint replay an
     @moonrpc.Status::FailedPrecondition.code(),
   )
   assert_eq(
-    strict001_run_query_status(imported, "main", strict_query, expected_ready),
+    production_strict_profile_run_query_status(
+      imported, "main", strict_query, expected_ready,
+    ),
     0,
   )
 }

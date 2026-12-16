@@ -40,7 +40,7 @@ For a reproducible baseline, import a seed when starting the emulator:
 
 ```sh
 moon run cmd/firestore-emulator --target native -- \
-  router --listen 127.0.0.1:8080 --seed-import examples/import001-seed.json
+  router --listen 127.0.0.1:8080 --seed-import examples/typed-values-seed.json
 ```
 
 Use the normal server-side Firestore gRPC endpoint and select a test branch with
