@@ -406,6 +406,50 @@ pub async fn run_production_strict_profile_smoke(listen_addr : String) -> Unit {
       "sixth hot document write returned status \{hot_status}: \{hot_message}",
     )
 
+    let ttl_policy = TtlPolicy::{ collection_id: "users", field_path: "ttl", }
+    let (set_ttl_status, set_ttl_messages, set_ttl_message) = production_strict_profile_smoke_rpc(
+      channel,
+      "production-strict-profile-ttl",
+      set_ttl_policy_path,
+      encode_control_message(ttl_policy),
+    )
+    production_strict_profile_smoke_expect(
+      set_ttl_status == 0 && set_ttl_messages.length() == 1,
+      "SetTtlPolicy failed with status \{set_ttl_status}: \{set_ttl_message}",
+    )
+    let (list_ttl_status, list_ttl_messages, list_ttl_message) = production_strict_profile_smoke_rpc(
+      channel, "production-strict-profile-ttl", list_ttl_policies_path, b"",
+    )
+    production_strict_profile_smoke_expect(
+      list_ttl_status == 0 && list_ttl_messages.length() == 1,
+      "ListTtlPolicies failed with status \{list_ttl_status}: \{list_ttl_message}",
+    )
+    let ttl_policies : TtlPolicyList = decode_control_message(
+      list_ttl_messages[0],
+    )
+    production_strict_profile_smoke_expect(
+      ttl_policies.policies.length() == 1 &&
+      ttl_policies.policies[0].collection_id == "users" &&
+      ttl_policies.policies[0].field_path == "ttl",
+      "ListTtlPolicies did not return the configured users/ttl policy",
+    )
+    let (get_ttl_status, get_ttl_messages, get_ttl_message) = production_strict_profile_smoke_rpc(
+      channel,
+      "production-strict-profile-ttl",
+      get_ttl_policy_path,
+      encode_control_message(TtlPolicyKey::{ collection_id: "users", }),
+    )
+    production_strict_profile_smoke_expect(
+      get_ttl_status == 0 && get_ttl_messages.length() == 1,
+      "GetTtlPolicy failed with status \{get_ttl_status}: \{get_ttl_message}",
+    )
+    let fetched_ttl_policy : TtlPolicy = decode_control_message(
+      get_ttl_messages[0],
+    )
+    production_strict_profile_smoke_expect(
+      fetched_ttl_policy == ttl_policy,
+      "GetTtlPolicy returned an unexpected policy",
+    )
     let ttl_payload = document_crud_smoke_encode(
       production_strict_profile_smoke_ttl_create(),
     )

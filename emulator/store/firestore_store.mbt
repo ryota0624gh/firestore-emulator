@@ -184,6 +184,7 @@ pub fn DocumentStore::branch(
           fault_hits: fault_initial_hits(self.fault_rules.length()),
           hot_write_times: Map([]),
           composite_indexes: Map([]),
+          ttl_policies: Map([]),
           rpc_lock: @async.Mutex::Mutex(),
           replay_baseline_kind: OperationLogBaselineKind::Main,
           replay_baseline_fingerprint: "",
@@ -219,6 +220,7 @@ pub fn DocumentStore::branch(
             main_state.composite_indexes,
             simulation_initial_clock_millis(),
           ),
+          ttl_policies: main_state.ttl_policies,
           rpc_lock: @async.Mutex::Mutex(),
           replay_baseline_kind: OperationLogBaselineKind::Main,
           replay_baseline_fingerprint: "",
@@ -429,6 +431,7 @@ fn copy_baseline_from_parent(
         parent_state.composite_indexes,
         simulation_initial_clock_millis(),
       ),
+      ttl_policies: parent_state.ttl_policies,
       rpc_lock: @async.Mutex::Mutex(),
       replay_baseline_kind: OperationLogBaselineKind::Main,
       replay_baseline_fingerprint: "",
@@ -759,6 +762,101 @@ pub fn DocumentStore::list_indexes(
         state.clock_millis,
       ),
     )
+  }
+  response
+}
+
+///|
+pub fn validate_ttl_policy_definition(
+  collection_id : String,
+  field_path : String,
+) -> Unit raise {
+  validate_collection_id(collection_id)
+  validate_query_field_path(field_path)
+  require_argument(
+    field_path != "__name__",
+    "__name__ cannot be a TTL policy field",
+  )
+}
+
+///|
+fn DocumentStore::check_ttl_policy_write_allowed(
+  self : DocumentStore,
+  branch : String,
+) -> Unit raise {
+  if branch == "main" && self.main_frozen {
+    raise @wire.StatusError(
+      @moonrpc.Status::FailedPrecondition,
+      "main is frozen and accepts no TTL policy writes",
+    )
+  }
+}
+
+///|
+/// Set or replace the TTL policy for a terminal collection ID. Mutation
+/// consumes one millisecond of branch virtual time, so operation-log replay
+/// applies policy changes in the same order as the original execution.
+pub fn DocumentStore::set_ttl_policy(
+  self : DocumentStore,
+  branch : String,
+  request : TtlPolicy,
+) -> TtlPolicy raise {
+  validate_ttl_policy_definition(request.collection_id, request.field_path)
+  self.check_ttl_policy_write_allowed(branch)
+  let state = self.branch(branch)
+  materialize_copy_on_write(state)
+  ignore(self.tick_branch_clock(branch))
+  state.ttl_policies[request.collection_id] = request.field_path
+  TtlPolicy::{
+    collection_id: request.collection_id,
+    field_path: request.field_path,
+  }
+}
+
+///|
+pub fn DocumentStore::delete_ttl_policy(
+  self : DocumentStore,
+  branch : String,
+  request : TtlPolicyKey,
+) -> Unit raise {
+  validate_collection_id(request.collection_id)
+  self.check_ttl_policy_write_allowed(branch)
+  let state = self.branch(branch)
+  materialize_copy_on_write(state)
+  ignore(self.tick_branch_clock(branch))
+  if state.ttl_policies.get(request.collection_id) is None {
+    raise not_found("TTL policy not found: " + request.collection_id)
+  }
+  state.ttl_policies.remove(request.collection_id)
+}
+
+///|
+pub fn DocumentStore::get_ttl_policy(
+  self : DocumentStore,
+  branch : String,
+  request : TtlPolicyKey,
+) -> TtlPolicy raise {
+  validate_collection_id(request.collection_id)
+  let state = self.branch(branch)
+  match state.ttl_policies.get(request.collection_id) {
+    Some(field_path) =>
+      TtlPolicy::{ collection_id: request.collection_id, field_path, }
+    None => raise not_found("TTL policy not found: " + request.collection_id)
+  }
+}
+
+///|
+pub fn DocumentStore::list_ttl_policies(
+  self : DocumentStore,
+  branch : String,
+) -> TtlPolicyList {
+  let state = self.branch(branch)
+  let response : TtlPolicyList = Default::default()
+  for collection_id in sorted_string_keys(state.ttl_policies) {
+    response.policies.push(TtlPolicy::{
+      collection_id,
+      field_path: state.ttl_policies[collection_id],
+    })
   }
   response
 }

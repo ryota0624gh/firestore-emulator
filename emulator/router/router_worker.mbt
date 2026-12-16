@@ -15,6 +15,7 @@ let firestore_rpc_paths : Array[String] = [
   reset_branch_path, list_branches_path, set_strict_mode_path, get_strict_mode_path,
   set_production_profile_path, get_production_profile_path, set_pitr_config_path,
   get_pitr_config_path, create_index_path, delete_index_path, list_indexes_path,
+  set_ttl_policy_path, delete_ttl_policy_path, get_ttl_policy_path, list_ttl_policies_path,
   configure_delivery_path, get_delivery_state_path, process_delivery_path,
 ]
 
@@ -229,7 +230,9 @@ fn replicate_main_rpc(branch : String, path : String) -> Bool {
     path.has_prefix("/google.firestore.v1.Firestore/") ||
     path == advance_virtual_clock_path ||
     path == create_index_path ||
-    path == delete_index_path
+    path == delete_index_path ||
+    path == set_ttl_policy_path ||
+    path == delete_ttl_policy_path
   )
 }
 
@@ -1190,7 +1193,9 @@ fn main_write_path(path : String) -> Bool {
   path == "/google.firestore.v1.Firestore/BatchWrite" ||
   path == "/google.firestore.v1.Firestore/Write" ||
   path == create_index_path ||
-  path == delete_index_path
+  path == delete_index_path ||
+  path == set_ttl_policy_path ||
+  path == delete_ttl_policy_path
 }
 
 ///|

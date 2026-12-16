@@ -69,6 +69,21 @@ pub fn dispatch_branch_control_rpc(
   } else if path == list_indexes_path {
     let response = store.list_indexes(branch)
     [encode_control_message(response)]
+  } else if path == set_ttl_policy_path {
+    let request : TtlPolicy = decode_control_message(payload)
+    let response = store.set_ttl_policy(branch, request)
+    [encode_control_message(response)]
+  } else if path == delete_ttl_policy_path {
+    let request : TtlPolicyKey = decode_control_message(payload)
+    store.delete_ttl_policy(branch, request)
+    [b""]
+  } else if path == get_ttl_policy_path {
+    let request : TtlPolicyKey = decode_control_message(payload)
+    let response = store.get_ttl_policy(branch, request)
+    [encode_control_message(response)]
+  } else if path == list_ttl_policies_path {
+    let response = store.list_ttl_policies(branch)
+    [encode_control_message(response)]
   } else if path == set_production_profile_path {
     let request : ProductionProfile = decode_control_message(payload)
     store.set_production_strict(parse_production_profile(request.profile))

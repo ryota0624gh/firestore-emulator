@@ -23,6 +23,8 @@ pub fn clone_history(Map[String, Array[DocumentRevision]]) -> Map[String, Array[
 
 pub fn clone_hot_write_times(Map[String, Array[Int64]]) -> Map[String, Array[Int64]]
 
+pub fn clone_ttl_policies(Map[String, String]) -> Map[String, String]
+
 pub fn compact_history(BranchDocuments, Int64) -> Unit
 
 pub fn composite_index_key(String, Bool, Array[@control_wire.CompositeIndexField]) -> String
@@ -65,6 +67,7 @@ pub(all) struct BranchDocuments {
   mut fault_hits : Array[Int64]
   mut hot_write_times : Map[String, Array[Int64]]
   mut composite_indexes : Map[String, CompositeIndexState]
+  mut ttl_policies : Map[String, String]
   mut rpc_lock : @async.Mutex
   mut replay_baseline_kind : @simulation_types.OperationLogBaselineKind
   mut replay_baseline_fingerprint : String

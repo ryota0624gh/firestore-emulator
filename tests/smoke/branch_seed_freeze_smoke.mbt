@@ -177,6 +177,19 @@ pub async fn run_branch_seed_freeze_smoke(listen_addr : String) -> Unit {
       frozen_status == @moonrpc.Status::FailedPrecondition.code(),
       "write to frozen main returned status \{frozen_status} (\{frozen_message}), expected FAILED_PRECONDITION",
     )
+    let (frozen_ttl_status, _, frozen_ttl_message) = document_crud_smoke_rpc(
+      channel,
+      "main",
+      set_ttl_policy_path,
+      encode_control_message(TtlPolicy::{
+        collection_id: "items",
+        field_path: "expiresAt",
+      }),
+    )
+    document_crud_smoke_expect(
+      frozen_ttl_status == @moonrpc.Status::FailedPrecondition.code(),
+      "TTL policy write to frozen main returned status \{frozen_ttl_status} (\{frozen_ttl_message}), expected FAILED_PRECONDITION",
+    )
 
     let lane_a = group.spawn(() => {
       branch_seed_freeze_parallel_lane(channel, "branch-seed-freeze-a", 101L)

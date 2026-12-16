@@ -10,8 +10,9 @@ The emulator exposes an emulator-local unary gRPC service,
 It supports explicit create (parent branch, fixed seed, pre-registered
 fault-rule metadata, idle TTL), delete, reset (re-fork from the recorded
 parent), list, runtime branch strict-mode configuration, production-profile
-configuration, database-wide PITR configuration, and branch-scoped
-composite-index administration. In branch strict mode, non-main branches that
+configuration, database-wide PITR configuration, branch-scoped
+composite-index administration, and branch-scoped TTL policy administration.
+In branch strict mode, non-main branches that
 were not explicitly created are rejected
 with NOT_FOUND, which makes branch ID typos fail immediately. Idle branches
 with a positive TTL are discarded automatically.
@@ -35,6 +36,26 @@ starts a fresh deterministic five-second build on the child branch clock. This
 avoids depending on unrelated parent-clock advances during replay. Main
 accepts index writes only before it is frozen;
 those writes are replicated to every worker like main seed writes.
+
+## TTL policy administration
+
+`SetTtlPolicy`, `DeleteTtlPolicy`, `GetTtlPolicy`, and `ListTtlPolicies` are
+proxied to the branch selected by the `x-emulator-branch` metadata header in
+the same way as index-admin RPCs. A policy names the terminal collection ID
+and a timestamp field path; nested document fields use dot-separated field
+paths. `collection_id` must be a valid collection ID, `field_path` must be a
+valid query field path, and `__name__` cannot be a TTL field. Setting an
+existing collection ID replaces its field path, deleting a missing policy
+returns NOT_FOUND, and list results are in canonical collection-ID order.
+Policy creation and deletion consume one millisecond of the branch virtual
+clock so their ordering is reproducible. Policies are copied with branch
+baselines, restored by branch reset, encoded in canonical state fingerprints,
+and replayed because TTL-admin operations are recorded in branch operation
+logs. Main accepts TTL writes only before it is frozen; those writes are
+replicated to every worker like main seed writes. Policies only take effect
+in the strict production profile, where expired documents are removed after
+the deterministic delayed-cleanup bound described in
+[Production strict profile](production-strict-profile.md).
 
 ## Strict query index matching
 
@@ -85,15 +106,15 @@ in-flight case.
 
 When the supervisor restarts a worker, the router keeps the branch registry,
 fixed worker affinity, parent/seed/fault-rule/TTL metadata, and shadow journal.
-The next branch-scoped data operation, index-admin operation, virtual-clock
-operation, Listen stream, or operation-log/state debug operation first
-reinstalls the metadata on the replacement worker and replays the shadow
-journal. Successful-response operations, deterministic virtual-clock state,
-seeded randomness, fault-rule counters, and mutable-parent baseline snapshots
-are therefore restored automatically. The stateless debug echo path remains
-available without waiting for replay. Shadow journals are router-memory state;
-router-process restart recovery is still the seed export/import plus explicit
-operation replay flow.
+The next branch-scoped data operation, index-admin operation, TTL-admin
+operation, virtual-clock operation, Listen stream, or operation-log/state
+debug operation first reinstalls the metadata on the replacement worker and
+replays the shadow journal. Successful-response operations, deterministic
+virtual-clock state, seeded randomness, fault-rule counters, and
+mutable-parent baseline snapshots are therefore restored automatically. The
+stateless debug echo path remains available without waiting for replay.
+Shadow journals are router-memory state; router-process restart recovery is
+still the seed export/import plus explicit operation replay flow.
 
 Control operations keep the following meanings after a worker restart.
 Router-owned control operations are serialized with each other and with

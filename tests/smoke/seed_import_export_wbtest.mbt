@@ -142,12 +142,77 @@ test "composite index metadata rejects malformed input and version mismatch" {
 }
 
 ///|
+fn seed_import_export_ttl_metadata_error(text : String) -> String {
+  try {
+    ignore(parse_seed_ttl_metadata(text))
+    "expected TTL metadata parsing to fail"
+  } catch {
+    Failure::Failure(message) => message
+    error => "unexpected error type: \{error}"
+  }
+}
+
+///|
+test "TTL policy metadata rejects malformed input and version mismatch" {
+  let malformed = seed_import_export_ttl_metadata_error("{")
+  assert_true(malformed.contains("TTL metadata JSON parse failed"))
+
+  let version_mismatch = seed_import_export_ttl_metadata_error(
+    (
+      #|{
+      #|  "kind": "firestore-emulator/ttl-policies",
+      #|  "version": 2,
+      #|  "exportedAtVirtualMillis": "1704067200000",
+      #|  "policies": []
+      #|}
+    ),
+  )
+  assert_true(version_mismatch.contains("unsupported TTL metadata version 2"))
+
+  let duplicate = seed_import_export_ttl_metadata_error(
+    (
+      #|{
+      #|  "kind": "firestore-emulator/ttl-policies",
+      #|  "version": 1,
+      #|  "exportedAtVirtualMillis": "1704067200000",
+      #|  "policies": [
+      #|    { "collectionId": "users", "fieldPath": "expiresAt" },
+      #|    { "collectionId": "users", "fieldPath": "other" }
+      #|  ]
+      #|}
+    ),
+  )
+  assert_true(duplicate.contains("duplicate TTL metadata entry"))
+
+  let invalid = seed_import_export_ttl_metadata_error(
+    (
+      #|{
+      #|  "kind": "firestore-emulator/ttl-policies",
+      #|  "version": 1,
+      #|  "exportedAtVirtualMillis": "1704067200000",
+      #|  "policies": [{ "collectionId": "users", "fieldPath": "__name__" }]
+      #|}
+    ),
+  )
+  assert_true(invalid.contains("invalid TTL policy definition"))
+}
+
+///|
 async test "frozen main export/import restores indexes for fingerprint replay and strict readiness" {
   let source = production_strict_profile_strict_store()
   let seed_document : @firestore.Document = Default::default()
   seed_document.name = "projects/p/databases/(default)/documents/users/seeded"
   seed_document.fields["score"] = integer_value(1)
+  seed_document.fields["expiresAt"] = timestamp_firestore_value(
+    timestamp_from_unix_millis(simulation_initial_clock_millis()),
+  )
   assert_eq(import_seed_documents(source, [seed_document]), 1)
+  ignore(
+    source.set_ttl_policy("main", TtlPolicy::{
+      collection_id: "users",
+      field_path: "expiresAt",
+    }),
+  )
   let created = source.create_index(
     "main",
     production_strict_profile_composite_index_request(),
@@ -155,7 +220,7 @@ async test "frozen main export/import restores indexes for fingerprint replay an
   ignore(advance_branch_clock(source, "main", 2000L))
   let export_clock = branch_clock_millis(source, "main")
 
-  let branch = "issue63-export-index-replay"
+  let branch = "frozen-main-export-replay"
   let branch_index = execute_simulation_rpc_async(
     source,
     branch,
@@ -168,13 +233,30 @@ async test "frozen main export/import restores indexes for fingerprint replay an
     ),
   )
   assert_eq(branch_index.status, 0)
+  let branch_policy = execute_simulation_rpc_async(
+    source,
+    branch,
+    set_ttl_policy_path,
+    encode_control_message(TtlPolicy::{
+      collection_id: "branchOnly",
+      field_path: "expiresAt",
+    }),
+  )
+  assert_eq(branch_policy.status, 0)
   let advanced = execute_simulation_rpc_async(
     source,
     branch,
     advance_virtual_clock_path,
-    deterministic_simulation_clock_payload(strict_composite_index_build_millis),
+    deterministic_simulation_clock_payload(strict_ttl_delete_delay_millis),
   )
   assert_eq(advanced.status, 0)
+  let expired_read = execute_simulation_rpc_async(
+    source,
+    branch,
+    get_document_path,
+    document_crud_smoke_encode(document_crud_get_request(seed_document.name)),
+  )
+  assert_eq(expired_read.status, @moonrpc.Status::NotFound.code())
   let query = execute_simulation_rpc_async(
     source,
     branch,
@@ -198,13 +280,16 @@ async test "frozen main export/import restores indexes for fingerprint replay an
   let log = operation_log(source, branch)
   let source_fingerprint = main_baseline_fingerprint(source)
 
-  let dir = "/tmp/firestore-emulator-issue63-roundtrip"
+  let dir = "/tmp/firestore-emulator-frozen-main-roundtrip"
   if @fs.exists(dir) {
     @fs.rmdir(dir, recursive=true, allow_missing=true)
   }
   assert_eq(export_frozen_main(source, dir), 1)
   assert_true(
     @fs.exists(dir + "/firestore_export/firestore-emulator-indexes.json"),
+  )
+  assert_true(
+    @fs.exists(dir + "/firestore_export/firestore-emulator-ttl-policies.json"),
   )
 
   let imported = production_strict_profile_strict_store()
@@ -219,10 +304,26 @@ async test "frozen main export/import restores indexes for fingerprint replay an
     1,
   )
   assert_eq(imported_direct.list_indexes("main").indexes.length(), 1)
+  assert_eq(
+    imported_direct.get_ttl_policy("main", TtlPolicyKey::{
+      collection_id: "users",
+    }),
+    TtlPolicy::{ collection_id: "users", field_path: "expiresAt", },
+  )
 
   let decoded = decode_operation_log(encode_operation_log(log))
   let replayed = replay_operation_log(imported, decoded)
   assert_eq(replayed, decoded.entries)
+  assert_eq(
+    imported.get_ttl_policy(branch, TtlPolicyKey::{ collection_id: "users", }),
+    TtlPolicy::{ collection_id: "users", field_path: "expiresAt", },
+  )
+  assert_eq(
+    imported.get_ttl_policy(branch, TtlPolicyKey::{
+      collection_id: "branchOnly",
+    }),
+    TtlPolicy::{ collection_id: "branchOnly", field_path: "expiresAt", },
+  )
 
   let indexes = imported.list_indexes("main")
   assert_eq(indexes.indexes.length(), 1)
@@ -250,7 +351,7 @@ async test "frozen main export/import restores indexes for fingerprint replay an
 
 ///|
 async test "official exports without index metadata still import and malformed sidecars fail explicitly" {
-  let dir = "/tmp/firestore-emulator-issue63-missing-metadata"
+  let dir = "/tmp/firestore-emulator-missing-sidecar-metadata"
   if @fs.exists(dir) {
     @fs.rmdir(dir, recursive=true, allow_missing=true)
   }
@@ -258,7 +359,34 @@ async test "official exports without index metadata still import and malformed s
   let imported = DocumentStore::new()
   assert_eq(load_seed_import_file(imported, dir), 0)
   assert_eq(imported.list_indexes("main").indexes.length(), 0)
+  assert_eq(imported.list_ttl_policies("main").policies.length(), 0)
 
+  @fs.write_file(
+    dir + "/firestore_export/firestore-emulator-ttl-policies.json",
+    "{malformed",
+    create_mode=CreateOrTruncate,
+  )
+  let ttl_message = try {
+    ignore(load_seed_import_file(DocumentStore::new(), dir))
+    "expected malformed TTL metadata to fail"
+  } catch {
+    Failure::Failure(failure) => failure
+    error => "unexpected error type: \{error}"
+  }
+  assert_true(ttl_message.contains("TTL metadata JSON parse failed"))
+
+  @fs.write_file(
+    dir + "/firestore_export/firestore-emulator-ttl-policies.json",
+    (
+      #|{
+      #|  "kind": "firestore-emulator/ttl-policies",
+      #|  "version": 1,
+      #|  "exportedAtVirtualMillis": "1704067200000",
+      #|  "policies": []
+      #|}
+    ),
+    create_mode=CreateOrTruncate,
+  )
   @fs.write_file(
     dir + "/firestore_export/firestore-emulator-indexes.json",
     "{malformed",

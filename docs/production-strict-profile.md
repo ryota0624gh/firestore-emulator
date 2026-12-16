@@ -38,10 +38,15 @@ In `strict` profile:
   succeeds once five virtual seconds have elapsed. The exact-shape rule is an
   intentional emulator-local simplification, not a complete reproduction of
   Firestore index-plan coverage;
-- TTL deletion is delayed instead of immediate. The emulator-local convention
-  is a top-level `ttl` timestamp field; expired documents are removed only
-  after the documented 24 hour production upper bound has elapsed on the
-  branch virtual clock.
+- TTL deletion is delayed instead of immediate. TTL cleanup is driven only by
+  explicit branch-scoped TTL policies configured through BranchControl
+  (`SetTtlPolicy`, `DeleteTtlPolicy`, `GetTtlPolicy`, and `ListTtlPolicies`).
+  A policy names the terminal collection ID and a timestamp field path, which
+  may be nested (for example `metadata.expiresAt`). Expired documents are
+  removed only after the documented 24 hour production upper bound has elapsed
+  on the branch virtual clock. Documents without the configured timestamp
+  field, or with a non-timestamp value there, are ignored; there is no
+  implicit top-level `ttl` convention.
 
 ## Determinism and scope
 

@@ -54,10 +54,30 @@ pub let delete_index_path : String = "/firestore.emulator.control.v1.BranchContr
 pub let list_indexes_path : String = "/firestore.emulator.control.v1.BranchControl/ListIndexes"
 
 ///|
+pub let set_ttl_policy_path : String = "/firestore.emulator.control.v1.BranchControl/SetTtlPolicy"
+
+///|
+pub let delete_ttl_policy_path : String = "/firestore.emulator.control.v1.BranchControl/DeleteTtlPolicy"
+
+///|
+pub let get_ttl_policy_path : String = "/firestore.emulator.control.v1.BranchControl/GetTtlPolicy"
+
+///|
+pub let list_ttl_policies_path : String = "/firestore.emulator.control.v1.BranchControl/ListTtlPolicies"
+
+///|
 pub fn index_control_path(path : String) -> Bool {
   path == create_index_path ||
   path == delete_index_path ||
   path == list_indexes_path
+}
+
+///|
+pub fn ttl_control_path(path : String) -> Bool {
+  path == set_ttl_policy_path ||
+  path == delete_ttl_policy_path ||
+  path == get_ttl_policy_path ||
+  path == list_ttl_policies_path
 }
 
 ///|
@@ -72,14 +92,17 @@ pub fn branch_control_path(path : String) -> Bool {
   path == get_production_profile_path ||
   path == set_pitr_config_path ||
   path == get_pitr_config_path ||
-  index_control_path(path)
+  index_control_path(path) ||
+  ttl_control_path(path)
 }
 
 ///|
 /// Branch lifecycle/profile RPCs are router-owned. Index administration is
 /// branch-scoped worker state and is proxied like a Firestore RPC.
 pub fn router_control_path(path : String) -> Bool {
-  branch_control_path(path) && !index_control_path(path)
+  branch_control_path(path) &&
+  !index_control_path(path) &&
+  !ttl_control_path(path)
 }
 
 ///|
@@ -1063,6 +1086,146 @@ pub impl @protobuf.Write for CompositeIndexList with fn write(
   for index in self.indexes {
     writer |> @protobuf.write_varint(10UL)
     writer |> @protobuf.write_message(index)
+  }
+}
+
+///|
+/// Wire shape of TtlPolicy and SetTtlPolicyRequest. One policy is active per
+/// terminal collection ID; field_path uses Firestore field-path syntax and may
+/// name a nested timestamp field.
+#derive(Eq, Debug)
+pub(all) struct TtlPolicy {
+  mut collection_id : String
+  mut field_path : String
+}
+
+///|
+pub impl Default for TtlPolicy with fn default() -> TtlPolicy {
+  TtlPolicy::{ collection_id: "", field_path: "", }
+}
+
+///|
+pub impl @protobuf.Sized for TtlPolicy with fn size_of(self : TtlPolicy) {
+  let mut size = 0U
+  if self.collection_id != "" {
+    size += @protobuf.size_of_length_delimited_field(
+      1U,
+      @protobuf.size_of(self.collection_id),
+    )
+  }
+  if self.field_path != "" {
+    size += @protobuf.size_of_length_delimited_field(
+      2U,
+      @protobuf.size_of(self.field_path),
+    )
+  }
+  size
+}
+
+///|
+pub impl @protobuf.Read for TtlPolicy with fn read_with_limit(
+  reader : @protobuf.LimitedReader[&@protobuf.Reader],
+) -> TtlPolicy raise {
+  let msg : TtlPolicy = Default::default()
+  while (reader |> @protobuf.read_next_message_field())
+        is Some((field_number, wire)) {
+    match (field_number, wire) {
+      (1, _) => msg.collection_id = reader |> @protobuf.read_string()
+      (2, _) => msg.field_path = reader |> @protobuf.read_string()
+      _ => reader |> @protobuf.skip_message_field_by_number(field_number, wire)
+    }
+  }
+  msg
+}
+
+///|
+pub impl @protobuf.Write for TtlPolicy with fn write(
+  self : TtlPolicy,
+  writer : &@protobuf.Writer,
+) -> Unit raise {
+  if self.collection_id != "" {
+    writer |> @protobuf.write_varint(10UL)
+    writer |> @protobuf.write_string(self.collection_id)
+  }
+  if self.field_path != "" {
+    writer |> @protobuf.write_varint(18UL)
+    writer |> @protobuf.write_string(self.field_path)
+  }
+}
+
+///|
+/// Wire shape of DeleteTtlPolicyRequest and GetTtlPolicyRequest.
+#derive(Eq, Debug)
+pub(all) struct TtlPolicyKey {
+  mut collection_id : String
+}
+
+///|
+pub impl Default for TtlPolicyKey with fn default() -> TtlPolicyKey {
+  TtlPolicyKey::{ collection_id: "", }
+}
+
+///|
+pub impl @protobuf.Read for TtlPolicyKey with fn read_with_limit(
+  reader : @protobuf.LimitedReader[&@protobuf.Reader],
+) -> TtlPolicyKey raise {
+  let msg : TtlPolicyKey = Default::default()
+  while (reader |> @protobuf.read_next_message_field())
+        is Some((field_number, wire)) {
+    match (field_number, wire) {
+      (1, _) => msg.collection_id = reader |> @protobuf.read_string()
+      _ => reader |> @protobuf.skip_message_field_by_number(field_number, wire)
+    }
+  }
+  msg
+}
+
+///|
+pub impl @protobuf.Write for TtlPolicyKey with fn write(
+  self : TtlPolicyKey,
+  writer : &@protobuf.Writer,
+) -> Unit raise {
+  if self.collection_id != "" {
+    writer |> @protobuf.write_varint(10UL)
+    writer |> @protobuf.write_string(self.collection_id)
+  }
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) struct TtlPolicyList {
+  mut policies : Array[TtlPolicy]
+}
+
+///|
+pub impl Default for TtlPolicyList with fn default() -> TtlPolicyList {
+  TtlPolicyList::{ policies: [], }
+}
+
+///|
+pub impl @protobuf.Read for TtlPolicyList with fn read_with_limit(
+  reader : @protobuf.LimitedReader[&@protobuf.Reader],
+) -> TtlPolicyList raise {
+  let msg : TtlPolicyList = Default::default()
+  while (reader |> @protobuf.read_next_message_field())
+        is Some((field_number, wire)) {
+    match (field_number, wire) {
+      (1, @protobuf.WIRE_TYPE_LENGTH_DELIMITED) =>
+        msg.policies.push((reader |> @protobuf.read_message() : TtlPolicy))
+      _ => reader |> @protobuf.skip_message_field_by_number(field_number, wire)
+    }
+  }
+  msg
+}
+
+///|
+pub impl @protobuf.Write for TtlPolicyList with fn write(
+  self : TtlPolicyList,
+  writer : &@protobuf.Writer,
+) -> Unit raise {
+  for policy in self.policies {
+    writer |> @protobuf.write_varint(10UL)
+    writer |> @protobuf.write_message(policy)
   }
 }
 

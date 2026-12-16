@@ -1,10 +1,13 @@
 ///|
 using @firestore_wire {
+  compare_plain_strings,
   compare_resource_names,
   encode_document,
   failed_precondition,
+  get_field,
   invalid_argument,
   resource_exhausted,
+  split_resource_name,
   timestamp_unix_millis,
 }
 

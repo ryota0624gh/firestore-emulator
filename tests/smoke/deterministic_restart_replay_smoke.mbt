@@ -19,6 +19,15 @@ fn deterministic_restart_replay_expect(
 }
 
 ///|
+fn deterministic_restart_replay_get_request(
+  name : String,
+) -> @firestore.GetDocumentRequest {
+  let request : @firestore.GetDocumentRequest = Default::default()
+  request.name = name
+  request
+}
+
+///|
 async fn deterministic_restart_replay_rpc(
   channel : @net.MuxChannel,
   branch : String,
@@ -66,6 +75,20 @@ async fn deterministic_restart_replay_record(
 ) -> Unit {
   let branch = deterministic_restart_replay_branch()
   production_strict_profile_set_profile(channel, "strict")
+  ignore(
+    deterministic_restart_replay_single_response(
+      deterministic_restart_replay_rpc(
+        channel,
+        "main",
+        set_ttl_policy_path,
+        encode_control_message(TtlPolicy::{
+          collection_id: "items",
+          field_path: "expiresAt",
+        }),
+      ),
+      "SetTtlPolicy on mutable main",
+    ),
+  )
   ignore(
     deterministic_restart_replay_single_response(
       deterministic_restart_replay_rpc(
@@ -146,6 +169,20 @@ async fn deterministic_restart_replay_record(
       deterministic_restart_replay_rpc(
         channel,
         branch,
+        set_ttl_policy_path,
+        encode_control_message(TtlPolicy::{
+          collection_id: "branchOnly",
+          field_path: "expiresAt",
+        }),
+      ),
+      "SetTtlPolicy recorded in branch operation log",
+    ),
+  )
+  ignore(
+    deterministic_restart_replay_single_response(
+      deterministic_restart_replay_rpc(
+        channel,
+        branch,
         create_index_path,
         encode_control_message(CreateIndexRequest::{
           collection_id: "users",
@@ -158,6 +195,32 @@ async fn deterministic_restart_replay_record(
       ),
       "CreateIndex recorded in branch operation log",
     ),
+  )
+
+  ignore(
+    deterministic_restart_replay_single_response(
+      deterministic_restart_replay_rpc(
+        channel,
+        branch,
+        advance_virtual_clock_path,
+        deterministic_simulation_clock_payload(strict_ttl_delete_delay_millis),
+      ),
+      "AdvanceVirtualClock across TTL cleanup",
+    ),
+  )
+  let (expired_status, _, expired_message) = deterministic_restart_replay_rpc(
+    channel,
+    branch,
+    get_document_path,
+    document_crud_smoke_encode(
+      deterministic_restart_replay_get_request(
+        "projects/e2e/databases/(default)/documents/items/a-first-in-sort",
+      ),
+    ),
+  )
+  deterministic_restart_replay_expect(
+    expired_status == @moonrpc.Status::NotFound.code(),
+    "expired seed document returned status \{expired_status}: \{expired_message}",
   )
 
   let export_dir = work_dir + "/export"
@@ -196,6 +259,12 @@ async fn deterministic_restart_replay_record(
     @fs.exists(export_dir + "/firestore_export/firestore-emulator-indexes.json"),
     "ExportMain did not write composite index metadata",
   )
+  deterministic_restart_replay_expect(
+    @fs.exists(
+      export_dir + "/firestore_export/firestore-emulator-ttl-policies.json",
+    ),
+    "ExportMain did not write TTL policy metadata",
+  )
   println("DETERMINISTIC_RESTART_REPLAY_SMOKE_OK phase=record")
 }
 
@@ -206,6 +275,21 @@ async fn deterministic_restart_replay_replay(
 ) -> Unit {
   let branch = deterministic_restart_replay_branch()
   production_strict_profile_set_profile(channel, "strict")
+  let ttl_policy_bytes = deterministic_restart_replay_single_response(
+    deterministic_restart_replay_rpc(
+      channel,
+      "main",
+      get_ttl_policy_path,
+      encode_control_message(TtlPolicyKey::{ collection_id: "items", }),
+    ),
+    "GetTtlPolicy after restart import",
+  )
+  let ttl_policy : TtlPolicy = decode_control_message(ttl_policy_bytes)
+  deterministic_restart_replay_expect(
+    ttl_policy ==
+    TtlPolicy::{ collection_id: "items", field_path: "expiresAt", },
+    "restart import did not restore the main TTL policy",
+  )
   let index_list_bytes = deterministic_restart_replay_single_response(
     deterministic_restart_replay_rpc(channel, "main", list_indexes_path, b""),
     "ListIndexes after restart import",
@@ -288,6 +372,35 @@ async fn deterministic_restart_replay_replay(
   deterministic_restart_replay_expect(
     replayed_state_bytes == state_bytes,
     "state fingerprint differed after process restart replay",
+  )
+  let inherited_ttl_bytes = deterministic_restart_replay_single_response(
+    deterministic_restart_replay_rpc(
+      channel,
+      branch,
+      get_ttl_policy_path,
+      encode_control_message(TtlPolicyKey::{ collection_id: "items", }),
+    ),
+    "GetTtlPolicy for inherited branch policy",
+  )
+  let inherited_ttl : TtlPolicy = decode_control_message(inherited_ttl_bytes)
+  deterministic_restart_replay_expect(
+    inherited_ttl == ttl_policy,
+    "branch replay did not preserve the inherited main TTL policy",
+  )
+  let logged_ttl_bytes = deterministic_restart_replay_single_response(
+    deterministic_restart_replay_rpc(
+      channel,
+      branch,
+      get_ttl_policy_path,
+      encode_control_message(TtlPolicyKey::{ collection_id: "branchOnly", }),
+    ),
+    "GetTtlPolicy for logged branch policy",
+  )
+  let logged_ttl : TtlPolicy = decode_control_message(logged_ttl_bytes)
+  deterministic_restart_replay_expect(
+    logged_ttl ==
+    TtlPolicy::{ collection_id: "branchOnly", field_path: "expiresAt", },
+    "branch replay did not reproduce the logged TTL policy",
   )
 
   let decoded = decode_operation_log(log_bytes)

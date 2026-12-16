@@ -8,6 +8,7 @@ using @store {
   sorted_string_keys,
   timestamp_from_unix_millis,
   validate_composite_index_definition,
+  validate_ttl_policy_definition,
   split_resource_name,
   normalize_document_fields,
   validate_document_name,

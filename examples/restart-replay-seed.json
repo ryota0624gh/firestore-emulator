@@ -15,7 +15,8 @@
       "fields": {
         "position": "a",
         "score": 1,
-        "when": { "$timestamp": { "seconds": "1700000000", "nanos": 123456000 } }
+        "when": { "$timestamp": { "seconds": "1700000000", "nanos": 123456000 } },
+        "expiresAt": { "$timestamp": { "seconds": "1704067200", "nanos": 0 } }
       }
     }
   ]

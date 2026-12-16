@@ -36,6 +36,8 @@ pub fn parse_seed_fixture(String) -> Array[@v1.Document] raise
 
 pub fn parse_seed_index_metadata(String) -> (Int64, Array[SeedCompositeIndexMetadata]) raise
 
+pub fn parse_seed_ttl_metadata(String) -> Array[SeedTtlPolicyMetadata] raise
+
 pub async fn read_official_seed_export(String) -> Array[@v1.Document]
 
 pub fn reference_firestore_value(String) -> @v1.Value
@@ -69,6 +71,11 @@ pub(all) struct SeedCompositeIndexMetadata {
   all_descendants : Bool
   fields : Array[@control_wire.CompositeIndexField]
   ready_at_virtual_millis : Int64
+}
+
+pub(all) struct SeedTtlPolicyMetadata {
+  collection_id : String
+  field_path : String
 }
 
 // Type aliases

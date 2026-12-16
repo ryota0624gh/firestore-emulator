@@ -21,7 +21,9 @@ using @firestore_wire {
   encode_document,
   invalid_argument,
   map_value,
+  parse_field_path,
   require_argument,
+  validate_collection_id,
 }
 
 ///|

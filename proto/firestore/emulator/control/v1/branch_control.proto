@@ -22,6 +22,13 @@ service BranchControl {
   rpc CreateIndex(CreateIndexRequest) returns (Index);
   rpc DeleteIndex(DeleteIndexRequest) returns (Empty);
   rpc ListIndexes(ListIndexesRequest) returns (ListIndexesResponse);
+  // TTL policy administration is branch-scoped in the same way as index
+  // administration. collection_id is the terminal collection ID and
+  // field_path may name a nested timestamp field.
+  rpc SetTtlPolicy(SetTtlPolicyRequest) returns (TtlPolicy);
+  rpc DeleteTtlPolicy(DeleteTtlPolicyRequest) returns (Empty);
+  rpc GetTtlPolicy(GetTtlPolicyRequest) returns (TtlPolicy);
+  rpc ListTtlPolicies(ListTtlPoliciesRequest) returns (ListTtlPoliciesResponse);
 }
 
 message Empty {}
@@ -151,4 +158,31 @@ message ListIndexesRequest {}
 
 message ListIndexesResponse {
   repeated Index indexes = 1;
+}
+
+// TtlPolicy is the emulator-local equivalent of a Firestore TTL policy. One
+// policy is active per terminal collection ID; setting the same collection
+// replaces the previous field atomically in operation order.
+message TtlPolicy {
+  string collection_id = 1;
+  string field_path = 2;
+}
+
+message SetTtlPolicyRequest {
+  string collection_id = 1;
+  string field_path = 2;
+}
+
+message DeleteTtlPolicyRequest {
+  string collection_id = 1;
+}
+
+message GetTtlPolicyRequest {
+  string collection_id = 1;
+}
+
+message ListTtlPoliciesRequest {}
+
+message ListTtlPoliciesResponse {
+  repeated TtlPolicy policies = 1;
 }
