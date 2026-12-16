@@ -12,7 +12,8 @@ let firestore_rpc_paths : Array[String] = [
   "/google.firestore.v1.Firestore/Listen", "/google.firestore.v1.Firestore/ListDocuments",
   "/google.firestore.v1.Firestore/ListCollectionIds", "/google.firestore.v1.Firestore/BatchWrite",
   advance_virtual_clock_path, get_operation_log_path, replay_operation_log_path,
-  get_branch_state_path, debug_echo_path,
+  get_branch_state_path, debug_echo_path, create_branch_path, delete_branch_path,
+  reset_branch_path, list_branches_path, set_strict_mode_path, get_strict_mode_path,
 ]
 
 ///|
@@ -43,6 +44,7 @@ priv struct Live {
   engine : @moonrpc.H2Server
   writes : @async.Mutex
   proxies : Map[Int32, ProxyStream]
+  control_streams : Map[Int32, Bool]
 }
 
 ///|
@@ -109,6 +111,11 @@ fn status_deadline_exceeded() -> Int32 {
 ///|
 fn status_invalid_argument() -> Int32 {
   @moonrpc.Status::code(InvalidArgument)
+}
+
+///|
+fn status_not_found() -> Int32 {
+  @moonrpc.Status::code(NotFound)
 }
 
 ///|
@@ -351,6 +358,319 @@ fn main_write_path(path : String) -> Bool {
 }
 
 ///|
+async fn worker_control_rpc(
+  server : RouterServer,
+  worker_id : Int32,
+  path : String,
+  branch : String,
+  payload : Bytes,
+) -> (Int32, Bytes, String) {
+  let conn = UnixConn::connect(server.worker_paths[worker_id.to_int()])
+  defer conn.close()
+  write_frame(conn, Open(path~, branch~, deadline_millis=None, metadata=[]))
+  write_frame(conn, Message(payload))
+  write_frame(conn, HalfClose)
+  let responses : Array[Bytes] = []
+  for ;; {
+    match read_frame(conn) {
+      ResponseMessage(message) => responses.push(message)
+      ResponseEnd(status~, message~) =>
+        return (
+          status,
+          if responses.length() > 0 {
+            responses[0]
+          } else {
+            b""
+          },
+          message,
+        )
+      _ => ()
+    }
+  }
+  raise Failure::Failure("worker control RPC ended without a response")
+}
+
+///|
+fn control_parent_branch(request : BranchInfo) -> String {
+  if request.parent_branch == "" {
+    "main"
+  } else {
+    request.parent_branch
+  }
+}
+
+///|
+fn validate_control_branch(branch : String) -> Unit raise {
+  require_argument(branch.length() > 0, "branch_id must not be empty")
+  require_argument(branch != "main", "main is reserved")
+  require_argument(!branch.contains_char('/'), "branch_id must not contain '/'")
+  require_argument(branch.length() <= 1500, "branch_id is too long")
+}
+
+///|
+fn require_registered_branch(
+  server : RouterServer,
+  branch : String,
+) -> BranchInfo raise {
+  match server.branches.get(branch) {
+    Some(info) => info
+    None => raise not_found("branch not found: " + branch)
+  }
+}
+
+///|
+async fn send_create_to_worker(
+  server : RouterServer,
+  worker_id : Int32,
+  info : BranchInfo,
+) -> Unit {
+  let payload = encode_control_message(info)
+  let (status, _response, message) = worker_control_rpc(
+    server,
+    worker_id,
+    create_branch_path,
+    info.branch_id,
+    payload,
+  )
+  if status != 0 {
+    raise failed_precondition("worker rejected CreateBranch: " + message)
+  }
+}
+
+///|
+async fn router_create_branch(server : RouterServer, payload : Bytes) -> Bytes {
+  let request : BranchInfo = decode_control_message(payload)
+  validate_control_branch(request.branch_id)
+  if server.branches.get(request.branch_id) is Some(_) {
+    raise already_exists("branch already exists: " + request.branch_id)
+  }
+  let parent = control_parent_branch(request)
+  if parent != "main" {
+    ignore(require_registered_branch(server, parent))
+  }
+  require_argument(request.seed >= 0L, "seed must not be negative")
+  require_argument(
+    request.seed < 2147483648L,
+    "seed must fit the 31-bit generator",
+  )
+  let effective_seed = if request.seed == 0L {
+    simulation_seed_for_branch(request.branch_id)
+  } else {
+    request.seed
+  }
+  let now = @async.now()
+  let info = BranchInfo::{
+    branch_id: request.branch_id,
+    parent_branch: parent,
+    seed: effective_seed,
+    fault_rules: copy_strings(request.fault_rules),
+    idle_ttl_seconds: request.idle_ttl_seconds,
+    created_at_unix_ms: now,
+    last_accessed_at_unix_ms: now,
+    explicit: true,
+  }
+  require_argument(
+    info.idle_ttl_seconds >= 0,
+    "idle_ttl_seconds must not be negative",
+  )
+  let worker_id = match server.affinity.assignment(parent) {
+    Some(parent_worker) =>
+      server.affinity.assign_worker(info.branch_id, parent_worker)
+    None => server.affinity.assign(info.branch_id)
+  }
+  server.branches[info.branch_id] = clone_branch_info(info)
+  errdefer {
+    server.branches.remove(info.branch_id)
+    server.affinity.release(info.branch_id)
+  }
+  send_create_to_worker(server, worker_id, info)
+  server.main_frozen = true
+  encode_control_message(info)
+}
+
+///|
+async fn router_delete_branch(server : RouterServer, payload : Bytes) -> Bytes {
+  let request : BranchKey = decode_control_message(payload)
+  validate_control_branch(request.branch_id)
+  let info = require_registered_branch(server, request.branch_id)
+  let worker_id = match server.affinity.assignment(info.branch_id) {
+    Some(worker) => worker
+    None => raise failed_precondition("branch has no worker assignment")
+  }
+  let key = BranchKey::{ branch_id: info.branch_id, }
+  let (status, _response, message) = worker_control_rpc(
+    server,
+    worker_id,
+    delete_branch_path,
+    info.branch_id,
+    encode_control_message(key),
+  )
+  if status != 0 {
+    raise failed_precondition("worker rejected DeleteBranch: " + message)
+  }
+  server.branches.remove(info.branch_id)
+  server.affinity.release(info.branch_id)
+  b""
+}
+
+///|
+async fn router_reset_branch(server : RouterServer, payload : Bytes) -> Bytes {
+  let request : BranchKey = decode_control_message(payload)
+  validate_control_branch(request.branch_id)
+  let info = require_registered_branch(server, request.branch_id)
+  if info.parent_branch != "main" {
+    ignore(require_registered_branch(server, info.parent_branch))
+  }
+  let worker_id = match server.affinity.assignment(info.branch_id) {
+    Some(worker) => worker
+    None => raise failed_precondition("branch has no worker assignment")
+  }
+  let internal = BranchInfo::{
+    branch_id: info.branch_id,
+    parent_branch: info.parent_branch,
+    seed: info.seed,
+    fault_rules: copy_strings(info.fault_rules),
+    idle_ttl_seconds: info.idle_ttl_seconds,
+    created_at_unix_ms: info.created_at_unix_ms,
+    last_accessed_at_unix_ms: info.last_accessed_at_unix_ms,
+    explicit: info.explicit,
+  }
+  let (status, _response, message) = worker_control_rpc(
+    server,
+    worker_id,
+    reset_branch_path,
+    info.branch_id,
+    encode_control_message(internal),
+  )
+  if status != 0 {
+    raise failed_precondition("worker rejected ResetBranch: " + message)
+  }
+  let now = @async.now()
+  info.created_at_unix_ms = now
+  info.last_accessed_at_unix_ms = now
+  encode_control_message(info)
+}
+
+///|
+fn router_list_branches(server : RouterServer) -> Bytes raise {
+  let response : BranchList = Default::default()
+  for _branch, info in server.branches {
+    response.branches.push(clone_branch_info(info))
+  }
+  encode_control_message(response)
+}
+
+///|
+async fn dispatch_router_control_rpc(
+  server : RouterServer,
+  path : String,
+  payload : Bytes,
+) -> Bytes {
+  if path == create_branch_path {
+    router_create_branch(server, payload)
+  } else if path == delete_branch_path {
+    router_delete_branch(server, payload)
+  } else if path == reset_branch_path {
+    router_reset_branch(server, payload)
+  } else if path == list_branches_path {
+    router_list_branches(server)
+  } else if path == set_strict_mode_path {
+    let request : StrictMode = decode_control_message(payload)
+    server.strict_mode = request.enabled
+    encode_control_message(request)
+  } else if path == get_strict_mode_path {
+    let response = StrictMode::{ enabled: server.strict_mode, }
+    encode_control_message(response)
+  } else {
+    raise @wire.StatusError(
+      @moonrpc.Status::Unimplemented,
+      "unknown branch control RPC: " + path,
+    )
+  }
+}
+
+///|
+async fn handle_control_stream(
+  server : RouterServer,
+  live : Live,
+  stream_id : Int32,
+) -> Unit {
+  let stream = match live.engine.streams.get(stream_id) {
+    Some(stream) => stream
+    None => return
+  }
+  if stream.req_msgs.length() != 1 {
+    send_end(
+      live,
+      stream_id,
+      status_invalid_argument(),
+      "expected exactly one protobuf request message",
+    )
+    return
+  }
+  let response = dispatch_router_control_rpc(
+    server,
+    stream.path,
+    stream.req_msgs[0],
+  ) catch {
+    @wire.StatusError(status, message) => {
+      send_end(live, stream_id, status.code(), message)
+      return
+    }
+    error => {
+      send_end(
+        live,
+        stream_id,
+        status_internal(),
+        "internal branch control error: \{error}",
+      )
+      return
+    }
+  }
+  send_frames(live, live.engine.push(stream_id, [response])) catch {
+    _ => return
+  }
+  send_end(live, stream_id, 0, "")
+}
+
+///|
+async fn expire_idle_branches(server : RouterServer) -> Unit {
+  for ;; {
+    @async.sleep(100)
+    let now = @async.now()
+    let expired : Array[String] = []
+    for branch, info in server.branches {
+      if info.idle_ttl_seconds > 0 &&
+        now - info.last_accessed_at_unix_ms >= info.idle_ttl_seconds * 1000 {
+        expired.push(branch)
+      }
+    }
+    for branch in expired {
+      let worker_id = server.affinity.assignment(branch)
+      server.branches.remove(branch)
+      server.affinity.release(branch)
+      match worker_id {
+        Some(worker) => {
+          let key = BranchKey::{ branch_id: branch, }
+          ignore(
+            worker_control_rpc(
+              server,
+              worker,
+              delete_branch_path,
+              branch,
+              encode_control_message(key),
+            ) catch {
+              _ => (0, b"", "")
+            },
+          )
+        }
+        None => ()
+      }
+    }
+  }
+}
+
+///|
 async fn scan_proxy_streams(
   server : RouterServer,
   live : Live,
@@ -363,45 +683,100 @@ async fn scan_proxy_streams(
   for stream_id in stream_ids {
     match live.engine.streams.get(stream_id) {
       Some(stream) => {
+        if branch_control_path(stream.path) {
+          if stream.headers_complete &&
+            stream.end_stream_recv &&
+            !stream.response_ended &&
+            live.control_streams.get(stream_id) is None {
+            live.control_streams[stream_id] = true
+            group.spawn_bg(allow_failure=true, () => {
+              handle_control_stream(server, live, stream_id)
+            })
+          }
+          continue
+        }
         if live.proxies.get(stream_id) is None &&
           stream.headers_complete &&
           !stream.response_ended &&
           !(stream.state is @stream.Closed) {
           let branch = branch_from_metadata(stream.ctx)
-          if branch != "main" && stream.path != debug_echo_path {
-            server.main_frozen = true
+          let now = @async.now()
+          let mut allowed = true
+          let mut worker_id = 0
+          if branch == "main" {
+            worker_id = server.affinity.assign(branch)
+          } else {
+            match server.branches.get(branch) {
+              Some(info) =>
+                if server.strict_mode && !info.explicit {
+                  allowed = false
+                } else {
+                  info.last_accessed_at_unix_ms = now
+                  worker_id = match server.affinity.assignment(branch) {
+                    Some(worker) => worker
+                    None => server.affinity.assign(branch)
+                  }
+                }
+              None =>
+                if server.strict_mode {
+                  allowed = false
+                } else {
+                  worker_id = server.affinity.assign(branch)
+                  server.branches[branch] = BranchInfo::{
+                    branch_id: branch,
+                    parent_branch: "main",
+                    seed: 0L,
+                    fault_rules: [],
+                    idle_ttl_seconds: 0L,
+                    created_at_unix_ms: now,
+                    last_accessed_at_unix_ms: now,
+                    explicit: false,
+                  }
+                }
+            }
           }
-          if branch == "main" &&
-            server.main_frozen &&
-            main_write_path(stream.path) {
+          if !allowed {
             send_end(
               live,
               stream_id,
-              status_failed_precondition(),
-              "main is frozen and accepts no writes",
+              status_not_found(),
+              "branch is not explicitly created: " + branch,
             )
           } else {
-            let worker_id = server.affinity.assign(branch)
-            let metadata : Array[(Bytes, Bytes)] = []
-            for header in stream.ctx.metadata {
-              metadata.push((header.name, header.value))
+            if branch != "main" && stream.path != debug_echo_path {
+              server.main_frozen = true
             }
-            let st = ProxyStream::{
-              stream_id,
-              live,
-              path: stream.path,
-              branch,
-              worker_id,
-              deadline_millis: stream.ctx.deadline_millis,
-              metadata,
-              inbound: @async.Queue(kind=Unbounded),
-              next_req_index: 0,
-              halfclose_sent: false,
-              cancel_sent: false,
-              finished: false,
+            if branch == "main" &&
+              server.main_frozen &&
+              main_write_path(stream.path) {
+              send_end(
+                live,
+                stream_id,
+                status_failed_precondition(),
+                "main is frozen and accepts no writes",
+              )
+            } else {
+              let metadata : Array[(Bytes, Bytes)] = []
+              for header in stream.ctx.metadata {
+                metadata.push((header.name, header.value))
+              }
+              let st = ProxyStream::{
+                stream_id,
+                live,
+                path: stream.path,
+                branch,
+                worker_id,
+                deadline_millis: stream.ctx.deadline_millis,
+                metadata,
+                inbound: @async.Queue(kind=Unbounded),
+                next_req_index: 0,
+                halfclose_sent: false,
+                cancel_sent: false,
+                finished: false,
+              }
+              live.proxies[stream_id] = st
+              group.spawn_bg(allow_failure=true, () => proxy_stream(server, st))
             }
-            live.proxies[stream_id] = st
-            group.spawn_bg(allow_failure=true, () => proxy_stream(server, st))
           }
         }
         match live.proxies.get(stream_id) {
@@ -409,6 +784,12 @@ async fn scan_proxy_streams(
             let start = st.next_req_index
             let end = stream.req_msgs.length()
             if end > start {
+              if st.branch != "main" {
+                match server.branches.get(st.branch) {
+                  Some(info) => info.last_accessed_at_unix_ms = @async.now()
+                  None => ()
+                }
+              }
               for index in start..<end {
                 put_inbound(st, InboundMessage(stream.req_msgs[index.to_int()]))
               }
@@ -485,6 +866,8 @@ pub struct RouterServer {
   priv mut listener : @tcp.Listener?
   priv mut next_conn : Int32
   priv mut main_frozen : Bool
+  priv branches : Map[String, BranchInfo]
+  priv mut strict_mode : Bool
 }
 
 ///|
@@ -498,6 +881,8 @@ pub fn RouterServer::new(worker_paths : Array[String]) -> RouterServer raise {
     listener: None,
     next_conn: 0,
     main_frozen: false,
+    branches: Map([]),
+    strict_mode: false,
   }
 }
 
@@ -521,6 +906,7 @@ pub async fn RouterServer::serve(self : RouterServer) -> Unit {
   self.listener = Some(listener)
   defer listener.close()
   @async.with_task_group(group => {
+    group.spawn_bg(allow_failure=true, () => expire_idle_branches(self))
     for ;; {
       let (conn, _addr) = listener.accept() catch { _ => continue }
       let engine = @moonrpc.H2Server::new()
@@ -534,6 +920,7 @@ pub async fn RouterServer::serve(self : RouterServer) -> Unit {
         engine,
         writes: @async.Mutex::Mutex(),
         proxies: Map([]),
+        control_streams: Map([]),
       }
       group.spawn_bg(allow_failure=true, () => {
         defer conn.close()

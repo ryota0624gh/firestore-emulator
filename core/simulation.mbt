@@ -125,7 +125,7 @@ pub fn DocumentStore::operation_log(
   let state = self.branch(branch)
   OperationLog::{
     branch,
-    seed: simulation_seed_for_branch(branch),
+    seed: state.initial_seed,
     initial_clock_millis: simulation_initial_clock_millis(),
     entries: copy_entries(state.operation_log),
   }
@@ -406,6 +406,7 @@ fn encode_clock_value(value : Int64) -> Bytes {
 
 ///|
 fn should_record_operation(path : String) -> Bool {
+  !branch_control_path(path) &&
   path != get_operation_log_path &&
   path != replay_operation_log_path &&
   path != get_branch_state_path &&
@@ -416,6 +417,7 @@ fn should_record_operation(path : String) -> Bool {
 fn reset_branch_for_replay(
   store : DocumentStore,
   branch : String,
+  seed : Int64,
 ) -> Unit raise {
   require_argument(
     branch != "main",
@@ -429,12 +431,13 @@ fn reset_branch_for_replay(
     document_revisions: main_state.document_revisions,
     history: main_state.history,
     copy_on_write: true,
-    rng_state: simulation_seed_for_branch(branch),
+    rng_state: seed,
+    initial_seed: seed,
     clock_millis: simulation_initial_clock_millis(),
     next_transaction_id: 0L,
     operation_log: [],
     replaying_operation_log: false,
-    fault_rng_state: fault_initial_rng_state(branch),
+    fault_rng_state: fault_rng_state_from_seed(seed),
     fault_hits: fault_initial_hits(store.fault_rules.length()),
     rpc_lock: @async.Mutex::Mutex(),
   }
@@ -456,11 +459,8 @@ pub async fn DocumentStore::replay_operation_log(
     log.initial_clock_millis == simulation_initial_clock_millis(),
     "operation log initial clock does not match this emulator",
   )
-  require_argument(
-    log.seed == simulation_seed_for_branch(log.branch),
-    "operation log seed does not match its branch ID",
-  )
-  reset_branch_for_replay(self, log.branch)
+  require_argument(log.seed > 0L, "operation log seed must be positive")
+  reset_branch_for_replay(self, log.branch, log.seed)
   let replay_state = self.branch(log.branch)
   replay_state.replaying_operation_log = true
   defer clear_operation_log_replay(replay_state)
@@ -486,6 +486,9 @@ async fn execute_simulation_payload(
   path : String,
   payload : Bytes,
 ) -> Array[Bytes] {
+  if branch_control_path(path) {
+    return dispatch_branch_control_rpc(store, branch, path, payload)
+  }
   if path == get_operation_log_path {
     return [encode_operation_log(store.operation_log(branch))]
   }
@@ -588,6 +591,23 @@ async fn execute_simulation_rpc_unlocked(
 }
 
 ///|
+fn control_parent_for_lock(path : String, payload : Bytes) -> String? {
+  if path != create_branch_path && path != reset_branch_path {
+    return None
+  }
+  try {
+    let info : BranchInfo = decode_control_message(payload)
+    if info.parent_branch == "" {
+      Some("main")
+    } else {
+      Some(info.parent_branch)
+    }
+  } catch {
+    _ => None
+  }
+}
+
+///|
 /// Execute one RPC under the branch simulation context and return its complete
 /// outcome, including error status. Branch RPCs are serialized even when query
 /// encoding yields inside the worker event loop, making operation-log order the
@@ -599,6 +619,31 @@ pub async fn execute_simulation_rpc_async(
   path : String,
   payload : Bytes,
 ) -> OperationLogEntry {
+  if branch_control_path(path) {
+    let locks : Array[@async.Mutex] = []
+    match store.branches.get(branch) {
+      Some(state) => locks.push(state.rpc_lock)
+      None => ()
+    }
+    match control_parent_for_lock(path, payload) {
+      Some(parent) =>
+        if parent != branch {
+          match store.branches.get(parent) {
+            Some(parent_state) => locks.push(parent_state.rpc_lock)
+            None => ()
+          }
+        }
+      None => ()
+    }
+    for lock in locks {
+      lock.acquire()
+    }
+    let outcome = execute_simulation_rpc_unlocked(store, branch, path, payload)
+    for lock in locks {
+      lock.release()
+    }
+    return outcome
+  }
   let lock = store.branch(branch).rpc_lock
   lock.acquire()
   defer lock.release()

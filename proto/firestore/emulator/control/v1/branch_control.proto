@@ -1,0 +1,64 @@
+syntax = "proto3";
+
+package firestore.emulator.control.v1;
+
+// BranchControl is an emulator-local API. It is not part of the Google
+// Firestore API surface.
+service BranchControl {
+  rpc CreateBranch(CreateBranchRequest) returns (Branch);
+  rpc DeleteBranch(DeleteBranchRequest) returns (Empty);
+  rpc ResetBranch(ResetBranchRequest) returns (Branch);
+  rpc ListBranches(ListBranchesRequest) returns (ListBranchesResponse);
+  rpc SetStrictMode(SetStrictModeRequest) returns (StrictMode);
+  rpc GetStrictMode(GetStrictModeRequest) returns (StrictMode);
+}
+
+message Empty {}
+
+message CreateBranchRequest {
+  string branch_id = 1;
+  // Empty means main.
+  string parent_branch = 2;
+  // Zero derives the seed from branch_id. Positive values must be smaller
+  // than 2^31 in the current deterministic generator.
+  int64 seed = 3;
+  repeated string fault_rules = 4;
+  // Zero disables idle TTL expiration.
+  int64 idle_ttl_seconds = 5;
+}
+
+message Branch {
+  string branch_id = 1;
+  string parent_branch = 2;
+  // Effective seed after applying the zero-default derivation rule.
+  int64 seed = 3;
+  repeated string fault_rules = 4;
+  int64 idle_ttl_seconds = 5;
+  int64 created_at_unix_ms = 6;
+  int64 last_accessed_at_unix_ms = 7;
+  bool explicit = 8;
+}
+
+message DeleteBranchRequest {
+  string branch_id = 1;
+}
+
+message ResetBranchRequest {
+  string branch_id = 1;
+}
+
+message ListBranchesRequest {}
+
+message ListBranchesResponse {
+  repeated Branch branches = 1;
+}
+
+message SetStrictModeRequest {
+  bool enabled = 1;
+}
+
+message GetStrictModeRequest {}
+
+message StrictMode {
+  bool enabled = 1;
+}

@@ -18,6 +18,7 @@ priv struct BranchDocuments {
   mut history : Map[String, Array[DocumentRevision]]
   mut copy_on_write : Bool
   mut rng_state : Int64
+  mut initial_seed : Int64
   mut clock_millis : Int64
   mut next_transaction_id : Int64
   mut operation_log : Array[OperationLogEntry]
@@ -87,6 +88,7 @@ fn DocumentStore::branch(
           history: Map([]),
           copy_on_write: false,
           rng_state: simulation_seed_for_branch(branch),
+          initial_seed: simulation_seed_for_branch(branch),
           clock_millis: simulation_initial_clock_millis(),
           next_transaction_id: 0L,
           operation_log: [],
@@ -108,6 +110,7 @@ fn DocumentStore::branch(
           history: main_state.history,
           copy_on_write: true,
           rng_state: simulation_seed_for_branch(branch),
+          initial_seed: simulation_seed_for_branch(branch),
           clock_millis: simulation_initial_clock_millis(),
           next_transaction_id: 0L,
           operation_log: [],
@@ -170,6 +173,7 @@ fn clone_branch(state : BranchDocuments) -> BranchDocuments {
     history: clone_history(state.history),
     copy_on_write: false,
     rng_state: state.rng_state,
+    initial_seed: state.initial_seed,
     clock_millis: state.clock_millis,
     next_transaction_id: state.next_transaction_id,
     operation_log: state.operation_log,
@@ -211,6 +215,153 @@ fn DocumentStore::writable_branch(
   let state = self.branch(branch)
   materialize_copy_on_write(state)
   state
+}
+
+///|
+fn validate_branch_id(branch : String) -> Unit raise {
+  validate_resource_id(branch, "branch")
+  require_argument(!branch.contains_char('/'), "branch ID must not contain '/'")
+}
+
+///|
+fn control_branch_seed(branch : String, seed : Int64) -> Int64 raise {
+  require_argument(seed >= 0L, "seed must not be negative")
+  require_argument(seed < 2147483648L, "seed must fit the 31-bit generator")
+  if seed == 0L {
+    simulation_seed_for_branch(branch)
+  } else {
+    seed
+  }
+}
+
+///|
+fn copy_baseline_from_parent(
+  branch : String,
+  parent_branch : String,
+  parent_state : BranchDocuments,
+  seed : Int64,
+  fault_rule_count : Int32,
+) -> BranchDocuments raise {
+  let initial_seed = control_branch_seed(branch, seed)
+  if parent_branch == "main" {
+    BranchDocuments::{
+      documents: parent_state.documents,
+      next_auto_id: parent_state.next_auto_id,
+      revision: parent_state.revision,
+      document_revisions: parent_state.document_revisions,
+      history: parent_state.history,
+      copy_on_write: true,
+      rng_state: initial_seed,
+      initial_seed,
+      clock_millis: simulation_initial_clock_millis(),
+      next_transaction_id: 0L,
+      operation_log: [],
+      replaying_operation_log: false,
+      fault_rng_state: fault_rng_state_from_seed(initial_seed),
+      fault_hits: fault_initial_hits(fault_rule_count),
+      rpc_lock: @async.Mutex::Mutex(),
+    }
+  } else {
+    let snapshot = clone_branch(parent_state)
+    snapshot.rng_state = initial_seed
+    snapshot.initial_seed = initial_seed
+    snapshot.clock_millis = simulation_initial_clock_millis()
+    snapshot.next_transaction_id = 0L
+    snapshot.operation_log = []
+    snapshot.fault_rng_state = fault_rng_state_from_seed(initial_seed)
+    snapshot.fault_hits = fault_initial_hits(fault_rule_count)
+    snapshot
+  }
+}
+
+///|
+fn DocumentStore::existing_branch(
+  self : DocumentStore,
+  branch : String,
+) -> BranchDocuments raise {
+  match self.branches.get(branch) {
+    Some(state) => state
+    None => raise not_found("branch not found: " + branch)
+  }
+}
+
+///|
+fn DocumentStore::remove_branch_transactions(
+  self : DocumentStore,
+  branch : String,
+) -> Unit {
+  let keys : Array[String] = []
+  for key, transaction in self.transactions {
+    if transaction.branch == branch {
+      keys.push(key)
+    }
+  }
+  for key in keys {
+    self.transactions.remove(key)
+  }
+}
+
+///|
+/// Create a branch as a snapshot of parent. A child of immutable main shares
+/// the baseline copy-on-write; a child of a mutable branch starts with a full
+/// snapshot so later parent writes cannot leak into the child.
+pub fn DocumentStore::create_branch(
+  self : DocumentStore,
+  branch : String,
+  parent_branch : String,
+  seed : Int64,
+) -> Unit raise {
+  validate_branch_id(branch)
+  validate_branch_id(parent_branch)
+  require_argument(branch != "main", "main is reserved and cannot be created")
+  if self.branches.get(branch) is Some(_) {
+    raise already_exists("branch already exists: " + branch)
+  }
+  let parent_state = self.branch(parent_branch)
+  self.main_frozen = true
+  self.branches[branch] = copy_baseline_from_parent(
+    branch,
+    parent_branch,
+    parent_state,
+    seed,
+    self.fault_rules.length(),
+  )
+}
+
+///|
+pub fn DocumentStore::delete_branch(
+  self : DocumentStore,
+  branch : String,
+) -> Unit raise {
+  validate_branch_id(branch)
+  require_argument(branch != "main", "main is reserved and cannot be deleted")
+  ignore(self.existing_branch(branch))
+  self.branches.remove(branch)
+  self.remove_branch_transactions(branch)
+}
+
+///|
+/// Replace a branch with a fresh snapshot of its recorded parent. Transactions
+/// in the discarded branch state are no longer valid.
+pub fn DocumentStore::reset_branch(
+  self : DocumentStore,
+  branch : String,
+  parent_branch : String,
+  seed : Int64,
+) -> Unit raise {
+  validate_branch_id(branch)
+  validate_branch_id(parent_branch)
+  require_argument(branch != "main", "main is reserved and cannot be reset")
+  ignore(self.existing_branch(branch))
+  let parent_state = self.branch(parent_branch)
+  self.branches[branch] = copy_baseline_from_parent(
+    branch,
+    parent_branch,
+    parent_state,
+    seed,
+    self.fault_rules.length(),
+  )
+  self.remove_branch_transactions(branch)
 }
 
 ///|
@@ -1328,6 +1479,9 @@ pub async fn dispatch_document_rpc_async(
   payload : Bytes,
   now_millis : Int64,
 ) -> Array[Bytes] {
+  if branch_control_path(path) {
+    return dispatch_branch_control_rpc(store, branch, path, payload)
+  }
   if path != run_query_path {
     return dispatch_document_rpc(store, branch, path, payload, now_millis)
   }

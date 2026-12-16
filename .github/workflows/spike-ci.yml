@@ -9,6 +9,7 @@ on:
       - "core/**"
       - "cmd/**"
       - "ipc_unix/**"
+      - "proto/**"
       - "spikes/gate-001-moonrpc-listen/**"
       - "spikes/gate-002-protobuf/**"
       - "spikes/gate-003-router-perf/**"
@@ -22,6 +23,7 @@ on:
       - "core/**"
       - "cmd/**"
       - "ipc_unix/**"
+      - "proto/**"
       - "spikes/gate-001-moonrpc-listen/**"
       - "spikes/gate-002-protobuf/**"
       - "spikes/gate-003-router-perf/**"
@@ -111,6 +113,7 @@ jobs:
           router_pid=$!
           "$exe" core002-smoke "127.0.0.1:$port" "$dir"
           "$exe" branch001-smoke "127.0.0.1:$port"
+          "$exe" branch002-smoke "127.0.0.1:$port"
           "$exe" core003-smoke "127.0.0.1:$port"
           "$exe" core004-smoke "127.0.0.1:$port"
           "$exe" core005-smoke "127.0.0.1:$port"

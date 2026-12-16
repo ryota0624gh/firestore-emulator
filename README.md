@@ -85,8 +85,27 @@ later `main` writes fail with FAILED_PRECONDITION. While seeding, the router
 replicates `main` RPCs to every worker so each worker has the baseline. A
 lazily created branch shares that immutable baseline until its first write
 (coarse-grained copy-on-write), after which it is independently mutable.
-Listen, aggregation, and branch-control RPCs remain UNIMPLEMENTED until their
-respective CORE/BRANCH issues.
+Listen and aggregation RPCs remain UNIMPLEMENTED until their respective CORE
+issues. Branch-control RPCs are implemented by BRANCH-002.
+
+## Branch control API
+
+The emulator exposes an emulator-local unary gRPC service,
+`firestore.emulator.control.v1.BranchControl`; the canonical protobuf schema is
+[proto/firestore/emulator/control/v1/branch_control.proto](proto/firestore/emulator/control/v1/branch_control.proto).
+It supports explicit create (parent branch, fixed seed, pre-registered
+fault-rule metadata, idle TTL), delete, reset (re-fork from the recorded
+parent), list, and runtime strict-mode configuration. In strict mode, non-main
+branches that were not explicitly created are rejected with NOT_FOUND, which
+makes branch ID typos fail immediately. Idle branches with a positive TTL are
+discarded automatically.
+
+A branch created from a mutable parent inherits the parent's worker affinity so
+the snapshot is consistent within the process-pool architecture. A positive
+seed initializes that branch's deterministic random generator; the proto3 zero
+default means derivation from the branch ID. Positive seeds must fit the
+current 31-bit generator. Fault rules accepted by BranchControl are persisted
+as branch metadata; wiring them into FAULT-001 evaluation is follow-up work.
 
 ## Deterministic simulation
 
@@ -99,14 +118,17 @@ accepts an 8-byte big-endian millisecond delta and advances the branch clock;
 it is an emulator control surface, not a Firestore protobuf API. Real time is
 still used for client deadlines and process supervision.
 
-Branch randomness is derived from the branch ID, so using the test name as the
-branch ID is the reproduction key. Auto-generated document IDs are 20-character
-alphanumeric IDs drawn from that seeded generator.
+Branch randomness is derived from the branch ID by default, so using the test
+name as the branch ID is the reproduction key. An explicitly created branch can
+override that initial seed through BranchControl. Auto-generated document IDs
+are 20-character alphanumeric IDs drawn from that seeded generator.
 
 Mutating Firestore RPCs and virtual-clock advances are recorded per branch in a
-length-prefixed `FSELOG01` operation log. Branch RPC execution is serialized so
-the log order is the state mutation order even when query encoding yields inside
-the worker event loop; independent branches can still interleave. Internal debug
+length-prefixed `FSELOG01` operation log. BranchControl lifecycle operations
+are control-plane operations and are not recorded in that per-branch log.
+Branch RPC execution is serialized so the log order is the state mutation order
+even when query encoding yields inside the worker event loop; independent
+branches can still interleave. Internal debug
 unary paths `GetOperationLog`, `ReplayOperationLog`, and `GetBranchState`
 expose recording, replay, and a deterministic state fingerprint as opaque
 binary payloads.

@@ -4,18 +4,21 @@ package "ryota0624gh/firestore-emulator/core"
 import {
   "moonbitlang/async/socket",
   "moonbitlang/core/debug",
-  "moonbitlang/protobuf/google/protobuf",
   "ryota0624gh/firestore_v1_proto/google/firestore/v1",
 }
 
 // Values
 pub let advance_virtual_clock_path : String
 
-pub fn apply_field_transforms(@v1.Document, Array[@v1.DocumentTransform_FieldTransform], @protobuf.Timestamp) -> Array[@v1.Value] raise
+pub fn apply_field_transforms(@v1.Document, Array[@v1.DocumentTransform_FieldTransform], @moonbitlang/protobuf/google/protobuf.Timestamp) -> Array[@v1.Value] raise
 
 pub let batch_get_documents_path : String
 
 pub let begin_transaction_path : String
+
+pub fn branch_control_path(String) -> Bool
+
+pub fn clone_branch_info(BranchInfo) -> BranchInfo
 
 pub fn clone_document(@v1.Document) -> @v1.Document
 
@@ -23,21 +26,31 @@ pub let commit_path : String
 
 pub fn cpu_count() -> Int32
 
+pub let create_branch_path : String
+
 pub let create_document_path : String
 
 pub let debug_echo_path : String
+
+pub fn[T : @moonbitlang/protobuf.Read] decode_control_message(Bytes) -> T raise
 
 pub fn decode_frame_payload(Bytes) -> IpcFrame raise
 
 pub fn decode_operation_log(Bytes) -> OperationLog raise
 
+pub let delete_branch_path : String
+
 pub let delete_document_path : String
+
+pub fn dispatch_branch_control_rpc(DocumentStore, String, String, Bytes) -> Array[Bytes] raise
 
 pub fn dispatch_document_rpc(DocumentStore, String, String, Bytes, Int64) -> Array[Bytes] raise
 
 pub async fn dispatch_document_rpc_async(DocumentStore, String, String, Bytes, Int64) -> Array[Bytes]
 
 pub fn double_value(Double) -> @v1.Value
+
+pub fn[T : @moonbitlang/protobuf.Write] encode_control_message(T) -> Bytes raise
 
 pub fn encode_frame(IpcFrame) -> Bytes
 
@@ -53,9 +66,13 @@ pub let get_document_path : String
 
 pub let get_operation_log_path : String
 
+pub let get_strict_mode_path : String
+
 pub fn integer_value(Int64) -> @v1.Value
 
 pub fn kill_pid(Int32) -> Unit raise
+
+pub let list_branches_path : String
 
 pub let list_documents_path : String
 
@@ -73,9 +90,13 @@ pub async fn read_frame(UnixConn) -> IpcFrame
 
 pub let replay_operation_log_path : String
 
+pub let reset_branch_path : String
+
 pub let rollback_path : String
 
 pub async fn run_branch001_smoke(String) -> Unit
+
+pub async fn run_branch002_smoke(String) -> Unit
 
 pub async fn run_core002_smoke(String, String) -> Unit
 
@@ -95,13 +116,15 @@ pub async fn run_sim001_smoke(String) -> Unit
 
 pub async fn run_worker(Int32, String, String) -> Unit
 
+pub let set_strict_mode_path : String
+
 pub fn simulation_initial_clock_millis() -> Int64
 
 pub fn simulation_seed_for_branch(String) -> Int64
 
 pub fn string_value(String) -> @v1.Value
 
-pub fn timestamp_from_unix_millis(Int64) -> @protobuf.Timestamp
+pub fn timestamp_from_unix_millis(Int64) -> @moonbitlang/protobuf/google/protobuf.Timestamp
 
 pub fn unlink_unix_socket(String) -> Unit
 
@@ -122,10 +145,44 @@ pub struct BranchAffinity {
   loads : Array[Int32]
 }
 pub fn BranchAffinity::assign(Self, String) -> Int32
+pub fn BranchAffinity::assign_worker(Self, String, Int32) -> Int32 raise
 pub fn BranchAffinity::assignment(Self, String) -> Int32?
 pub fn BranchAffinity::load(Self, Int32) -> Int32
 pub fn BranchAffinity::new(Int32) -> Self raise
+pub fn BranchAffinity::release(Self, String) -> Unit
 pub fn BranchAffinity::worker_count(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) struct BranchInfo {
+  mut branch_id : String
+  mut parent_branch : String
+  mut seed : Int64
+  mut fault_rules : Array[String]
+  mut idle_ttl_seconds : Int64
+  mut created_at_unix_ms : Int64
+  mut last_accessed_at_unix_ms : Int64
+  mut explicit : Bool
+}
+pub impl Default for BranchInfo
+pub impl @moonbitlang/protobuf.Read for BranchInfo
+pub impl @moonbitlang/protobuf.Sized for BranchInfo
+pub impl @moonbitlang/protobuf.Write for BranchInfo
+
+#derive(Eq, @debug.Debug)
+pub(all) struct BranchKey {
+  mut branch_id : String
+}
+pub impl Default for BranchKey
+pub impl @moonbitlang/protobuf.Read for BranchKey
+pub impl @moonbitlang/protobuf.Write for BranchKey
+
+#derive(Eq, @debug.Debug)
+pub(all) struct BranchList {
+  mut branches : Array[BranchInfo]
+}
+pub impl Default for BranchList
+pub impl @moonbitlang/protobuf.Read for BranchList
+pub impl @moonbitlang/protobuf.Write for BranchList
 
 pub struct DocumentStore {
   // private fields
@@ -136,7 +193,9 @@ pub fn DocumentStore::batch_get_documents(Self, String, @v1.BatchGetDocumentsReq
 pub fn DocumentStore::begin_transaction(Self, String, @v1.BeginTransactionRequest, Int64) -> @v1.BeginTransactionResponse raise
 pub fn DocumentStore::branch_clock_millis(Self, String) -> Int64
 pub fn DocumentStore::commit_documents(Self, String, @v1.CommitRequest, Int64) -> @v1.CommitResponse raise
+pub fn DocumentStore::create_branch(Self, String, String, Int64) -> Unit raise
 pub fn DocumentStore::create_document(Self, String, @v1.CreateDocumentRequest, Int64) -> @v1.Document raise
+pub fn DocumentStore::delete_branch(Self, String) -> Unit raise
 pub fn DocumentStore::delete_document(Self, String, @v1.DeleteDocumentRequest, Int64) -> Unit raise
 pub fn DocumentStore::encode_branch_state(Self, String) -> Bytes raise
 pub fn DocumentStore::get_document(Self, String, @v1.GetDocumentRequest) -> @v1.Document raise
@@ -145,6 +204,7 @@ pub fn DocumentStore::new() -> Self
 pub fn DocumentStore::new_with_fault_rules(Array[FaultRule]) -> Self
 pub fn DocumentStore::operation_log(Self, String) -> OperationLog
 pub async fn DocumentStore::replay_operation_log(Self, OperationLog) -> Array[OperationLogEntry]
+pub fn DocumentStore::reset_branch(Self, String, String, Int64) -> Unit raise
 pub fn DocumentStore::rollback_transaction(Self, String, @v1.RollbackRequest) -> Unit raise
 pub async fn DocumentStore::run_query(Self, String, @v1.RunQueryRequest, Int64) -> Array[@v1.RunQueryResponse]
 pub fn DocumentStore::update_document(Self, String, @v1.UpdateDocumentRequest, Int64) -> @v1.Document raise
@@ -204,6 +264,7 @@ pub(all) enum Mode {
   Core004Smoke
   Core005Smoke
   Branch001Smoke
+  Branch002Smoke
   Sim001Smoke
   Fault001Smoke
 }
@@ -233,6 +294,14 @@ pub struct RouterServer {
 pub async fn RouterServer::bind(Self, host? : String, port? : Int32) -> @socket.Addr
 pub fn RouterServer::new(Array[String]) -> Self raise
 pub async fn RouterServer::serve(Self) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StrictMode {
+  mut enabled : Bool
+}
+pub impl Default for StrictMode
+pub impl @moonbitlang/protobuf.Read for StrictMode
+pub impl @moonbitlang/protobuf.Write for StrictMode
 
 pub struct UnixConn {
   // private fields
