@@ -1,0 +1,106 @@
+///|
+test "branch control protobuf wire round trip" {
+  let request = BranchInfo::{
+    branch_id: "branch-a",
+    parent_branch: "main",
+    seed: 42L,
+    fault_rules: ["abort-commit", "delay:10ms"],
+    idle_ttl_seconds: 30L,
+    created_at_unix_ms: 1000L,
+    last_accessed_at_unix_ms: 2000L,
+    explicit: true,
+  }
+  let decoded : BranchInfo = decode_control_message(
+    encode_control_message(request),
+  )
+  assert_eq(decoded, request)
+
+  let list : BranchList = Default::default()
+  list.branches.push(request)
+  let decoded_list : BranchList = decode_control_message(
+    encode_control_message(list),
+  )
+  assert_eq(decoded_list, list)
+
+  let strict = StrictMode::{ enabled: true, }
+  let decoded_strict : StrictMode = decode_control_message(
+    encode_control_message(strict),
+  )
+  assert_eq(decoded_strict, strict)
+}
+
+///|
+test "explicit branch create reset and delete snapshot parent state" {
+  let store = DocumentStore::new()
+  ignore(
+    store.create_document(
+      "main",
+      core003_create_request("alice", core003_document("")),
+      1000L,
+    ),
+  )
+  store.create_branch("child", "main")
+  let inherited = store.get_document(
+    "child",
+    core003_get_request(core003_alice()),
+  )
+  assert_eq(inherited.fields["score"], integer_value(1L))
+
+  let update_input : @firestore.Document = Default::default()
+  update_input.name = core003_alice()
+  update_input.fields["score"] = integer_value(9L)
+  let update : @firestore.UpdateDocumentRequest = Default::default()
+  update.document = Some(update_input)
+  ignore(store.update_document("child", update, 2000L))
+  assert_eq(
+    store.get_document("child", core003_get_request(core003_alice())).fields["score"],
+    integer_value(9L),
+  )
+
+  store.reset_branch("child", "main")
+  assert_eq(
+    store.get_document("child", core003_get_request(core003_alice())).fields["score"],
+    integer_value(1L),
+  )
+
+  store.delete_branch("child")
+  // In non-strict mode a later access lazily creates a fresh branch from main.
+  assert_eq(
+    store.get_document("child", core003_get_request(core003_alice())).fields["score"],
+    integer_value(1L),
+  )
+}
+
+///|
+test "non-main explicit parent is snapshotted independently" {
+  let store = DocumentStore::new()
+  ignore(
+    store.create_document(
+      "main",
+      core003_create_request("alice", core003_document("")),
+      1000L,
+    ),
+  )
+  store.create_branch("parent", "main")
+
+  let parent_update_input : @firestore.Document = Default::default()
+  parent_update_input.name = core003_alice()
+  parent_update_input.fields["score"] = integer_value(5L)
+  let parent_update : @firestore.UpdateDocumentRequest = Default::default()
+  parent_update.document = Some(parent_update_input)
+  ignore(store.update_document("parent", parent_update, 2000L))
+
+  store.create_branch("child", "parent")
+  assert_eq(
+    store.get_document("child", core003_get_request(core003_alice())).fields["score"],
+    integer_value(5L),
+  )
+
+  parent_update_input.fields["score"] = integer_value(6L)
+  parent_update.document = Some(parent_update_input)
+  ignore(store.update_document("parent", parent_update, 3000L))
+  assert_eq(
+    store.get_document("child", core003_get_request(core003_alice())).fields["score"],
+    integer_value(5L),
+  )
+}

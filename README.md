@@ -85,8 +85,25 @@ later `main` writes fail with FAILED_PRECONDITION. While seeding, the router
 replicates `main` RPCs to every worker so each worker has the baseline. A
 lazily created branch shares that immutable baseline until its first write
 (coarse-grained copy-on-write), after which it is independently mutable.
-Listen, aggregation, and branch-control RPCs remain UNIMPLEMENTED until their
-respective CORE/BRANCH issues.
+Listen and aggregation RPCs remain UNIMPLEMENTED until their respective CORE
+issues. Branch-control RPCs are implemented by BRANCH-002.
+
+## Branch control API
+
+The emulator exposes an emulator-local unary gRPC service,
+`firestore.emulator.control.v1.BranchControl`; the canonical protobuf schema is
+[proto/firestore/emulator/control/v1/branch_control.proto](proto/firestore/emulator/control/v1/branch_control.proto).
+It supports explicit create (parent branch, fixed seed metadata, pre-registered
+fault-rule metadata, idle TTL), delete, reset (re-fork from the recorded
+parent), list, and runtime strict-mode configuration. In strict mode, non-main
+branches that were not explicitly created are rejected with NOT_FOUND, which
+makes branch ID typos fail immediately. Idle branches with a positive TTL are
+discarded automatically.
+
+A branch created from a mutable parent inherits the parent's worker affinity so
+the snapshot is consistent within the process-pool architecture. The seed and
+fault-rule fields are persisted as branch metadata; deterministic seed use and
+fault-rule evaluation are implemented by SIM-001 and FAULT-001 respectively.
 
 ## Feasibility gates (before committing to the architecture)
 

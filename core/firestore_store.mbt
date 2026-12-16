@@ -175,6 +175,107 @@ fn DocumentStore::writable_branch(
 }
 
 ///|
+fn validate_branch_id(branch : String) -> Unit raise {
+  validate_resource_id(branch, "branch")
+  require_argument(!branch.contains_char('/'), "branch ID must not contain '/'")
+}
+
+///|
+fn copy_baseline_from_parent(
+  parent_branch : String,
+  parent_state : BranchDocuments,
+) -> BranchDocuments {
+  if parent_branch == "main" {
+    BranchDocuments::{
+      documents: parent_state.documents,
+      next_auto_id: parent_state.next_auto_id,
+      revision: parent_state.revision,
+      document_revisions: parent_state.document_revisions,
+      history: parent_state.history,
+      copy_on_write: true,
+    }
+  } else {
+    clone_branch(parent_state)
+  }
+}
+
+///|
+fn DocumentStore::existing_branch(
+  self : DocumentStore,
+  branch : String,
+) -> BranchDocuments raise {
+  match self.branches.get(branch) {
+    Some(state) => state
+    None => raise not_found("branch not found: " + branch)
+  }
+}
+
+///|
+fn DocumentStore::remove_branch_transactions(
+  self : DocumentStore,
+  branch : String,
+) -> Unit {
+  let keys : Array[String] = []
+  for key, transaction in self.transactions {
+    if transaction.branch == branch {
+      keys.push(key)
+    }
+  }
+  for key in keys {
+    self.transactions.remove(key)
+  }
+}
+
+///|
+/// Create a branch as a snapshot of parent. A child of immutable main shares
+/// the baseline copy-on-write; a child of a mutable branch starts with a full
+/// snapshot so later parent writes cannot leak into the child.
+pub fn DocumentStore::create_branch(
+  self : DocumentStore,
+  branch : String,
+  parent_branch : String,
+) -> Unit raise {
+  validate_branch_id(branch)
+  validate_branch_id(parent_branch)
+  require_argument(branch != "main", "main is reserved and cannot be created")
+  if self.branches.get(branch) is Some(_) {
+    raise already_exists("branch already exists: " + branch)
+  }
+  let parent_state = self.existing_branch(parent_branch)
+  self.main_frozen = true
+  self.branches[branch] = copy_baseline_from_parent(parent_branch, parent_state)
+}
+
+///|
+pub fn DocumentStore::delete_branch(
+  self : DocumentStore,
+  branch : String,
+) -> Unit raise {
+  validate_branch_id(branch)
+  require_argument(branch != "main", "main is reserved and cannot be deleted")
+  ignore(self.existing_branch(branch))
+  self.branches.remove(branch)
+  self.remove_branch_transactions(branch)
+}
+
+///|
+/// Replace a branch with a fresh snapshot of its recorded parent. Transactions
+/// in the discarded branch state are no longer valid.
+pub fn DocumentStore::reset_branch(
+  self : DocumentStore,
+  branch : String,
+  parent_branch : String,
+) -> Unit raise {
+  validate_branch_id(branch)
+  validate_branch_id(parent_branch)
+  require_argument(branch != "main", "main is reserved and cannot be reset")
+  ignore(self.existing_branch(branch))
+  let parent_state = self.existing_branch(parent_branch)
+  self.branches[branch] = copy_baseline_from_parent(parent_branch, parent_state)
+  self.remove_branch_transactions(branch)
+}
+
+///|
 fn next_auto_document_id(state : BranchDocuments) -> String {
   state.next_auto_id = state.next_auto_id + 1
   let mut id = state.next_auto_id.to_string()
@@ -1288,6 +1389,9 @@ pub async fn dispatch_document_rpc_async(
   payload : Bytes,
   now_millis : Int64,
 ) -> Array[Bytes] {
+  if branch_control_path(path) {
+    return dispatch_branch_control_rpc(store, branch, path, payload)
+  }
   if path != run_query_path {
     return dispatch_document_rpc(store, branch, path, payload, now_millis)
   }
