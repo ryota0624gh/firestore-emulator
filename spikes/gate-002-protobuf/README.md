@@ -1,5 +1,10 @@
 # GATE-002: google.firestore.v1 protobuf の MoonBit 生成実証
 
+> 歴史記録。生成済み `firestore_v1_proto` は本番配置の
+> `proto/firestore_v1_proto/` に移動した。現在の生成・再現手順はリポジトリ
+> ルートの `scripts/setup-firestore-proto-tools.sh`、`scripts/generate-firestore-proto.sh`、
+> `scripts/check-firestore-proto.sh` を使う。以下は spike 当時の記録である。
+
 Issue: https://github.com/ryota0624gh/firestore-emulator/issues/3
 
 ## 結論
