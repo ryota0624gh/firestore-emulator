@@ -1,7 +1,7 @@
 {
   "rules": [
     {
-      "branch": "fault001-e2e",
+      "branch": "fault-injection-e2e",
       "rpc": "GetDocument",
       "collection": "missing",
       "first": 1,
@@ -9,7 +9,7 @@
       "message": "first get unavailable"
     },
     {
-      "branch": "fault001-e2e",
+      "branch": "fault-injection-e2e",
       "rpc": "Commit",
       "documentPath": "writes/commit-item",
       "first": 1,
@@ -17,7 +17,7 @@
       "message": "commit lost after apply"
     },
     {
-      "branch": "fault001-delay",
+      "branch": "fault-injection-delay",
       "rpc": "CreateDocument",
       "collection": "delayed",
       "first": 1,
@@ -25,7 +25,7 @@
       "delayMs": 20
     },
     {
-      "branch": "fault001-disconnect",
+      "branch": "fault-injection-disconnect",
       "rpc": "GetDocument",
       "first": 1,
       "action": "disconnect"

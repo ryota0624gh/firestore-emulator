@@ -12,13 +12,13 @@
 #include <time.h>
 
 MOONBIT_FFI_EXPORT
-int32_t core002_unix_socket(void) {
+int32_t router_worker_unix_socket(void) {
   int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
   return fd < 0 ? -errno : fd;
 }
 
 MOONBIT_FFI_EXPORT
-int32_t core002_unix_bind(
+int32_t router_worker_unix_bind(
   int32_t fd,
   moonbit_bytes_t path,
   int32_t path_len
@@ -36,7 +36,7 @@ int32_t core002_unix_bind(
 }
 
 MOONBIT_FFI_EXPORT
-int32_t core002_unix_connect(
+int32_t router_worker_unix_connect(
   int32_t fd,
   moonbit_bytes_t path,
   int32_t path_len
@@ -54,7 +54,7 @@ int32_t core002_unix_connect(
 }
 
 MOONBIT_FFI_EXPORT
-int32_t core002_connect_ready(int32_t fd) {
+int32_t router_worker_connect_ready(int32_t fd) {
   struct pollfd pfd;
   pfd.fd = fd;
   pfd.events = POLLOUT;
@@ -75,36 +75,36 @@ int32_t core002_connect_ready(int32_t fd) {
 }
 
 MOONBIT_FFI_EXPORT
-int32_t core002_unix_listen(int32_t fd, int32_t backlog) {
+int32_t router_worker_unix_listen(int32_t fd, int32_t backlog) {
   int ret = listen(fd, backlog);
   return ret < 0 ? -errno : ret;
 }
 
 MOONBIT_FFI_EXPORT
-int32_t core002_unix_accept(int32_t fd) {
+int32_t router_worker_unix_accept(int32_t fd) {
   int conn = accept4(fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
   return conn < 0 ? -errno : conn;
 }
 
 MOONBIT_FFI_EXPORT
-int32_t core002_read(int32_t fd, char *buf, int32_t offset, int32_t len) {
+int32_t router_worker_read(int32_t fd, char *buf, int32_t offset, int32_t len) {
   ssize_t ret = read(fd, buf + offset, len);
   return ret < 0 ? -errno : (int32_t)ret;
 }
 
 MOONBIT_FFI_EXPORT
-int32_t core002_write(int32_t fd, char *buf, int32_t offset, int32_t len) {
+int32_t router_worker_write(int32_t fd, char *buf, int32_t offset, int32_t len) {
   ssize_t ret = write(fd, buf + offset, len);
   return ret < 0 ? -errno : (int32_t)ret;
 }
 
 MOONBIT_FFI_EXPORT
-int32_t core002_close(int32_t fd) {
+int32_t router_worker_close(int32_t fd) {
   return close(fd);
 }
 
 MOONBIT_FFI_EXPORT
-int32_t core002_unlink_path(moonbit_bytes_t path, int32_t path_len) {
+int32_t router_worker_unlink_path(moonbit_bytes_t path, int32_t path_len) {
   char buf[sizeof(((struct sockaddr_un *)0)->sun_path)];
   if (path_len < 0 || path_len >= (int32_t)sizeof(buf)) {
     return -EINVAL;
@@ -116,19 +116,19 @@ int32_t core002_unlink_path(moonbit_bytes_t path, int32_t path_len) {
 }
 
 MOONBIT_FFI_EXPORT
-int64_t core002_now_ns(void) {
+int64_t router_worker_now_ns(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
 }
 
 MOONBIT_FFI_EXPORT
-int32_t core002_cpu_count(void) {
+int32_t router_worker_cpu_count(void) {
   long n = sysconf(_SC_NPROCESSORS_ONLN);
   return n < 1 ? 1 : (int32_t)n;
 }
 
 MOONBIT_FFI_EXPORT
-int32_t core002_kill_pid(int32_t pid) {
+int32_t router_worker_kill_pid(int32_t pid) {
   return kill(pid, SIGKILL) < 0 ? -errno : 0;
 }

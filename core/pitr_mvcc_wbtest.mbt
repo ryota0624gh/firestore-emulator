@@ -1,5 +1,5 @@
 ///|
-fn core005_followup_timestamp(
+fn pitr_mvcc_timestamp(
   unix_millis : Int64,
   submillisecond_nanos : Int32,
 ) -> @wellknown.Timestamp {
@@ -11,10 +11,10 @@ fn core005_followup_timestamp(
 }
 
 ///|
-fn core005_followup_begin_read_only_at(
+fn pitr_mvcc_begin_read_only_at(
   unix_millis : Int64,
 ) -> @firestore.BeginTransactionRequest {
-  core005_begin_read_only(timestamp_from_unix_millis(unix_millis))
+  transaction_isolation_begin_read_only(timestamp_from_unix_millis(unix_millis))
 }
 
 ///|
@@ -24,18 +24,18 @@ test "read_time rejects future timestamps and the disabled-PITR old window" {
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("alice", core003_document("")),
+      document_crud_create_request("alice", document_crud_document("")),
       base + 1000L,
     ),
   )
 
   let exact_window = store.begin_transaction(
     "branch-a",
-    core005_followup_begin_read_only_at(base + 1000L - 3600000L),
+    pitr_mvcc_begin_read_only_at(base + 1000L - 3600000L),
     base + 1000L,
   )
   let rollback : @firestore.RollbackRequest = Default::default()
-  rollback.database = core003_database()
+  rollback.database = document_crud_database()
   rollback.transaction = exact_window.transaction
   store.rollback_transaction("branch-a", rollback)
 
@@ -44,7 +44,7 @@ test "read_time rejects future timestamps and the disabled-PITR old window" {
       ignore(
         store.begin_transaction(
           "branch-a",
-          core005_followup_begin_read_only_at(base + 1000L - 3600001L),
+          pitr_mvcc_begin_read_only_at(base + 1000L - 3600001L),
           base + 1000L,
         ),
       )
@@ -52,8 +52,8 @@ test "read_time rejects future timestamps and the disabled-PITR old window" {
     @moonrpc.Status::InvalidArgument,
   )
 
-  let future_submillisecond = core005_begin_read_only(
-    core005_followup_timestamp(base + 1000L, 1000),
+  let future_submillisecond = transaction_isolation_begin_read_only(
+    pitr_mvcc_timestamp(base + 1000L, 1000),
   )
   expect_status_error(
     () => {
@@ -68,7 +68,7 @@ test "read_time rejects future timestamps and the disabled-PITR old window" {
       ignore(
         store.begin_transaction(
           "branch-a",
-          core005_followup_begin_read_only_at(base + 1001L),
+          pitr_mvcc_begin_read_only_at(base + 1001L),
           base + 1000L,
         ),
       )
@@ -84,7 +84,7 @@ test "read_time rejects future timestamps and the disabled-PITR old window" {
       ignore(
         store.begin_transaction(
           "branch-a",
-          core005_followup_begin_read_only_at(base - 7200000L),
+          pitr_mvcc_begin_read_only_at(base - 7200000L),
           base + 1000L,
         ),
       )
@@ -96,7 +96,7 @@ test "read_time rejects future timestamps and the disabled-PITR old window" {
       ignore(
         store.begin_transaction(
           "branch-a",
-          core005_followup_begin_read_only_at(base - 8L * 86400000L),
+          pitr_mvcc_begin_read_only_at(base - 8L * 86400000L),
           base + 1000L,
         ),
       )
@@ -104,8 +104,8 @@ test "read_time rejects future timestamps and the disabled-PITR old window" {
     @moonrpc.Status::InvalidArgument,
   )
 
-  let unaligned = core005_begin_read_only(
-    core005_followup_timestamp(base + 1000L, 1),
+  let unaligned = transaction_isolation_begin_read_only(
+    pitr_mvcc_timestamp(base + 1000L, 1),
   )
   expect_status_error(
     () => ignore(store.begin_transaction("branch-a", unaligned, base + 1000L)),
@@ -114,11 +114,11 @@ test "read_time rejects future timestamps and the disabled-PITR old window" {
 }
 
 ///|
-fn core005_followup_get_at(
+fn pitr_mvcc_get_at(
   name : String,
   read_time : @wellknown.Timestamp,
 ) -> @firestore.GetDocumentRequest {
-  let request = core003_get_request(name)
+  let request = document_crud_get_request(name)
   request.consistency_selector = @firestore.GetDocumentRequest_ConsistencySelector::ReadTime(
     read_time,
   )
@@ -137,7 +137,7 @@ test "pitr config wire roundtrip and earliest version time gate" {
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("alice", core003_document("")),
+      document_crud_create_request("alice", document_crud_document("")),
       base + 60000L,
     ),
   )
@@ -148,8 +148,8 @@ test "pitr config wire roundtrip and earliest version time gate" {
   let enabled_at = base + 3660001L
   assert_eq(store.branch("branch-a").pitr_enabled_at_millis, Some(enabled_at))
 
-  let before_earliest = core005_followup_get_at(
-    core003_alice(),
+  let before_earliest = pitr_mvcc_get_at(
+    document_crud_alice(),
     timestamp_from_unix_millis(base + 3660000L),
   )
   expect_status_error(
@@ -158,8 +158,8 @@ test "pitr config wire roundtrip and earliest version time gate" {
   )
 
   ignore(store.advance_branch_clock("branch-a", 59999L))
-  let first_whole_minute = core005_followup_get_at(
-    core003_alice(),
+  let first_whole_minute = pitr_mvcc_get_at(
+    document_crud_alice(),
     timestamp_from_unix_millis(base + 3720000L),
   )
   assert_eq(
@@ -167,9 +167,9 @@ test "pitr config wire roundtrip and earliest version time gate" {
     integer_value(1L),
   )
 
-  let not_whole_minute = core005_followup_get_at(
-    core003_alice(),
-    core005_followup_timestamp(enabled_at + 999L, 0),
+  let not_whole_minute = pitr_mvcc_get_at(
+    document_crud_alice(),
+    pitr_mvcc_timestamp(enabled_at + 999L, 0),
   )
   expect_status_error(
     () => ignore(store.get_document("branch-a", not_whole_minute)),
@@ -185,12 +185,12 @@ test "pitr read_time seven-day window and retention compaction boundary" {
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("alice", core003_document("")),
+      document_crud_create_request("alice", document_crud_document("")),
       base + 60000L,
     ),
   )
   let update_input : @firestore.Document = Default::default()
-  update_input.name = core003_alice()
+  update_input.name = document_crud_alice()
   update_input.fields["score"] = integer_value(2L)
   let update : @firestore.UpdateDocumentRequest = Default::default()
   update.document = Some(update_input)
@@ -202,12 +202,12 @@ test "pitr read_time seven-day window and retention compaction boundary" {
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("bob", core003_document("")),
+      document_crud_create_request("bob", document_crud_document("")),
       seven_days_after_create,
     ),
   )
 
-  match store.branch("branch-a").history.get(core003_alice()) {
+  match store.branch("branch-a").history.get(document_crud_alice()) {
     Some(revisions) => {
       assert_eq(revisions.length(), 2)
       assert_eq(
@@ -218,8 +218,8 @@ test "pitr read_time seven-day window and retention compaction boundary" {
     None => fail("PITR document history is missing")
   }
 
-  let oldest_allowed = core005_followup_get_at(
-    core003_alice(),
+  let oldest_allowed = pitr_mvcc_get_at(
+    document_crud_alice(),
     timestamp_from_unix_millis(base + 60000L),
   )
   assert_eq(
@@ -228,8 +228,8 @@ test "pitr read_time seven-day window and retention compaction boundary" {
   )
 
   ignore(store.advance_branch_clock("branch-a", 1L))
-  let now_outside_window = core005_followup_get_at(
-    core003_alice(),
+  let now_outside_window = pitr_mvcc_get_at(
+    document_crud_alice(),
     timestamp_from_unix_millis(base + 60000L),
   )
   expect_status_error(
@@ -245,12 +245,12 @@ test "history compaction keeps the one-hour boundary snapshot" {
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("alice", core003_document("")),
+      document_crud_create_request("alice", document_crud_document("")),
       base + 1000L,
     ),
   )
   let update_input : @firestore.Document = Default::default()
-  update_input.name = core003_alice()
+  update_input.name = document_crud_alice()
   update_input.fields["score"] = integer_value(2L)
   let update : @firestore.UpdateDocumentRequest = Default::default()
   update.document = Some(update_input)
@@ -259,13 +259,13 @@ test "history compaction keeps the one-hour boundary snapshot" {
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("bob", core003_document("")),
+      document_crud_create_request("bob", document_crud_document("")),
       base + 3602000L,
     ),
   )
 
   let state = store.branch("branch-a")
-  match state.history.get(core003_alice()) {
+  match state.history.get(document_crud_alice()) {
     Some(revisions) => {
       assert_eq(revisions.length(), 1)
       assert_eq(
@@ -276,7 +276,7 @@ test "history compaction keeps the one-hour boundary snapshot" {
     None => fail("compacted document history is missing")
   }
 
-  let boundary_read = core003_get_request(core003_alice())
+  let boundary_read = document_crud_get_request(document_crud_alice())
   boundary_read.consistency_selector = @firestore.GetDocumentRequest_ConsistencySelector::ReadTime(
     timestamp_from_unix_millis(base + 2000L),
   )
@@ -285,7 +285,7 @@ test "history compaction keeps the one-hour boundary snapshot" {
     integer_value(2L),
   )
 
-  let compacted_away_read = core003_get_request(core003_alice())
+  let compacted_away_read = document_crud_get_request(document_crud_alice())
   compacted_away_read.consistency_selector = @firestore.GetDocumentRequest_ConsistencySelector::ReadTime(
     timestamp_from_unix_millis(base + 1500L),
   )
@@ -301,14 +301,14 @@ test "transaction metadata is removed on close and abandoned transactions are ca
   let base = simulation_initial_clock_millis()
   let committed = store.begin_transaction(
     "branch-a",
-    core005_begin_read_write(),
+    transaction_isolation_begin_read_write(),
     base + 1000L,
   )
   ignore(
     store.commit_documents(
       "branch-a",
-      core005_commit(committed.transaction, [
-        core005_score_write(core003_alice(), 2L),
+      transaction_isolation_commit(committed.transaction, [
+        transaction_isolation_score_write(document_crud_alice(), 2L),
       ]),
       base + 1000L,
     ),
@@ -317,11 +317,11 @@ test "transaction metadata is removed on close and abandoned transactions are ca
 
   let rolled_back = store.begin_transaction(
     "branch-a",
-    core005_begin_read_write(),
+    transaction_isolation_begin_read_write(),
     base + 1000L,
   )
   let rollback : @firestore.RollbackRequest = Default::default()
-  rollback.database = core003_database()
+  rollback.database = document_crud_database()
   rollback.transaction = rolled_back.transaction
   store.rollback_transaction("branch-a", rollback)
   assert_eq(store.transactions.length(), 0)
@@ -330,7 +330,7 @@ test "transaction metadata is removed on close and abandoned transactions are ca
   for i in 0..<129 {
     let begun = store.begin_transaction(
       "branch-a",
-      core005_begin_read_write(),
+      transaction_isolation_begin_read_write(),
       base + 2000L + i.to_int64(),
     )
     if i == 0 {
@@ -343,7 +343,10 @@ test "transaction metadata is removed on close and abandoned transactions are ca
       ignore(
         store.get_document(
           "branch-a",
-          core005_transactional_get(core003_alice(), first_token),
+          transaction_isolation_transactional_get(
+            document_crud_alice(),
+            first_token,
+          ),
         ),
       )
     },
@@ -358,14 +361,14 @@ test "branch reset and delete release transaction metadata and MVCC history" {
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("alice", core003_document("")),
+      document_crud_create_request("alice", document_crud_document("")),
       base + 1000L,
     ),
   )
   ignore(
     store.begin_transaction(
       "branch-a",
-      core005_begin_read_write(),
+      transaction_isolation_begin_read_write(),
       base + 1001L,
     ),
   )
@@ -379,14 +382,14 @@ test "branch reset and delete release transaction metadata and MVCC history" {
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("alice", core003_document("")),
+      document_crud_create_request("alice", document_crud_document("")),
       base + 2000L,
     ),
   )
   ignore(
     store.begin_transaction(
       "branch-a",
-      core005_begin_read_write(),
+      transaction_isolation_begin_read_write(),
       base + 2001L,
     ),
   )

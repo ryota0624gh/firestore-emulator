@@ -116,37 +116,37 @@ pub let rollback_path : String
 
 pub fn router_control_path(String) -> Bool
 
-pub async fn run_branch001_smoke(String) -> Unit
+pub async fn run_branch_control_lifecycle_smoke(String) -> Unit
 
-pub async fn run_branch002_smoke(String) -> Unit
+pub async fn run_branch_restart_recovery_smoke(String, String) -> Unit
 
-pub async fn run_branch036_smoke(String, String) -> Unit
+pub async fn run_branch_seed_freeze_smoke(String) -> Unit
 
-pub async fn run_core002_smoke(String, String) -> Unit
+pub async fn run_deterministic_restart_replay_smoke(String, String, String) -> Unit
 
-pub async fn run_core003_smoke(String) -> Unit
+pub async fn run_deterministic_simulation_smoke(String) -> Unit
 
-pub async fn run_core004_smoke(String) -> Unit
+pub async fn run_document_crud_smoke(String) -> Unit
 
-pub async fn run_core005_smoke(String) -> Unit
+pub async fn run_fault_injection_smoke(String) -> Unit
 
-pub async fn run_core034_smoke(String) -> Unit
+pub async fn run_listen_write_streams_smoke(String) -> Unit
 
-pub async fn run_fault001_smoke(String) -> Unit
-
-pub async fn run_import001_smoke(String, String, String) -> Unit
-
-pub async fn run_listen001_smoke(String) -> Unit
+pub async fn run_production_strict_profile_smoke(String) -> Unit
 
 pub let run_query_path : String
 
 pub async fn run_router(String, Int32, String, String, String, String) -> Unit
 
-pub async fn run_sim001_restart_smoke(String, String, String) -> Unit
+pub async fn run_router_worker_smoke(String, String) -> Unit
 
-pub async fn run_sim001_smoke(String) -> Unit
+pub async fn run_seed_import_export_smoke(String, String, String) -> Unit
 
-pub async fn run_strict001_smoke(String) -> Unit
+pub async fn run_structured_query_smoke(String) -> Unit
+
+pub async fn run_timestamp_precision_smoke(String) -> Unit
+
+pub async fn run_transaction_isolation_smoke(String) -> Unit
 
 pub async fn run_worker(Int32, String, String, String) -> Unit
 
@@ -382,20 +382,20 @@ pub fn LaunchConfig::describe(Self) -> String
 pub(all) enum Mode {
   Router
   Worker
-  Core002Smoke
-  Core003Smoke
-  Core004Smoke
-  Core005Smoke
-  Core034Smoke
-  Branch001Smoke
-  Branch002Smoke
-  Branch036Smoke
-  Sim001Smoke
-  Fault001Smoke
-  Listen001Smoke
-  Strict001Smoke
-  Import001Smoke
-  Sim001RestartSmoke
+  RouterWorkerSmoke
+  DocumentCrudSmoke
+  StructuredQuerySmoke
+  TransactionIsolationSmoke
+  TimestampPrecisionSmoke
+  BranchSeedFreezeSmoke
+  BranchControlLifecycleSmoke
+  BranchRestartRecoverySmoke
+  DeterministicSimulationSmoke
+  FaultInjectionSmoke
+  ListenWriteStreamsSmoke
+  ProductionStrictProfileSmoke
+  SeedImportExportSmoke
+  DeterministicRestartReplaySmoke
 }
 
 #derive(Eq, @debug.Debug)

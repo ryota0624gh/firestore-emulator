@@ -1,5 +1,5 @@
 ///|
-fn core005_read_write_options() -> @firestore.TransactionOptions {
+fn transaction_isolation_read_write_options() -> @firestore.TransactionOptions {
   let read_write : @firestore.TransactionOptions_ReadWrite = Default::default()
   read_write.concurrency_mode = @firestore.TransactionOptions_ConcurrencyMode::OPTIMISTIC
   let options : @firestore.TransactionOptions = Default::default()
@@ -8,15 +8,15 @@ fn core005_read_write_options() -> @firestore.TransactionOptions {
 }
 
 ///|
-fn core005_begin_read_write() -> @firestore.BeginTransactionRequest {
+fn transaction_isolation_begin_read_write() -> @firestore.BeginTransactionRequest {
   let request : @firestore.BeginTransactionRequest = Default::default()
-  request.database = core003_database()
-  request.options = Some(core005_read_write_options())
+  request.database = document_crud_database()
+  request.options = Some(transaction_isolation_read_write_options())
   request
 }
 
 ///|
-fn core005_begin_read_only(
+fn transaction_isolation_begin_read_only(
   read_time : @wellknown.Timestamp,
 ) -> @firestore.BeginTransactionRequest {
   let read_only : @firestore.TransactionOptions_ReadOnly = Default::default()
@@ -26,17 +26,17 @@ fn core005_begin_read_only(
   let options : @firestore.TransactionOptions = Default::default()
   options.mode = @firestore.TransactionOptions_Mode::ReadOnly(read_only)
   let request : @firestore.BeginTransactionRequest = Default::default()
-  request.database = core003_database()
+  request.database = document_crud_database()
   request.options = Some(options)
   request
 }
 
 ///|
-fn core005_transactional_get(
+fn transaction_isolation_transactional_get(
   name : String,
   transaction : Bytes,
 ) -> @firestore.GetDocumentRequest {
-  let request = core003_get_request(name)
+  let request = document_crud_get_request(name)
   request.consistency_selector = @firestore.GetDocumentRequest_ConsistencySelector::Transaction(
     transaction,
   )
@@ -44,7 +44,10 @@ fn core005_transactional_get(
 }
 
 ///|
-fn core005_score_write(name : String, score : Int64) -> @firestore.Write {
+fn transaction_isolation_score_write(
+  name : String,
+  score : Int64,
+) -> @firestore.Write {
   let input : @firestore.Document = Default::default()
   input.name = name
   input.fields["score"] = integer_value(score)
@@ -57,12 +60,12 @@ fn core005_score_write(name : String, score : Int64) -> @firestore.Write {
 }
 
 ///|
-fn core005_commit(
+fn transaction_isolation_commit(
   transaction : Bytes,
   writes : Array[@firestore.Write],
 ) -> @firestore.CommitRequest {
   let request : @firestore.CommitRequest = Default::default()
-  request.database = core003_database()
+  request.database = document_crud_database()
   request.transaction = transaction
   request.writes = writes
   request
@@ -74,35 +77,43 @@ test "read-write transaction conflict aborts loser instead of official emulator 
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("alice", core003_document("")),
+      document_crud_create_request("alice", document_crud_document("")),
       1000L,
     ),
   )
   let first = store.begin_transaction(
     "branch-a",
-    core005_begin_read_write(),
+    transaction_isolation_begin_read_write(),
     2000L,
   )
   let second = store.begin_transaction(
     "branch-a",
-    core005_begin_read_write(),
+    transaction_isolation_begin_read_write(),
     2001L,
   )
 
   let first_read = store.get_document(
     "branch-a",
-    core005_transactional_get(core003_alice(), first.transaction),
+    transaction_isolation_transactional_get(
+      document_crud_alice(),
+      first.transaction,
+    ),
   )
   assert_eq(first_read.fields["score"], integer_value(1))
   let second_read = store.get_document(
     "branch-a",
-    core005_transactional_get(core003_alice(), second.transaction),
+    transaction_isolation_transactional_get(
+      document_crud_alice(),
+      second.transaction,
+    ),
   )
   assert_eq(second_read.fields["score"], integer_value(1))
 
   let first_commit = store.commit_documents(
     "branch-a",
-    core005_commit(first.transaction, [core005_score_write(core003_alice(), 2L)]),
+    transaction_isolation_commit(first.transaction, [
+      transaction_isolation_score_write(document_crud_alice(), 2L),
+    ]),
     3000L,
   )
   assert_eq(first_commit.write_results.length(), 1)
@@ -111,8 +122,8 @@ test "read-write transaction conflict aborts loser instead of official emulator 
       ignore(
         store.commit_documents(
           "branch-a",
-          core005_commit(second.transaction, [
-            core005_score_write(core003_alice(), 3L),
+          transaction_isolation_commit(second.transaction, [
+            transaction_isolation_score_write(document_crud_alice(), 3L),
           ]),
           3001L,
         ),
@@ -122,7 +133,7 @@ test "read-write transaction conflict aborts loser instead of official emulator 
   )
   let committed = store.get_document(
     "branch-a",
-    core003_get_request(core003_alice()),
+    document_crud_get_request(document_crud_alice()),
   )
   assert_eq(committed.fields["score"], integer_value(2))
 }
@@ -133,18 +144,18 @@ test "read-write transaction snapshot starts at first read and then stays stable
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("alice", core003_document("")),
+      document_crud_create_request("alice", document_crud_document("")),
       1000L,
     ),
   )
   let transaction = store.begin_transaction(
     "branch-a",
-    core005_begin_read_write(),
+    transaction_isolation_begin_read_write(),
     2000L,
   )
 
   let before_first_read : @firestore.Document = Default::default()
-  before_first_read.name = core003_alice()
+  before_first_read.name = document_crud_alice()
   before_first_read.fields["score"] = integer_value(9)
   let before_first_read_update : @firestore.UpdateDocumentRequest = Default::default()
   before_first_read_update.document = Some(before_first_read)
@@ -152,12 +163,15 @@ test "read-write transaction snapshot starts at first read and then stays stable
 
   let first_read = store.get_document(
     "branch-a",
-    core005_transactional_get(core003_alice(), transaction.transaction),
+    transaction_isolation_transactional_get(
+      document_crud_alice(),
+      transaction.transaction,
+    ),
   )
   assert_eq(first_read.fields["score"], integer_value(9))
 
   let after_first_read : @firestore.Document = Default::default()
-  after_first_read.name = core003_alice()
+  after_first_read.name = document_crud_alice()
   after_first_read.fields["score"] = integer_value(10)
   let after_first_read_update : @firestore.UpdateDocumentRequest = Default::default()
   after_first_read_update.document = Some(after_first_read)
@@ -165,7 +179,10 @@ test "read-write transaction snapshot starts at first read and then stays stable
 
   let second_read = store.get_document(
     "branch-a",
-    core005_transactional_get(core003_alice(), transaction.transaction),
+    transaction_isolation_transactional_get(
+      document_crud_alice(),
+      transaction.transaction,
+    ),
   )
   assert_eq(second_read.fields["score"], integer_value(9))
   expect_status_error(
@@ -173,8 +190,8 @@ test "read-write transaction snapshot starts at first read and then stays stable
       ignore(
         store.commit_documents(
           "branch-a",
-          core005_commit(transaction.transaction, [
-            core005_score_write(core003_alice(), 3L),
+          transaction_isolation_commit(transaction.transaction, [
+            transaction_isolation_score_write(document_crud_alice(), 3L),
           ]),
           3000L,
         ),
@@ -190,18 +207,18 @@ test "write after begin before first read joins the snapshot without conflict" {
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("alice", core003_document("")),
+      document_crud_create_request("alice", document_crud_document("")),
       1000L,
     ),
   )
   let transaction = store.begin_transaction(
     "branch-a",
-    core005_begin_read_write(),
+    transaction_isolation_begin_read_write(),
     2000L,
   )
 
   let input : @firestore.Document = Default::default()
-  input.name = core003_alice()
+  input.name = document_crud_alice()
   input.fields["score"] = integer_value(9)
   let outside_update : @firestore.UpdateDocumentRequest = Default::default()
   outside_update.document = Some(input)
@@ -209,13 +226,16 @@ test "write after begin before first read joins the snapshot without conflict" {
 
   let snapshot_read = store.get_document(
     "branch-a",
-    core005_transactional_get(core003_alice(), transaction.transaction),
+    transaction_isolation_transactional_get(
+      document_crud_alice(),
+      transaction.transaction,
+    ),
   )
   assert_eq(snapshot_read.fields["score"], integer_value(9))
   let committed = store.commit_documents(
     "branch-a",
-    core005_commit(transaction.transaction, [
-      core005_score_write(core003_alice(), 3L),
+    transaction_isolation_commit(transaction.transaction, [
+      transaction_isolation_score_write(document_crud_alice(), 3L),
     ]),
     3000L,
   )
@@ -229,7 +249,7 @@ test "read-only transaction reads the requested read time and rollback closes it
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("alice", core003_document("")),
+      document_crud_create_request("alice", document_crud_document("")),
       base + 1000L,
     ),
   )
@@ -238,7 +258,7 @@ test "read-only transaction reads the requested read time and rollback closes it
       "branch-a",
       {
         let input : @firestore.Document = Default::default()
-        input.name = core003_alice()
+        input.name = document_crud_alice()
         input.fields["score"] = integer_value(2)
         input.fields["displayName"] = string_value("Alice")
         let request : @firestore.UpdateDocumentRequest = Default::default()
@@ -251,16 +271,21 @@ test "read-only transaction reads the requested read time and rollback closes it
 
   let transaction = store.begin_transaction(
     "branch-a",
-    core005_begin_read_only(timestamp_from_unix_millis(base + 1500L)),
+    transaction_isolation_begin_read_only(
+      timestamp_from_unix_millis(base + 1500L),
+    ),
     base + 3000L,
   )
   let snapshot = store.get_document(
     "branch-a",
-    core005_transactional_get(core003_alice(), transaction.transaction),
+    transaction_isolation_transactional_get(
+      document_crud_alice(),
+      transaction.transaction,
+    ),
   )
   assert_eq(snapshot.fields["score"], integer_value(1))
 
-  let direct_read_time = core003_get_request(core003_alice())
+  let direct_read_time = document_crud_get_request(document_crud_alice())
   direct_read_time.consistency_selector = @firestore.GetDocumentRequest_ConsistencySelector::ReadTime(
     timestamp_from_unix_millis(base + 2500L),
   )
@@ -268,7 +293,7 @@ test "read-only transaction reads the requested read time and rollback closes it
   assert_eq(current_at_read_time.fields["score"], integer_value(2))
 
   let rollback : @firestore.RollbackRequest = Default::default()
-  rollback.database = core003_database()
+  rollback.database = document_crud_database()
   rollback.transaction = transaction.transaction
   store.rollback_transaction("branch-a", rollback)
   expect_status_error(
@@ -276,7 +301,10 @@ test "read-only transaction reads the requested read time and rollback closes it
       ignore(
         store.get_document(
           "branch-a",
-          core005_transactional_get(core003_alice(), transaction.transaction),
+          transaction_isolation_transactional_get(
+            document_crud_alice(),
+            transaction.transaction,
+          ),
         ),
       )
     },
@@ -290,25 +318,25 @@ test "blind write-write transaction conflicts are detected" {
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("alice", core003_document("")),
+      document_crud_create_request("alice", document_crud_document("")),
       1000L,
     ),
   )
   let first = store.begin_transaction(
     "branch-a",
-    core005_begin_read_write(),
+    transaction_isolation_begin_read_write(),
     2000L,
   )
   let second = store.begin_transaction(
     "branch-a",
-    core005_begin_read_write(),
+    transaction_isolation_begin_read_write(),
     2001L,
   )
   ignore(
     store.commit_documents(
       "branch-a",
-      core005_commit(first.transaction, [
-        core005_score_write(core003_alice(), 2L),
+      transaction_isolation_commit(first.transaction, [
+        transaction_isolation_score_write(document_crud_alice(), 2L),
       ]),
       3000L,
     ),
@@ -318,8 +346,8 @@ test "blind write-write transaction conflicts are detected" {
       ignore(
         store.commit_documents(
           "branch-a",
-          core005_commit(second.transaction, [
-            core005_score_write(core003_alice(), 3L),
+          transaction_isolation_commit(second.transaction, [
+            transaction_isolation_score_write(document_crud_alice(), 3L),
           ]),
           3001L,
         ),
@@ -335,15 +363,15 @@ test "batch get new_transaction returns a token and records conflict reads" {
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("alice", core003_document("")),
+      document_crud_create_request("alice", document_crud_document("")),
       1000L,
     ),
   )
   let batch : @firestore.BatchGetDocumentsRequest = Default::default()
-  batch.database = core003_database()
-  batch.documents.push(core003_alice())
+  batch.database = document_crud_database()
+  batch.documents.push(document_crud_alice())
   batch.consistency_selector = @firestore.BatchGetDocumentsRequest_ConsistencySelector::NewTransaction(
-    core005_read_write_options(),
+    transaction_isolation_read_write_options(),
   )
   let responses = store.batch_get_documents("branch-a", batch, 2000L)
   assert_eq(responses.length(), 1)
@@ -351,7 +379,7 @@ test "batch get new_transaction returns a token and records conflict reads" {
   assert_true(transaction.length() > 0)
 
   let input : @firestore.Document = Default::default()
-  input.name = core003_alice()
+  input.name = document_crud_alice()
   input.fields["score"] = integer_value(9)
   let outside_update : @firestore.UpdateDocumentRequest = Default::default()
   outside_update.document = Some(input)
@@ -362,7 +390,9 @@ test "batch get new_transaction returns a token and records conflict reads" {
       ignore(
         store.commit_documents(
           "branch-a",
-          core005_commit(transaction, [core005_score_write(core003_alice(), 3L)]),
+          transaction_isolation_commit(transaction, [
+            transaction_isolation_score_write(document_crud_alice(), 3L),
+          ]),
           3000L,
         ),
       )
@@ -377,13 +407,13 @@ test "batch get new_transaction defaults to read-only" {
   ignore(
     store.create_document(
       "branch-a",
-      core003_create_request("alice", core003_document("")),
+      document_crud_create_request("alice", document_crud_document("")),
       1000L,
     ),
   )
   let batch : @firestore.BatchGetDocumentsRequest = Default::default()
-  batch.database = core003_database()
-  batch.documents.push(core003_alice())
+  batch.database = document_crud_database()
+  batch.documents.push(document_crud_alice())
   batch.consistency_selector = @firestore.BatchGetDocumentsRequest_ConsistencySelector::NewTransaction(
     Default::default(),
   )
@@ -394,8 +424,8 @@ test "batch get new_transaction defaults to read-only" {
       ignore(
         store.commit_documents(
           "branch-a",
-          core005_commit(responses[0].transaction, [
-            core005_score_write(core003_alice(), 3L),
+          transaction_isolation_commit(responses[0].transaction, [
+            transaction_isolation_score_write(document_crud_alice(), 3L),
           ]),
           3000L,
         ),

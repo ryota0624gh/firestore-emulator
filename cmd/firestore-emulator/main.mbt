@@ -42,28 +42,41 @@ async fn run_config(config : @core.LaunchConfig) -> Unit {
           )
         None => raise Failure::Failure("worker-id is required")
       }
-    @core.Mode::Core002Smoke =>
-      @core.run_core002_smoke(config.listen_addr, config.socket_dir)
-    @core.Mode::Core003Smoke => @core.run_core003_smoke(config.listen_addr)
-    @core.Mode::Core004Smoke => @core.run_core004_smoke(config.listen_addr)
-    @core.Mode::Core005Smoke => @core.run_core005_smoke(config.listen_addr)
-    @core.Mode::Core034Smoke => @core.run_core034_smoke(config.listen_addr)
-    @core.Mode::Branch001Smoke => @core.run_branch001_smoke(config.listen_addr)
-    @core.Mode::Branch002Smoke => @core.run_branch002_smoke(config.listen_addr)
-    @core.Mode::Branch036Smoke =>
-      @core.run_branch036_smoke(config.listen_addr, config.socket_dir)
-    @core.Mode::Sim001Smoke => @core.run_sim001_smoke(config.listen_addr)
-    @core.Mode::Fault001Smoke => @core.run_fault001_smoke(config.listen_addr)
-    @core.Mode::Listen001Smoke => @core.run_listen001_smoke(config.listen_addr)
-    @core.Mode::Strict001Smoke => @core.run_strict001_smoke(config.listen_addr)
-    @core.Mode::Import001Smoke =>
-      @core.run_import001_smoke(
+    @core.Mode::RouterWorkerSmoke =>
+      @core.run_router_worker_smoke(config.listen_addr, config.socket_dir)
+    @core.Mode::DocumentCrudSmoke =>
+      @core.run_document_crud_smoke(config.listen_addr)
+    @core.Mode::StructuredQuerySmoke =>
+      @core.run_structured_query_smoke(config.listen_addr)
+    @core.Mode::TransactionIsolationSmoke =>
+      @core.run_transaction_isolation_smoke(config.listen_addr)
+    @core.Mode::TimestampPrecisionSmoke =>
+      @core.run_timestamp_precision_smoke(config.listen_addr)
+    @core.Mode::BranchSeedFreezeSmoke =>
+      @core.run_branch_seed_freeze_smoke(config.listen_addr)
+    @core.Mode::BranchControlLifecycleSmoke =>
+      @core.run_branch_control_lifecycle_smoke(config.listen_addr)
+    @core.Mode::BranchRestartRecoverySmoke =>
+      @core.run_branch_restart_recovery_smoke(
+        config.listen_addr,
+        config.socket_dir,
+      )
+    @core.Mode::DeterministicSimulationSmoke =>
+      @core.run_deterministic_simulation_smoke(config.listen_addr)
+    @core.Mode::FaultInjectionSmoke =>
+      @core.run_fault_injection_smoke(config.listen_addr)
+    @core.Mode::ListenWriteStreamsSmoke =>
+      @core.run_listen_write_streams_smoke(config.listen_addr)
+    @core.Mode::ProductionStrictProfileSmoke =>
+      @core.run_production_strict_profile_smoke(config.listen_addr)
+    @core.Mode::SeedImportExportSmoke =>
+      @core.run_seed_import_export_smoke(
         config.listen_addr,
         config.socket_dir,
         config.worker_socket_path.unwrap_or("json"),
       )
-    @core.Mode::Sim001RestartSmoke =>
-      @core.run_sim001_restart_smoke(
+    @core.Mode::DeterministicRestartReplaySmoke =>
+      @core.run_deterministic_restart_replay_smoke(
         config.listen_addr,
         config.socket_dir,
         config.worker_socket_path.unwrap_or("record"),

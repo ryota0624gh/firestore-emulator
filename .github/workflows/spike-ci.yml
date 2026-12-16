@@ -76,7 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           exe="$PWD/_build/native/debug/build/ryota0624gh/firestore-emulator/cmd/firestore-emulator/firestore-emulator.exe"
-          dir="$(mktemp -d /tmp/firestore-emulator-core002.XXXXXX)"
+          dir="$(mktemp -d /tmp/firestore-emulator-router_worker.XXXXXX)"
           port="$(python3 - <<'PY'
           import socket
           with socket.socket() as s:
@@ -96,30 +96,30 @@ jobs:
             rm -rf "$dir"
           }
           trap cleanup EXIT
-          "$exe" router --listen "127.0.0.1:$port" --workers 2 --socket-dir "$dir" --fault-scenario examples/fault001-ci.json >"$dir/router.log" 2>&1 &
+          "$exe" router --listen "127.0.0.1:$port" --workers 2 --socket-dir "$dir" --fault-scenario examples/fault-injection-ci.json >"$dir/router.log" 2>&1 &
           router_pid=$!
           # LISTEN-001 verifies main-branch streaming seed replication before
           # any non-main access freezes main, then the remaining smokes restart
           # from a clean router.
-          "$exe" listen001-smoke "127.0.0.1:$port"
+          "$exe" listen-write-streams-smoke "127.0.0.1:$port"
           kill "$router_pid" 2>/dev/null || true
           wait "$router_pid" 2>/dev/null || true
           router_pid=""
           for pid_file in "$dir"/worker-*.pid; do
             [ -f "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null || true
           done
-          "$exe" router --listen "127.0.0.1:$port" --workers 2 --socket-dir "$dir" --fault-scenario examples/fault001-ci.json >"$dir/router-post-listen.log" 2>&1 &
+          "$exe" router --listen "127.0.0.1:$port" --workers 2 --socket-dir "$dir" --fault-scenario examples/fault-injection-ci.json >"$dir/router-post-listen.log" 2>&1 &
           router_pid=$!
-          "$exe" core002-smoke "127.0.0.1:$port" "$dir"
-          "$exe" branch001-smoke "127.0.0.1:$port"
-          "$exe" branch002-smoke "127.0.0.1:$port"
-          "$exe" core003-smoke "127.0.0.1:$port"
-          "$exe" core004-smoke "127.0.0.1:$port"
-          "$exe" core005-smoke "127.0.0.1:$port"
-          "$exe" core034-smoke "127.0.0.1:$port"
-          "$exe" sim001-smoke "127.0.0.1:$port"
-          "$exe" fault001-smoke "127.0.0.1:$port"
-          "$exe" strict001-smoke "127.0.0.1:$port"
+          "$exe" router-worker-smoke "127.0.0.1:$port" "$dir"
+          "$exe" branch-seed-freeze-smoke "127.0.0.1:$port"
+          "$exe" branch-control-lifecycle-smoke "127.0.0.1:$port"
+          "$exe" document-crud-smoke "127.0.0.1:$port"
+          "$exe" structured-query-smoke "127.0.0.1:$port"
+          "$exe" transaction-isolation-smoke "127.0.0.1:$port"
+          "$exe" timestamp-precision-smoke "127.0.0.1:$port"
+          "$exe" deterministic-simulation-smoke "127.0.0.1:$port"
+          "$exe" fault-injection-smoke "127.0.0.1:$port"
+          "$exe" production-strict-profile-smoke "127.0.0.1:$port"
 
           # BRANCH-001-followup uses its own mutable-main seed phase, so run it
           # against a fresh router before the import/export checks.
@@ -129,14 +129,14 @@ jobs:
           for pid_file in "$dir"/worker-*.pid; do
             [ -f "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null || true
           done
-          mkdir -p "$dir/branch036-socks"
-          "$exe" router --listen "127.0.0.1:$port" --workers 2 --socket-dir "$dir/branch036-socks" >"$dir/branch036-router.log" 2>&1 &
+          mkdir -p "$dir/branch-restart-recovery-socks"
+          "$exe" router --listen "127.0.0.1:$port" --workers 2 --socket-dir "$dir/branch-restart-recovery-socks" >"$dir/branch-restart-recovery-router.log" 2>&1 &
           router_pid=$!
-          "$exe" branch036-smoke "127.0.0.1:$port" "$dir/branch036-socks"
+          "$exe" branch-restart-recovery-smoke "127.0.0.1:$port" "$dir/branch-restart-recovery-socks"
           kill "$router_pid" 2>/dev/null || true
           wait "$router_pid" 2>/dev/null || true
           router_pid=""
-          for pid_file in "$dir"/branch036-socks/worker-*.pid; do
+          for pid_file in "$dir"/branch-restart-recovery-socks/worker-*.pid; do
             [ -f "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null || true
           done
 
@@ -148,18 +148,18 @@ jobs:
             [ -f "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null || true
           done
           mkdir -p "$dir/import-json-socks"
-          "$exe" router --listen "127.0.0.1:$port" --workers 2 --socket-dir "$dir/import-json-socks" --seed-import examples/import001-seed.json >"$dir/import-json-router.log" 2>&1 &
+          "$exe" router --listen "127.0.0.1:$port" --workers 2 --socket-dir "$dir/import-json-socks" --seed-import examples/typed-values-seed.json >"$dir/import-json-router.log" 2>&1 &
           router_pid=$!
-          "$exe" import001-smoke "127.0.0.1:$port" "$dir/import001-export" json
+          "$exe" seed-import-export-smoke "127.0.0.1:$port" "$dir/seed-import-export-export" json
           kill "$router_pid" 2>/dev/null || true
           wait "$router_pid" 2>/dev/null || true
           for pid_file in "$dir"/import-json-socks/worker-*.pid; do
             [ -f "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null || true
           done
           mkdir -p "$dir/import-official-socks"
-          "$exe" router --listen "127.0.0.1:$port" --workers 2 --socket-dir "$dir/import-official-socks" --seed-import "$dir/import001-export" >"$dir/import-official-router.log" 2>&1 &
+          "$exe" router --listen "127.0.0.1:$port" --workers 2 --socket-dir "$dir/import-official-socks" --seed-import "$dir/seed-import-export-export" >"$dir/import-official-router.log" 2>&1 &
           router_pid=$!
-          "$exe" import001-smoke "127.0.0.1:$port" "$dir/import001-export-2" official
+          "$exe" seed-import-export-smoke "127.0.0.1:$port" "$dir/seed-import-export-export-2" official
           kill "$router_pid" 2>/dev/null || true
           wait "$router_pid" 2>/dev/null || true
           for pid_file in "$dir"/import-official-socks/worker-*.pid; do
@@ -169,30 +169,30 @@ jobs:
           # SIM-001-followup: record a branch operation log against a file
           # seed, export frozen main, restart the emulator from that export,
           # replay the log, and compare the canonical state fingerprint.
-          mkdir -p "$dir/sim001-restart-record-socks" "$dir/sim001-restart-work"
-          "$exe" router --listen "127.0.0.1:$port" --workers 2 --socket-dir "$dir/sim001-restart-record-socks" --seed-import examples/sim001-restart-seed.json >"$dir/sim001-restart-record-router.log" 2>&1 &
+          mkdir -p "$dir/deterministic-simulation-restart-record-socks" "$dir/deterministic-simulation-restart-work"
+          "$exe" router --listen "127.0.0.1:$port" --workers 2 --socket-dir "$dir/deterministic-simulation-restart-record-socks" --seed-import examples/restart-replay-seed.json >"$dir/deterministic-simulation-restart-record-router.log" 2>&1 &
           router_pid=$!
-          "$exe" sim001-restart-smoke "127.0.0.1:$port" "$dir/sim001-restart-work" record
+          "$exe" deterministic-restart-replay-smoke "127.0.0.1:$port" "$dir/deterministic-simulation-restart-work" record
           kill "$router_pid" 2>/dev/null || true
           wait "$router_pid" 2>/dev/null || true
-          for pid_file in "$dir"/sim001-restart-record-socks/worker-*.pid; do
+          for pid_file in "$dir"/deterministic-simulation-restart-record-socks/worker-*.pid; do
             [ -f "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null || true
           done
-          mkdir -p "$dir/sim001-restart-replay-socks"
-          "$exe" router --listen "127.0.0.1:$port" --workers 2 --socket-dir "$dir/sim001-restart-replay-socks" --seed-import "$dir/sim001-restart-work/export" >"$dir/sim001-restart-replay-router.log" 2>&1 &
+          mkdir -p "$dir/deterministic-simulation-restart-replay-socks"
+          "$exe" router --listen "127.0.0.1:$port" --workers 2 --socket-dir "$dir/deterministic-simulation-restart-replay-socks" --seed-import "$dir/deterministic-simulation-restart-work/export" >"$dir/deterministic-simulation-restart-replay-router.log" 2>&1 &
           router_pid=$!
-          "$exe" sim001-restart-smoke "127.0.0.1:$port" "$dir/sim001-restart-work" replay
+          "$exe" deterministic-restart-replay-smoke "127.0.0.1:$port" "$dir/deterministic-simulation-restart-work" replay
           kill "$router_pid" 2>/dev/null || true
           wait "$router_pid" 2>/dev/null || true
-          for pid_file in "$dir"/sim001-restart-replay-socks/worker-*.pid; do
+          for pid_file in "$dir"/deterministic-simulation-restart-replay-socks/worker-*.pid; do
             [ -f "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null || true
           done
 
           # A small export captured from the official emulator must also import.
           mkdir -p "$dir/import-captured-socks"
-          "$exe" router --listen "127.0.0.1:$port" --workers 1 --socket-dir "$dir/import-captured-socks" --seed-import examples/import001-official-export >"$dir/import-captured-router.log" 2>&1 &
+          "$exe" router --listen "127.0.0.1:$port" --workers 1 --socket-dir "$dir/import-captured-socks" --seed-import examples/official-export-fixture >"$dir/import-captured-router.log" 2>&1 &
           router_pid=$!
-          "$exe" import001-smoke "127.0.0.1:$port" "$dir/unused" captured
+          "$exe" seed-import-export-smoke "127.0.0.1:$port" "$dir/unused" captured
           kill "$router_pid" 2>/dev/null || true
           wait "$router_pid" 2>/dev/null || true
           router_pid=""

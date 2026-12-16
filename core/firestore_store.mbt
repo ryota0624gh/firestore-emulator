@@ -1280,7 +1280,7 @@ fn transaction_key(transaction : Bytes) -> String {
 ///|
 fn new_transaction_token(id : Int64, branch : String) -> Bytes {
   @utf8.encode(
-    "core005:" +
+    "transaction:" +
     id.to_string() +
     ":" +
     branch.length().to_string() +

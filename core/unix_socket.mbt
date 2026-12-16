@@ -6,7 +6,7 @@
 
 ///|
 #cfg(target="native")
-extern "C" fn unix_socket() -> Int32 = "core002_unix_socket"
+extern "C" fn unix_socket() -> Int32 = "router_worker_unix_socket"
 
 ///|
 #cfg(target="native")
@@ -15,7 +15,7 @@ extern "C" fn unix_bind_ffi(
   fd : Int32,
   path : Bytes,
   path_len~ : Int32 = path.length(),
-) -> Int32 = "core002_unix_bind"
+) -> Int32 = "router_worker_unix_bind"
 
 ///|
 #cfg(target="native")
@@ -24,19 +24,19 @@ extern "C" fn unix_connect_ffi(
   fd : Int32,
   path : Bytes,
   path_len~ : Int32 = path.length(),
-) -> Int32 = "core002_unix_connect"
+) -> Int32 = "router_worker_unix_connect"
 
 ///|
 #cfg(target="native")
-extern "C" fn connect_ready_ffi(fd : Int32) -> Int32 = "core002_connect_ready"
+extern "C" fn connect_ready_ffi(fd : Int32) -> Int32 = "router_worker_connect_ready"
 
 ///|
 #cfg(target="native")
-extern "C" fn unix_listen_ffi(fd : Int32, backlog : Int32) -> Int32 = "core002_unix_listen"
+extern "C" fn unix_listen_ffi(fd : Int32, backlog : Int32) -> Int32 = "router_worker_unix_listen"
 
 ///|
 #cfg(target="native")
-extern "C" fn unix_accept_ffi(fd : Int32) -> Int32 = "core002_unix_accept"
+extern "C" fn unix_accept_ffi(fd : Int32) -> Int32 = "router_worker_unix_accept"
 
 ///|
 #cfg(target="native")
@@ -46,7 +46,7 @@ extern "C" fn unix_read_ffi(
   buf : FixedArray[Byte],
   offset~ : Int32,
   len~ : Int32,
-) -> Int32 = "core002_read"
+) -> Int32 = "router_worker_read"
 
 ///|
 #cfg(target="native")
@@ -56,11 +56,11 @@ extern "C" fn unix_write_ffi(
   buf : Bytes,
   offset~ : Int32,
   len~ : Int32,
-) -> Int32 = "core002_write"
+) -> Int32 = "router_worker_write"
 
 ///|
 #cfg(target="native")
-extern "C" fn close_fd(fd : Int32) -> Int32 = "core002_close"
+extern "C" fn close_fd(fd : Int32) -> Int32 = "router_worker_close"
 
 ///|
 #cfg(target="native")
@@ -68,11 +68,11 @@ extern "C" fn close_fd(fd : Int32) -> Int32 = "core002_close"
 extern "C" fn unlink_path_ffi(
   path : Bytes,
   path_len~ : Int32 = path.length(),
-) -> Int32 = "core002_unlink_path"
+) -> Int32 = "router_worker_unlink_path"
 
 ///|
 #cfg(target="native")
-extern "C" fn monotonic_now_ns() -> Int64 = "core002_now_ns"
+extern "C" fn monotonic_now_ns() -> Int64 = "router_worker_now_ns"
 
 ///|
 let eagain : Int32 = 11
@@ -292,11 +292,11 @@ pub fn UnixListener::close(self : UnixListener) -> Unit {
 
 ///|
 #cfg(target="native")
-extern "C" fn cpu_count_ffi() -> Int32 = "core002_cpu_count"
+extern "C" fn cpu_count_ffi() -> Int32 = "router_worker_cpu_count"
 
 ///|
 #cfg(target="native")
-extern "C" fn kill_pid_ffi(pid : Int32) -> Int32 = "core002_kill_pid"
+extern "C" fn kill_pid_ffi(pid : Int32) -> Int32 = "router_worker_kill_pid"
 
 ///|
 pub fn cpu_count() -> Int32 {

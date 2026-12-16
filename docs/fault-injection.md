@@ -12,7 +12,7 @@ moon run cmd/firestore-emulator --target native -- \
   router --listen 127.0.0.1:8080 --fault-scenario fault-scenario.json
 ```
 
-`examples/fault001-ci.json` is the scenario used by the CI smoke test.
+`examples/fault-injection-ci.json` is the scenario used by the CI smoke test.
 Scenario shape:
 
 ```json
