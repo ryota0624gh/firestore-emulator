@@ -82,11 +82,30 @@ ListDocuments, Commit, optimistic read-write/read-only transactions, and
 StructuredQuery RunQuery are implemented in the worker. Seed writes to `main`
 are accepted until the first non-main Firestore access, which freezes `main`;
 later `main` writes fail with FAILED_PRECONDITION. While seeding, the router
-replicates `main` RPCs to every worker so each worker has the baseline. A
-lazily created branch shares that immutable baseline until its first write
-(coarse-grained copy-on-write), after which it is independently mutable.
-Listen and aggregation RPCs remain UNIMPLEMENTED until their respective CORE
-issues. Branch-control RPCs are implemented by BRANCH-002.
+replicates completed unary `main` Firestore RPCs and main virtual-clock
+advances to every worker so each worker has the baseline. The router is the
+sequencing authority: it journals an accepted main RPC before dispatch,
+serializes journal order with a router-local lock, and requires byte-identical
+worker outcomes before responding. Before branch materialization and after
+failure recovery it also compares canonical replicated main state. A crashed or
+diverged replica is not rolled back locally; instead every worker is rebuilt
+from its captured post-import baseline by replaying the authoritative journal,
+then verified before the client response or first branch use proceeds. If
+recovery cannot complete, the RPC fails with UNAVAILABLE. The journal is
+router-memory state, so worker restarts are covered while the router lives;
+router-process restart recovery remains the seed export/import plus operation
+replay flow.
+
+The freeze boundary is defined in the router's completed-RPC order. A main
+seed transaction whose Commit completes before the boundary is included in the
+baseline; a Commit ordered after the boundary is rejected with
+FAILED_PRECONDITION even if its BeginTransaction completed before the boundary.
+A lazily created branch waits for already accepted seed replication, then
+shares that immutable baseline until its first write (coarse-grained
+copy-on-write), after which it is independently mutable. Explicit branch
+creation uses the same boundary. Listen and aggregation RPCs remain
+UNIMPLEMENTED until their respective CORE issues. Branch-control RPCs are
+implemented by BRANCH-002.
 
 Document-field Timestamp values written through CreateDocument, UpdateDocument,
 Commit writes, transforms, and seed import are truncated to microsecond
