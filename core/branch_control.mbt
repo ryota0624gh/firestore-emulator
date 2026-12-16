@@ -1101,7 +1101,7 @@ pub fn dispatch_branch_control_rpc(
       request.branch_id == branch,
       "control RPC branch target does not match the request branch_id",
     )
-    store.delete_branch(branch)
+    store.delete_branch_allow_missing(branch)
     [b""]
   } else if path == reset_branch_path {
     let request : BranchKey = decode_control_message(payload)

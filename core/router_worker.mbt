@@ -159,7 +159,24 @@ async fn forward_inbound(st : ProxyStream, conns : Array[UnixConn]) -> Unit {
 }
 
 ///|
+fn record_shadow_operation(
+  server : RouterServer,
+  branch : String,
+  payload : Bytes,
+) -> Unit raise {
+  match server.branch_shadow_logs.get(branch) {
+    Some(log) => log.entries.push(decode_operation_log_entry(payload))
+    None =>
+      raise Failure::Failure(
+        "worker emitted an operation journal frame for an untracked branch: " +
+        branch,
+      )
+  }
+}
+
+///|
 async fn forward_responses(
+  server : RouterServer,
   st : ProxyStream,
   conn : UnixConn,
   forward_to_client : Bool,
@@ -182,6 +199,8 @@ async fn forward_responses(
       }
     }
     match frame {
+      ResponseOperation(payload) =>
+        record_shadow_operation(server, st.branch, payload)
       ResponseMessage(payload) =>
         if forward_to_client {
           send_frames(st.live, st.live.engine.push(st.stream_id, [payload])) catch {
@@ -897,7 +916,10 @@ fn finish_main_replication(server : RouterServer) -> Unit {
 }
 
 ///|
-async fn proxy_stream(server : RouterServer, st : ProxyStream) -> Unit {
+async fn proxy_stream_transport(
+  server : RouterServer,
+  st : ProxyStream,
+) -> Unit {
   defer st.live.proxies.remove(st.stream_id)
   defer st.inbound.close()
   let replicate = replicate_main_rpc(st.branch, st.path)
@@ -968,12 +990,14 @@ async fn proxy_stream(server : RouterServer, st : ProxyStream) -> Unit {
     }
     @async.with_task_group(group => {
       let primary_reader = group.spawn(() => {
-        forward_responses(st, conns[0], true)
+        forward_responses(server, st, conns[0], true)
       })
       let readers = [primary_reader]
       for i in 1..<conns.length() {
         let conn = conns[i.to_int()]
-        readers.push(group.spawn(() => forward_responses(st, conn, false)))
+        readers.push(
+          group.spawn(() => forward_responses(server, st, conn, false)),
+        )
       }
       let forward = group.spawn(() => forward_inbound(st, conns))
       for reader in readers {
@@ -989,6 +1013,53 @@ async fn proxy_stream(server : RouterServer, st : ProxyStream) -> Unit {
     st.finished = true
     send_end(st.live, st.stream_id, status_unavailable(), "worker IPC failed")
   }
+}
+
+///|
+/// Serialize branch data-plane operations at the router before worker dispatch.
+/// This makes the shadow journal order identical to worker execution order and
+/// gives lifecycle control operations a stable atomicity boundary. Listen is
+/// only recovered before connect; it is not journaled and does not hold the
+/// branch lock for the lifetime of the stream.
+async fn proxy_stream(server : RouterServer, st : ProxyStream) -> Unit {
+  if st.branch == "main" || st.path == debug_echo_path {
+    proxy_stream_transport(server, st)
+    return
+  }
+  let lock = router_branch_lock(server, st.branch)
+  lock.acquire()
+  let recovery_error = try {
+    ensure_branch_ready_locked(server, st.branch)
+    None
+  } catch {
+    error => Some(error)
+  }
+  match recovery_error {
+    Some(error) => {
+      lock.release()
+      st.finished = true
+      match error {
+        @wire.StatusError(status, message) =>
+          send_end(st.live, st.stream_id, status.code(), message)
+        _ =>
+          send_end(
+            st.live,
+            st.stream_id,
+            status_unavailable(),
+            "branch state recovery after worker restart failed: \{error}",
+          )
+      }
+      return
+    }
+    None => ()
+  }
+  if st.path == listen_stream_path {
+    lock.release()
+    proxy_stream_transport(server, st)
+    return
+  }
+  defer lock.release()
+  proxy_stream_transport(server, st)
 }
 
 ///|
@@ -1227,10 +1298,13 @@ async fn send_create_to_worker(
   info : BranchInfo,
 ) -> Unit {
   let payload = encode_control_message(info)
-  let (status, _response, message) = worker_control_rpc(
+  // Install creation through the idempotent reset-as-upsert control shape.
+  // If a response is lost after the worker applied an earlier attempt, retrying
+  // must produce the same fresh branch rather than fail as a duplicate.
+  let (status, _response, message) = worker_control_rpc_with_retry(
     server,
     worker_id,
-    create_branch_path,
+    reset_branch_path,
     info.branch_id,
     payload,
   )
@@ -1243,15 +1317,28 @@ async fn send_create_to_worker(
 async fn router_create_branch(server : RouterServer, payload : Bytes) -> Bytes {
   let request : BranchInfo = decode_control_message(payload)
   validate_control_branch(request.branch_id)
+  server.lifecycle_lock.acquire()
+  defer server.lifecycle_lock.release()
   if server.branches.get(request.branch_id) is Some(_) {
     raise already_exists("branch already exists: " + request.branch_id)
   }
   let parent = control_parent_branch(request)
+  let parent_lock = if parent == "main" {
+    None
+  } else {
+    Some(router_branch_lock(server, parent))
+  }
+  match parent_lock {
+    Some(lock) => lock.acquire()
+    None => ()
+  }
+  defer (match parent_lock {
+    Some(lock) => lock.release()
+    None => ()
+  })
   if parent != "main" {
     ignore(require_registered_branch(server, parent))
-    if !server.branch_worker_state_valid(parent) {
-      raise failed_precondition("parent " + invalidated_branch_message(parent))
-    }
+    ensure_branch_ready_locked(server, parent)
   }
   require_argument(request.seed >= 0L, "seed must not be negative")
   require_argument(
@@ -1292,8 +1379,10 @@ async fn router_create_branch(server : RouterServer, payload : Bytes) -> Bytes {
     server.branches.remove(info.branch_id)
     server.affinity.release(info.branch_id)
     server.branch_worker_restarts.remove(info.branch_id)
+    server.branch_shadow_logs.remove(info.branch_id)
   }
   send_create_to_worker(server, worker_id, info)
+  capture_branch_shadow_log(server, worker_id, info.branch_id)
   server.record_branch_worker_state(info.branch_id, worker_id)
   server.baseline_synced_branches[info.branch_id] = true
   server.main_frozen = true
@@ -1304,14 +1393,23 @@ async fn router_create_branch(server : RouterServer, payload : Bytes) -> Bytes {
 async fn router_delete_branch(server : RouterServer, payload : Bytes) -> Bytes {
   let request : BranchKey = decode_control_message(payload)
   validate_control_branch(request.branch_id)
+  server.lifecycle_lock.acquire()
+  defer server.lifecycle_lock.release()
+  let lock = router_branch_lock(server, request.branch_id)
+  lock.acquire()
+  defer lock.release()
   let info = require_registered_branch(server, request.branch_id)
+  // A worker control outcome can be lost after the worker applied it. If the
+  // retry loop still fails, force the next data operation through recovery so
+  // the router-owned pre-delete journal remains authoritative.
+  errdefer server.branch_worker_restarts.remove(info.branch_id)
   let worker_id = match server.affinity.assignment(info.branch_id) {
     Some(worker) => worker
     None => raise failed_precondition("branch has no worker assignment")
   }
   if server.branch_worker_state_valid(info.branch_id) {
     let key = BranchKey::{ branch_id: info.branch_id, }
-    let (status, _response, message) = worker_control_rpc(
+    let (status, _response, message) = worker_control_rpc_with_retry(
       server,
       worker_id,
       delete_branch_path,
@@ -1326,6 +1424,7 @@ async fn router_delete_branch(server : RouterServer, payload : Bytes) -> Bytes {
   server.affinity.release(info.branch_id)
   server.branch_worker_restarts.remove(info.branch_id)
   server.baseline_synced_branches.remove(info.branch_id)
+  server.branch_shadow_logs.remove(info.branch_id)
   b""
 }
 
@@ -1333,14 +1432,32 @@ async fn router_delete_branch(server : RouterServer, payload : Bytes) -> Bytes {
 async fn router_reset_branch(server : RouterServer, payload : Bytes) -> Bytes {
   let request : BranchKey = decode_control_message(payload)
   validate_control_branch(request.branch_id)
+  server.lifecycle_lock.acquire()
+  defer server.lifecycle_lock.release()
   let info = require_registered_branch(server, request.branch_id)
+  let parent_lock = if info.parent_branch == "main" {
+    None
+  } else {
+    Some(router_branch_lock(server, info.parent_branch))
+  }
+  match parent_lock {
+    Some(lock) => lock.acquire()
+    None => ()
+  }
+  defer (match parent_lock {
+    Some(lock) => lock.release()
+    None => ()
+  })
+  let lock = router_branch_lock(server, request.branch_id)
+  lock.acquire()
+  defer lock.release()
+  // If the reset or post-reset journal capture outcome is lost, force the next
+  // data operation through recovery. The pre-reset shadow journal is then the
+  // authoritative rollback state.
+  errdefer server.branch_worker_restarts.remove(info.branch_id)
   if info.parent_branch != "main" {
     ignore(require_registered_branch(server, info.parent_branch))
-    if !server.branch_worker_state_valid(info.parent_branch) {
-      raise failed_precondition(
-        "parent " + invalidated_branch_message(info.parent_branch),
-      )
-    }
+    ensure_branch_ready_locked(server, info.parent_branch)
   }
   wait_main_replication_quiet(server)
   ensure_main_replicas(server)
@@ -1358,7 +1475,7 @@ async fn router_reset_branch(server : RouterServer, payload : Bytes) -> Bytes {
     last_accessed_at_unix_ms: info.last_accessed_at_unix_ms,
     explicit: info.explicit,
   }
-  let (status, _response, message) = worker_control_rpc(
+  let (status, _response, message) = worker_control_rpc_with_retry(
     server,
     worker_id,
     reset_branch_path,
@@ -1368,6 +1485,7 @@ async fn router_reset_branch(server : RouterServer, payload : Bytes) -> Bytes {
   if status != 0 {
     raise failed_precondition("worker rejected ResetBranch: " + message)
   }
+  capture_branch_shadow_log(server, worker_id, info.branch_id)
   server.record_branch_worker_state(info.branch_id, worker_id)
   let now = @async.now()
   info.created_at_unix_ms = now
@@ -1535,12 +1653,26 @@ async fn expire_idle_branches(server : RouterServer) -> Unit {
         expired.push(branch)
       }
     }
+    server.lifecycle_lock.acquire()
     for branch in expired {
+      let lock = router_branch_lock(server, branch)
+      lock.acquire()
+      let still_expired = match server.branches.get(branch) {
+        Some(info) =>
+          info.idle_ttl_seconds > 0 &&
+          now - info.last_accessed_at_unix_ms >= info.idle_ttl_seconds * 1000
+        None => false
+      }
+      if !still_expired {
+        lock.release()
+        continue
+      }
       let worker_id = server.affinity.assignment(branch)
       server.branches.remove(branch)
       server.affinity.release(branch)
       server.branch_worker_restarts.remove(branch)
       server.baseline_synced_branches.remove(branch)
+      server.branch_shadow_logs.remove(branch)
       match worker_id {
         Some(worker) => {
           let key = BranchKey::{ branch_id: branch, }
@@ -1558,7 +1690,9 @@ async fn expire_idle_branches(server : RouterServer) -> Unit {
         }
         None => ()
       }
+      lock.release()
     }
+    server.lifecycle_lock.release()
   }
 }
 
@@ -1602,7 +1736,6 @@ async fn scan_proxy_streams(
           let now = @async.now()
           let mut allowed = true
           let mut worker_id = 0
-          let mut branch_state_invalid = false
           if branch == "main" {
             worker_id = server.affinity.assign(branch)
           } else {
@@ -1616,9 +1749,6 @@ async fn scan_proxy_streams(
                     Some(worker) => worker
                     None => server.affinity.assign(branch)
                   }
-                  branch_state_invalid = !server.branch_worker_state_valid(
-                    branch,
-                  )
                 }
               None =>
                 if server.strict_mode {
@@ -1645,13 +1775,6 @@ async fn scan_proxy_streams(
               stream_id,
               status_not_found(),
               "branch is not explicitly created: " + branch,
-            )
-          } else if branch_state_invalid && stream.path != debug_echo_path {
-            send_end(
-              live,
-              stream_id,
-              status_failed_precondition(),
-              invalidated_branch_message(branch),
             )
           } else {
             if branch != "main" && stream.path != debug_echo_path {
@@ -1804,6 +1927,9 @@ pub struct RouterServer {
   priv main_seed_journal : Array[OperationLogEntry]
   priv mut main_replication_pending : Int32
   priv baseline_synced_branches : Map[String, Bool]
+  priv branch_shadow_logs : Map[String, OperationLog]
+  priv branch_locks : Map[String, @async.Mutex]
+  priv lifecycle_lock : @async.Mutex
 }
 
 ///|
@@ -1831,6 +1957,9 @@ fn router_server(
     main_seed_journal: [],
     main_replication_pending: 0,
     baseline_synced_branches: Map([]),
+    branch_shadow_logs: Map([]),
+    branch_locks: Map([]),
+    lifecycle_lock: @async.Mutex::Mutex(),
   }
 }
 
@@ -1884,9 +2013,135 @@ fn RouterServer::branch_worker_state_valid(
 }
 
 ///|
-fn invalidated_branch_message(branch : String) -> String {
-  "branch state was invalidated by a worker restart; reset the branch or delete and recreate it before retrying: " +
-  branch
+fn router_branch_lock(server : RouterServer, branch : String) -> @async.Mutex {
+  match server.branch_locks.get(branch) {
+    Some(lock) => lock
+    None => {
+      let lock = @async.Mutex::Mutex()
+      server.branch_locks[branch] = lock
+      lock
+    }
+  }
+}
+
+///|
+async fn worker_control_rpc_with_retry(
+  server : RouterServer,
+  worker_id : Int32,
+  path : String,
+  branch : String,
+  payload : Bytes,
+) -> (Int32, Bytes, String) {
+  for _ in 0..<150 {
+    match try_worker_control_rpc(server, worker_id, path, branch, payload) {
+      Some(result) => return result
+      None => ()
+    }
+    @async.sleep(20)
+  }
+  raise failed_precondition(
+    "worker " + worker_id.to_string() + " is unavailable for branch recovery",
+  )
+}
+
+///|
+async fn install_branch_on_worker(
+  server : RouterServer,
+  worker_id : Int32,
+  info : BranchInfo,
+) -> Unit {
+  let (status, _response, message) = worker_control_rpc_with_retry(
+    server,
+    worker_id,
+    reset_branch_path,
+    info.branch_id,
+    encode_control_message(info),
+  )
+  if status != 0 {
+    raise failed_precondition(
+      "worker rejected branch recovery metadata install: " + message,
+    )
+  }
+}
+
+///|
+async fn capture_branch_shadow_log(
+  server : RouterServer,
+  worker_id : Int32,
+  branch : String,
+) -> Unit {
+  let (status, payload, message) = worker_control_rpc_with_retry(
+    server, worker_id, get_operation_log_path, branch, b"",
+  )
+  if status != 0 {
+    raise failed_precondition(
+      "worker rejected branch operation-log capture: " + message,
+    )
+  }
+  server.branch_shadow_logs[branch] = decode_operation_log(payload)
+}
+
+///|
+async fn replay_branch_shadow_log(
+  server : RouterServer,
+  worker_id : Int32,
+  branch : String,
+  log : OperationLog,
+) -> Unit {
+  let (status, _payload, message) = worker_control_rpc_with_retry(
+    server,
+    worker_id,
+    replay_operation_log_path,
+    branch,
+    encode_operation_log(log),
+  )
+  if status != 0 {
+    raise failed_precondition(
+      "worker rejected branch operation-log replay: " + message,
+    )
+  }
+}
+
+///|
+/// Restore a branch on its fixed worker from the router-owned shadow journal.
+/// The journal is authoritative only for operations whose outcome frame entered
+/// the router. Explicit reset replaces that journal, so reset has priority over
+/// automatic crash recovery.
+async fn ensure_branch_ready_locked(
+  server : RouterServer,
+  branch : String,
+) -> Unit {
+  if branch == "main" {
+    return
+  }
+  let info = require_registered_branch(server, branch)
+  let worker_id = match server.affinity.assignment(branch) {
+    Some(worker) => worker
+    None => raise failed_precondition("branch has no worker assignment")
+  }
+  wait_main_replication_quiet(server)
+  ensure_main_replicas(server)
+  if server.branch_worker_state_valid(branch) &&
+    server.branch_shadow_logs.get(branch) is Some(_) {
+    return
+  }
+  for _ in 0..<20 {
+    let restart_at_start = server.worker_restart_count(worker_id)
+    install_branch_on_worker(server, worker_id, info)
+    match server.branch_shadow_logs.get(branch) {
+      Some(log) => replay_branch_shadow_log(server, worker_id, branch, log)
+      None => capture_branch_shadow_log(server, worker_id, branch)
+    }
+    if restart_at_start == server.worker_restart_count(worker_id) {
+      server.record_branch_worker_state(branch, worker_id)
+      return
+    }
+    @async.sleep(50)
+  }
+  raise failed_precondition(
+    "branch recovery could not complete because the worker kept restarting: " +
+    branch,
+  )
 }
 
 ///|
@@ -2103,6 +2358,18 @@ async fn write_end(conn : UnixConn, status : Int32, message : String) -> Unit {
 }
 
 ///|
+async fn write_operation_journal_frame(
+  conn : UnixConn,
+  branch : String,
+  path : String,
+  outcome : OperationLogEntry,
+) -> Unit {
+  if branch != "main" && should_record_operation(path) {
+    write_frame(conn, ResponseOperation(encode_operation_log_entry(outcome)))
+  }
+}
+
+///|
 fn debug_echo_response(
   worker_id : Int32,
   branch : String,
@@ -2226,6 +2493,13 @@ async fn worker_connection(
                   let outcome = execute_simulation_rpc_async(
                     store, branch, path, normalized,
                   ) catch {
+                    FaultCrashAfterCommit => {
+                      eprintln(
+                        "firestore-emulator: worker crashAfterCommit fault terminating worker \{worker_id}",
+                      )
+                      @env.exit(1)
+                      panic()
+                    }
                     error => {
                       write_end(
                         conn,
@@ -2236,6 +2510,9 @@ async fn worker_connection(
                       }
                       return
                     }
+                  }
+                  write_operation_journal_frame(conn, branch, path, outcome) catch {
+                    _ => return
                   }
                   if outcome.status != 0 {
                     write_end(conn, outcome.status, outcome.message) catch {
@@ -2283,6 +2560,13 @@ async fn worker_connection(
               path,
               request_payloads[0],
             ) catch {
+              FaultCrashAfterCommit => {
+                eprintln(
+                  "firestore-emulator: worker crashAfterCommit fault terminating worker \{worker_id}",
+                )
+                @env.exit(1)
+                panic()
+              }
               error => {
                 write_end(
                   conn,
@@ -2293,6 +2577,9 @@ async fn worker_connection(
                 }
                 return
               }
+            }
+            write_operation_journal_frame(conn, branch, path, outcome) catch {
+              _ => return
             }
             if outcome.status != 0 {
               write_end(conn, outcome.status, outcome.message) catch {

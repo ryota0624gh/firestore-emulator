@@ -41,7 +41,9 @@ before the client response or first branch use proceeds. If recovery cannot
 complete, the RPC fails with UNAVAILABLE. The journal is
 router-memory state, so worker restarts are covered while the router lives;
 router-process restart recovery remains the seed export/import plus operation
-replay flow.
+replay flow. Non-main branch operations are likewise shadow-journaled through
+worker IPC outcome frames and replayed onto replacement workers as described
+in [Branch control API](branch-control-api.md).
 
 ## Freeze boundary and branch materialization
 

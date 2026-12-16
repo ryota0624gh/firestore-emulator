@@ -69,37 +69,59 @@ with fresh counters.
 
 ## Worker restart consistency
 
-Workers hold branch document state only in memory. When the supervisor restarts
-a worker, the router does not guess whether operations in flight during the
-crash committed. Every registered branch whose fixed affinity names that
-worker is explicitly invalidated; the same guard applies to lazily created
-branches because silently re-forking them would discard writes. The router
-retains the branch registry entries, their parent/seed/fault-rule/TTL metadata,
-and their fixed worker affinity.
+Workers hold branch document state only in memory, but the router keeps a
+per-branch shadow operation journal while it lives. The journal starts from the
+exact branch baseline captured by explicit creation, lazy materialization, or
+reset. Workers emit a journal frame after executing an operation and before
+emitting that operation's response. The router appends the frame before
+forwarding the response, so every operation that receives a response is
+covered. If the worker crashes after the journal frame reaches the router but
+before the client receives the response, the operation is still replayed. If
+the crash happens before that frame reaches the router, the operation is
+discarded even when it committed inside the doomed worker; the client observes
+UNAVAILABLE or a closed connection and must treat the result as unknown. The
+`crashAfterCommit` fault action deterministically exercises that discarded
+in-flight case.
 
-An RPC already in flight during the kill can fail with UNAVAILABLE or a closed
-worker connection; its outcome is not reapplied. After the replacement worker
-starts, branch-scoped data operations, index administration, virtual-clock
-operations, and operation-log/state debug operations on an invalidated branch
-fail with FAILED_PRECONDITION until the branch is reset or deleted and
-recreated. The stateless debug echo path remains available so tests can verify
-that affinity did not move.
+When the supervisor restarts a worker, the router keeps the branch registry,
+fixed worker affinity, parent/seed/fault-rule/TTL metadata, and shadow journal.
+The next branch-scoped data operation, index-admin operation, virtual-clock
+operation, Listen stream, or operation-log/state debug operation first
+reinstalls the metadata on the replacement worker and replays the shadow
+journal. Successful-response operations, deterministic virtual-clock state,
+seeded randomness, fault-rule counters, and mutable-parent baseline snapshots
+are therefore restored automatically. The stateless debug echo path remains
+available without waiting for replay. Shadow journals are router-memory state;
+router-process restart recovery is still the seed export/import plus explicit
+operation replay flow.
 
 Control operations keep the following meanings after a worker restart.
-Router-owned control operations are serialized so registry updates do not
-interleave with each other:
+Router-owned control operations are serialized with each other and with
+in-flight data operations for the affected branch, so registry and journal
+updates do not interleave. Worker-side create/reset/delete operations are
+idempotent and retried across transient worker IPC loss. If reset or delete
+still cannot be confirmed, the router marks the worker-local branch state
+untrusted and a later data operation rolls it back from the pre-control shadow
+journal; an unconfirmed create is not registered at all:
 
-- `ListBranches` is router-registry state and continues to return the retained
-  branch metadata. It does not imply that the worker-local document state is
-  still valid.
-- `ResetBranch` is the recovery operation. It first restores the replicated
-  main baseline when needed, then re-forks from the recorded parent and
-  redistributes the recorded seed and fault rules with fresh hit counters. If
-  a mutable parent is itself invalidated, the parent must be reset first;
-  resetting the child before its parent is rejected with FAILED_PRECONDITION.
-- `DeleteBranch` discards the registry entry, TTL state, and fixed affinity
-  even when the worker-local state is already gone. After deletion the branch
-  ID can be created again.
-- `CreateBranch` for an invalidated existing branch still returns
-  ALREADY_EXISTS. Creating a different branch, or recreating a deleted one, is
-  valid when its parent is valid; an invalidated non-main parent is rejected.
+- `ListBranches` is router-registry state and continues to return branch
+  metadata independent of worker-local replay progress.
+- `ResetBranch` has priority over automatic recovery. A successful reset
+  replaces the shadow journal with a fresh empty journal captured at the reset
+  baseline. If the reset outcome is lost before success is returned, recovery
+  uses the pre-reset journal instead. Resetting a child of a mutable parent
+  first restores that parent automatically and then uses its recovered current
+  state.
+- `DeleteBranch` discards the registry entry, TTL state, fixed affinity, and
+  shadow journal even when the worker-local state is already gone. After
+  deletion the branch ID can be created again; recreation starts a new empty
+  journal rather than resurrecting the deleted one.
+- `CreateBranch` for an existing branch still returns ALREADY_EXISTS, including
+  while its worker state is being recovered. Creating a branch from a mutable
+  parent first restores that parent automatically; creating a different or
+  deleted branch is otherwise valid when its parent exists.
+
+Branch data operations and lifecycle control operations use a router-local
+per-branch serialization boundary. A long-lived Write stream can therefore
+delay reset, deletion, or another data operation on that branch until the
+stream closes; independent branches are unaffected.
