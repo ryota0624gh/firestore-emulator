@@ -88,6 +88,18 @@ lazily created branch shares that immutable baseline until its first write
 Listen and aggregation RPCs remain UNIMPLEMENTED until their respective CORE
 issues. Branch-control RPCs are implemented by BRANCH-002.
 
+Document-field Timestamp values written through CreateDocument, UpdateDocument,
+Commit writes, transforms, and seed import are truncated to microsecond
+precision, recursively inside arrays and maps, matching the official emulator.
+Write fields and array transform operands are normalized before transform
+evaluation, so repeating an arrayUnion or issuing an arrayRemove with the
+original sub-microsecond operand behaves the same as using the truncated value.
+Query filter and cursor operands intentionally keep their original nanosecond
+precision rather than being normalized. Document `create_time` / `update_time`
+metadata comes from the branch virtual clock at millisecond precision and is
+therefore already microsecond-aligned; `Precondition.update_time` must be
+microsecond-aligned and is compared exactly with that metadata.
+
 RunQuery constraint validation mirrors the official Firestore emulator
 v1.22.0 for array-contains and negative-filter combinations. In particular,
 `ARRAY_CONTAINS` and `ARRAY_CONTAINS_ANY` are both array-contains clauses for

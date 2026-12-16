@@ -119,6 +119,7 @@ jobs:
           "$exe" core003-smoke "127.0.0.1:$port"
           "$exe" core004-smoke "127.0.0.1:$port"
           "$exe" core005-smoke "127.0.0.1:$port"
+          "$exe" core034-smoke "127.0.0.1:$port"
           "$exe" sim001-smoke "127.0.0.1:$port"
           "$exe" fault001-smoke "127.0.0.1:$port"
           "$exe" strict001-smoke "127.0.0.1:$port"

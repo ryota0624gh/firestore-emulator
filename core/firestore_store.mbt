@@ -1020,9 +1020,7 @@ pub fn DocumentStore::create_document(
   let timestamp = timestamp_from_unix_millis(now_millis)
   let stored : @firestore.Document = Default::default()
   stored.name = name
-  for key, value in input.fields {
-    stored.fields[key] = clone_value(value)
-  }
+  stored.fields = normalize_document_fields(input.fields)
   stored.create_time = Some(timestamp)
   stored.update_time = Some(timestamp)
   validate_strict_document_limits(self.production_strict, stored)
@@ -1087,7 +1085,9 @@ fn update_document_in_state(
   let request_time = timestamp_from_unix_millis(now_millis)
   let updated : @firestore.Document = Default::default()
   updated.name = input.name
-  updated.fields = merged_update_fields(existing, input, update_mask)
+  updated.fields = normalize_document_fields(
+    merged_update_fields(existing, input, update_mask),
+  )
   updated.create_time = match existing {
     Some(document) => document.create_time
     None => Some(request_time)
@@ -1095,6 +1095,7 @@ fn update_document_in_state(
   let transform_results = apply_field_transforms(
     updated, update_transforms, request_time,
   )
+  updated.fields = normalize_document_fields(updated.fields)
   let changed = match existing {
     Some(document) => !stored_fields_equal(document.fields, updated.fields)
     None => true
@@ -1529,6 +1530,7 @@ pub fn DocumentStore::apply_write(
             transform.field_transforms,
             request_time,
           )
+          updated.fields = normalize_document_fields(updated.fields)
           let changed = !stored_fields_equal(updated.fields, document.fields)
           if changed {
             updated.update_time = Some(request_time)

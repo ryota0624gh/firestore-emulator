@@ -284,6 +284,7 @@ pub fn DocumentStore::import_seed_documents(
   for seed_document in ordered {
     validate_document_name(seed_document.name)
     let document = clone_document(seed_document)
+    document.fields = normalize_document_fields(document.fields)
     document.create_time = Some(timestamp)
     document.update_time = Some(timestamp)
     state.documents[document.name] = clone_document(document)

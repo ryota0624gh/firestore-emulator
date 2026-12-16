@@ -116,6 +116,8 @@ pub async fn run_core004_smoke(String) -> Unit
 
 pub async fn run_core005_smoke(String) -> Unit
 
+pub async fn run_core034_smoke(String) -> Unit
+
 pub async fn run_fault001_smoke(String) -> Unit
 
 pub async fn run_import001_smoke(String, String, String) -> Unit
@@ -289,6 +291,7 @@ pub(all) enum Mode {
   Core003Smoke
   Core004Smoke
   Core005Smoke
+  Core034Smoke
   Branch001Smoke
   Branch002Smoke
   Sim001Smoke
