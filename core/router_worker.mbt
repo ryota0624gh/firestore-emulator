@@ -210,6 +210,7 @@ async fn forward_responses(
 ///|
 fn replicate_main_rpc(branch : String, path : String) -> Bool {
   branch == "main" &&
+  path != listen_stream_path &&
   (
     path.has_prefix("/google.firestore.v1.Firestore/") ||
     path == advance_virtual_clock_path ||
@@ -360,6 +361,252 @@ async fn execute_replicated_main_rpc(
     }
   }
   primary
+}
+
+///|
+async fn open_replicated_write_stream(
+  server : RouterServer,
+  st : ProxyStream,
+) -> Array[UnixConn] {
+  let worker_ids = replication_worker_ids(server, st.worker_id, true)
+  let conns : Array[UnixConn] = []
+  let opened = try {
+    for worker_id in worker_ids {
+      let conn = UnixConn::connect(server.worker_paths[worker_id.to_int()])
+      write_frame(
+        conn,
+        Open(
+          path=st.path,
+          branch=st.branch,
+          deadline_millis=st.deadline_millis,
+          metadata=metadata_with_router_runtime(
+            st.metadata,
+            server.production_strict,
+            server.pitr_enabled,
+          ),
+        ),
+      )
+      conns.push(conn)
+    }
+    true
+  } catch {
+    _ => false
+  }
+  if !opened {
+    close_worker_connections(conns)
+    raise Failure::Failure("replicated worker is unavailable")
+  }
+  conns
+}
+
+///|
+/// Read the single response produced for one normalized WriteRequest. Unlike
+/// unary RPCs, a successful Write stream stays open, so ResponseEnd is only
+/// expected for stream errors or after the client half-closes.
+async fn read_write_stream_outcome(conn : UnixConn) -> WorkerRpcOutcome {
+  let responses : Array[Bytes] = []
+  for ;; {
+    match read_frame(conn) {
+      ResponseMessage(payload) => {
+        responses.push(payload)
+        return WorkerRpcOutcome::{ status: 0, message: "", responses, }
+      }
+      ResponseEnd(status~, message~) =>
+        return WorkerRpcOutcome::{ status, message, responses, }
+      _ => ()
+    }
+  }
+  raise Failure::Failure("worker Write stream ended without a response")
+}
+
+///|
+async fn execute_replicated_write_message(
+  server : RouterServer,
+  st : ProxyStream,
+  conns : Array[UnixConn],
+  write_state : WriteStreamState,
+  payload : Bytes,
+) -> WorkerRpcOutcome {
+  server.baseline_lock.acquire()
+  defer server.baseline_lock.release()
+  if server.main_frozen {
+    raise failed_precondition("main is frozen and accepts no writes")
+  }
+  let normalized = normalize_write_stream_request(
+    write_state,
+    st.worker_id,
+    st.branch,
+    payload,
+  )
+  server.main_seed_journal.push(OperationLogEntry::{
+    path: st.path,
+    payload: normalized,
+    status: 0,
+    message: "",
+    responses: [],
+  })
+  for conn in conns {
+    write_frame(conn, Message(normalized))
+  }
+  let outcomes : Array[WorkerRpcOutcome] = []
+  for conn in conns {
+    outcomes.push(read_write_stream_outcome(conn))
+  }
+  let primary = outcomes[0]
+  for i in 1..<outcomes.length() {
+    if !worker_outcomes_equal(primary, outcomes[i]) {
+      raise Failure::Failure("replicated worker Write stream outcome diverged")
+    }
+  }
+  primary
+}
+
+///|
+async fn close_replicated_write_stream(
+  conns : Array[UnixConn],
+) -> WorkerRpcOutcome {
+  for conn in conns {
+    write_frame(conn, HalfClose)
+  }
+  let outcomes : Array[WorkerRpcOutcome] = []
+  for conn in conns {
+    outcomes.push(read_write_stream_outcome(conn))
+  }
+  let primary = outcomes[0]
+  for i in 1..<outcomes.length() {
+    if !worker_outcomes_equal(primary, outcomes[i]) {
+      raise Failure::Failure("replicated worker Write stream close diverged")
+    }
+  }
+  primary
+}
+
+///|
+async fn cancel_replicated_write_stream(conns : Array[UnixConn]) -> Unit {
+  for conn in conns {
+    write_frame(conn, Cancel) catch {
+      _ => ()
+    }
+  }
+}
+
+///|
+/// Proxy a main-branch Write stream in lockstep across every worker. Each
+/// client message is normalized once by the router, journaled before dispatch,
+/// and then executed on all replicas so generated stream IDs and virtual-clock
+/// advancements remain byte-identical. Listen is intentionally excluded from
+/// main replication because target lifecycle messages do not consume the
+/// simulation clock or mutate documents.
+async fn proxy_replicated_main_write_stream(
+  server : RouterServer,
+  st : ProxyStream,
+) -> Unit {
+  let conns = open_replicated_write_stream(server, st) catch {
+    _ => {
+      st.finished = true
+      send_end(
+        st.live,
+        st.stream_id,
+        status_unavailable(),
+        "replicated worker is unavailable",
+      )
+      return
+    }
+  }
+  defer close_worker_connections(conns)
+  let write_state = WriteStreamState::new()
+  for ;; {
+    let event = st.inbound.get() catch {
+      _ => {
+        cancel_replicated_write_stream(conns)
+        return
+      }
+    }
+    match event {
+      InboundMessage(payload) => {
+        let mut recovered_after_error = false
+        let outcome = execute_replicated_write_message(
+          server, st, conns, write_state, payload,
+        ) catch {
+          error => {
+            match error {
+              @wire.StatusError(status, message) => {
+                st.finished = true
+                send_end(st.live, st.stream_id, status.code(), message)
+                return
+              }
+              _ => ()
+            }
+            recovered_after_error = true
+            try {
+              ensure_main_replicas(server)
+              latest_main_journal_outcome(server)
+            } catch {
+              recovery_error => {
+                st.finished = true
+                send_end(
+                  st.live,
+                  st.stream_id,
+                  status_unavailable(),
+                  "Write stream replication failed and recovery was incomplete: \{recovery_error}",
+                )
+                return
+              }
+            }
+          }
+        }
+        if outcome.status == fault_disconnect_status {
+          st.finished = true
+          st.live.conn.close()
+          return
+        }
+        if outcome.responses.length() > 0 {
+          send_frames(
+            st.live,
+            st.live.engine.push(st.stream_id, outcome.responses),
+          ) catch {
+            _ => return
+          }
+        }
+        if recovered_after_error {
+          st.finished = true
+          send_end(
+            st.live,
+            st.stream_id,
+            status_unavailable(),
+            "Write stream replication was interrupted after replica recovery",
+          )
+          return
+        }
+        if outcome.status != 0 {
+          st.finished = true
+          send_end(st.live, st.stream_id, outcome.status, outcome.message)
+          return
+        }
+      }
+      InboundHalfClose => {
+        let outcome = close_replicated_write_stream(conns) catch {
+          _ => {
+            st.finished = true
+            send_end(
+              st.live,
+              st.stream_id,
+              status_unavailable(),
+              "replicated worker Write stream close failed",
+            )
+            return
+          }
+        }
+        st.finished = true
+        send_end(st.live, st.stream_id, outcome.status, outcome.message)
+        return
+      }
+      InboundCancel => {
+        cancel_replicated_write_stream(conns)
+        return
+      }
+    }
+  }
 }
 
 ///|
@@ -655,8 +902,12 @@ async fn proxy_stream(server : RouterServer, st : ProxyStream) -> Unit {
   defer st.inbound.close()
   let replicate = replicate_main_rpc(st.branch, st.path)
   if replicate {
-    defer finish_main_replication(server)
-    proxy_replicated_main_stream(server, st)
+    if st.path == write_stream_path {
+      proxy_replicated_main_write_stream(server, st)
+    } else {
+      defer finish_main_replication(server)
+      proxy_replicated_main_stream(server, st)
+    }
     return
   }
   if st.requires_baseline_sync {
@@ -1338,7 +1589,11 @@ async fn scan_proxy_streams(
         }
         let branch = branch_from_metadata(stream.ctx)
         let replicated_main = replicate_main_rpc(branch, stream.path)
-        let proxy_ready = !replicated_main || stream.end_stream_recv
+        let replicated_write_stream = replicated_main &&
+          stream.path == write_stream_path
+        let proxy_ready = !replicated_main ||
+          replicated_write_stream ||
+          stream.end_stream_recv
         if live.proxies.get(stream_id) is None &&
           stream.headers_complete &&
           proxy_ready &&
@@ -1443,7 +1698,7 @@ async fn scan_proxy_streams(
                 finished: false,
               }
               live.proxies[stream_id] = st
-              if replicated_main {
+              if replicated_main && !replicated_write_stream {
                 server.main_replication_pending = server.main_replication_pending +
                   1
               }
@@ -1870,10 +2125,41 @@ fn debug_echo_response(
 }
 
 ///|
+async fn publish_after_firestore_rpc(
+  registry : ListenRegistry,
+  store : DocumentStore,
+  branch : String,
+  path : String,
+) -> Unit {
+  if path.has_prefix("/google.firestore.v1.Firestore/") {
+    ignore(publish_listen_branch(registry, store, branch) catch { _ => () })
+  }
+}
+
+///|
+async fn write_stream_error_end(conn : UnixConn, error : Error) -> Unit {
+  match error {
+    @wire.StatusError(status, message) =>
+      write_end(conn, status.code(), message) catch {
+        _ => ()
+      }
+    _ =>
+      write_end(
+        conn,
+        status_internal(),
+        "internal Write stream error: \{error}",
+      ) catch {
+        _ => ()
+      }
+  }
+}
+
+///|
 async fn worker_connection(
   conn : UnixConn,
   worker_id : Int32,
   store : DocumentStore,
+  listen_registry : ListenRegistry,
 ) -> Unit {
   defer conn.close()
   let first = read_frame(conn) catch { _ => return }
@@ -1883,6 +2169,20 @@ async fn worker_connection(
       store.set_pitr_enabled(pitr_enabled_from_metadata(metadata))
       let started = @async.now()
       let request_payloads : Array[Bytes] = []
+      let listen_client = if path == listen_stream_path {
+        Some(listen_registry.open_client(branch, conn))
+      } else {
+        None
+      }
+      defer (match listen_client {
+        Some(client) => listen_registry.close_client(client.id)
+        None => ()
+      })
+      let write_state = if path == write_stream_path {
+        Some(WriteStreamState::new())
+      } else {
+        None
+      }
       for ;; {
         if deadline_expired(deadline_millis, started) {
           write_end(conn, status_deadline_exceeded(), "deadline exceeded") catch {
@@ -1902,12 +2202,71 @@ async fn worker_connection(
                   ),
                 ),
               )
+            } else if path == listen_stream_path {
+              match listen_client {
+                Some(client) =>
+                  if !handle_listen_stream_message(
+                      listen_registry, store, client, payload,
+                    ) {
+                    return
+                  }
+                None => ()
+              }
+            } else if path == write_stream_path {
+              match write_state {
+                Some(state) => {
+                  let normalized = normalize_write_stream_request(
+                    state, worker_id, branch, payload,
+                  ) catch {
+                    error => {
+                      write_stream_error_end(conn, error)
+                      return
+                    }
+                  }
+                  let outcome = execute_simulation_rpc_async(
+                    store, branch, path, normalized,
+                  ) catch {
+                    error => {
+                      write_end(
+                        conn,
+                        status_internal(),
+                        "internal Write stream dispatch error: \{error}",
+                      ) catch {
+                        _ => ()
+                      }
+                      return
+                    }
+                  }
+                  if outcome.status != 0 {
+                    write_end(conn, outcome.status, outcome.message) catch {
+                      _ => ()
+                    }
+                    publish_after_firestore_rpc(
+                      listen_registry, store, branch, path,
+                    )
+                    return
+                  }
+                  for response in outcome.responses {
+                    write_frame(conn, ResponseMessage(response))
+                  }
+                  publish_after_firestore_rpc(
+                    listen_registry, store, branch, path,
+                  )
+                }
+                None => ()
+              }
             } else {
               request_payloads.push(payload)
             }
           HalfClose => {
             if path == debug_echo_path {
               write_end(conn, 0, "")
+              return
+            }
+            if path == listen_stream_path || path == write_stream_path {
+              write_end(conn, 0, "") catch {
+                _ => ()
+              }
               return
             }
             if request_payloads.length() != 1 {
@@ -1939,12 +2298,14 @@ async fn worker_connection(
               write_end(conn, outcome.status, outcome.message) catch {
                 _ => ()
               }
+              publish_after_firestore_rpc(listen_registry, store, branch, path)
               return
             }
             for response in outcome.responses {
               write_frame(conn, ResponseMessage(response))
             }
             write_end(conn, 0, "")
+            publish_after_firestore_rpc(listen_registry, store, branch, path)
             return
           }
           Cancel => return
@@ -1969,6 +2330,7 @@ pub async fn run_worker(
     load_fault_scenario_file(fault_scenario)
   }
   let store = DocumentStore::new_with_fault_rules(fault_rules)
+  let listen_registry = ListenRegistry::new()
   if seed_import != "" {
     let imported = load_seed_import_file(store, seed_import)
     println("worker \{worker_id} imported \{imported} seed documents")
@@ -1983,7 +2345,7 @@ pub async fn run_worker(
     for ;; {
       let conn = listener.accept()
       group.spawn_bg(allow_failure=true, () => {
-        worker_connection(conn, worker_id, store)
+        worker_connection(conn, worker_id, store, listen_registry)
       })
     }
   })

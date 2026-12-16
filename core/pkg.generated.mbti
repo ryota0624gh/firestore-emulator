@@ -136,6 +136,8 @@ pub async fn run_fault001_smoke(String) -> Unit
 
 pub async fn run_import001_smoke(String, String, String) -> Unit
 
+pub async fn run_listen001_smoke(String) -> Unit
+
 pub let run_query_path : String
 
 pub async fn run_router(String, Int32, String, String, String, String) -> Unit
@@ -390,6 +392,7 @@ pub(all) enum Mode {
   Branch036Smoke
   Sim001Smoke
   Fault001Smoke
+  Listen001Smoke
   Strict001Smoke
   Import001Smoke
   Sim001RestartSmoke

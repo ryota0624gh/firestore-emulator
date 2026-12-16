@@ -54,6 +54,7 @@ async fn run_config(config : @core.LaunchConfig) -> Unit {
       @core.run_branch036_smoke(config.listen_addr, config.socket_dir)
     @core.Mode::Sim001Smoke => @core.run_sim001_smoke(config.listen_addr)
     @core.Mode::Fault001Smoke => @core.run_fault001_smoke(config.listen_addr)
+    @core.Mode::Listen001Smoke => @core.run_listen001_smoke(config.listen_addr)
     @core.Mode::Strict001Smoke => @core.run_strict001_smoke(config.listen_addr)
     @core.Mode::Import001Smoke =>
       @core.run_import001_smoke(

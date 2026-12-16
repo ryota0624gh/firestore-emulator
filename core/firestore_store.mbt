@@ -2688,6 +2688,10 @@ pub fn dispatch_document_rpc(
     let request = decode_list_documents_request(payload)
     let response = store.list_documents(branch, request)
     [encode_list_documents_response(response)]
+  } else if path == write_stream_path {
+    let request = decode_write_stream_request(payload)
+    let response = store.apply_write_stream_request(branch, request, now_millis)
+    [encode_stream_proto(response)]
   } else {
     raise @wire.StatusError(
       @moonrpc.Status::Unimplemented,
