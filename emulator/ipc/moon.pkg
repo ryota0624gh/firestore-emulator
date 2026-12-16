@@ -1,0 +1,12 @@
+import {
+  "moonbitlang/core/buffer",
+  "moonbitlang/core/string",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/async",
+}
+
+supported_targets = "native"
+
+options(
+  "native-stub": [ "unix_socket.c" ],
+)
