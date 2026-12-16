@@ -439,6 +439,10 @@ fn reset_branch_for_replay(
     replaying_operation_log: false,
     fault_rng_state: fault_rng_state_from_seed(seed),
     fault_hits: fault_initial_hits(store.fault_rules.length()),
+    hot_write_times: Map([]),
+    composite_index_ready: clone_document_revisions(
+      main_state.composite_index_ready,
+    ),
     rpc_lock: @async.Mutex::Mutex(),
   }
 }
@@ -514,9 +518,13 @@ async fn execute_simulation_payload(
   if path == advance_virtual_clock_path {
     let delta = decode_clock_delta(payload)
     let now = store.advance_branch_clock(branch, delta)
+    store.cleanup_strict_ttl_documents(branch, now)
     return [encode_clock_value(now)]
   }
   let mut now = store.tick_branch_clock(branch)
+  if path.has_prefix("/google.firestore.v1.Firestore/") {
+    store.cleanup_strict_ttl_documents(branch, now)
+  }
   let mut after_commit_message : String? = None
   if store.fault_rules.length() > 0 &&
     path.has_prefix("/google.firestore.v1.Firestore/") {

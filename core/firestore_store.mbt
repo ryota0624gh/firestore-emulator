@@ -25,6 +25,8 @@ priv struct BranchDocuments {
   mut replaying_operation_log : Bool
   mut fault_rng_state : Int64
   mut fault_hits : Array[Int64]
+  mut hot_write_times : Map[String, Array[Int64]]
+  mut composite_index_ready : Map[String, Int64]
   rpc_lock : @async.Mutex
 }
 
@@ -52,6 +54,7 @@ pub struct DocumentStore {
   priv transactions : Map[String, TransactionState]
   priv mut main_frozen : Bool
   priv fault_rules : Array[FaultRule]
+  priv mut production_strict : Bool
 }
 
 ///|
@@ -68,7 +71,21 @@ pub fn DocumentStore::new_with_fault_rules(
     transactions: Map([]),
     main_frozen: false,
     fault_rules,
+    production_strict: false,
   }
+}
+
+///|
+pub fn DocumentStore::set_production_strict(
+  self : DocumentStore,
+  enabled : Bool,
+) -> Unit {
+  self.production_strict = enabled
+}
+
+///|
+pub fn DocumentStore::is_production_strict(self : DocumentStore) -> Bool {
+  self.production_strict
 }
 
 ///|
@@ -95,6 +112,8 @@ fn DocumentStore::branch(
           replaying_operation_log: false,
           fault_rng_state: fault_initial_rng_state(branch),
           fault_hits: fault_initial_hits(self.fault_rules.length()),
+          hot_write_times: Map([]),
+          composite_index_ready: Map([]),
           rpc_lock: @async.Mutex::Mutex(),
         }
       } else {
@@ -117,6 +136,10 @@ fn DocumentStore::branch(
           replaying_operation_log: false,
           fault_rng_state: fault_initial_rng_state(branch),
           fault_hits: fault_initial_hits(self.fault_rules.length()),
+          hot_write_times: Map([]),
+          composite_index_ready: clone_document_revisions(
+            main_state.composite_index_ready,
+          ),
           rpc_lock: @async.Mutex::Mutex(),
         }
       }
@@ -164,6 +187,17 @@ fn clone_history(
 }
 
 ///|
+fn clone_hot_write_times(
+  times : Map[String, Array[Int64]],
+) -> Map[String, Array[Int64]] {
+  let cloned : Map[String, Array[Int64]] = Map([])
+  for name, values in times {
+    cloned[name] = values.copy()
+  }
+  cloned
+}
+
+///|
 fn clone_branch(state : BranchDocuments) -> BranchDocuments {
   BranchDocuments::{
     documents: clone_documents(state.documents),
@@ -180,6 +214,8 @@ fn clone_branch(state : BranchDocuments) -> BranchDocuments {
     replaying_operation_log: false,
     fault_rng_state: state.fault_rng_state,
     fault_hits: state.fault_hits.copy(),
+    hot_write_times: clone_hot_write_times(state.hot_write_times),
+    composite_index_ready: clone_document_revisions(state.composite_index_ready),
     rpc_lock: @async.Mutex::Mutex(),
   }
 }
@@ -192,7 +228,218 @@ fn materialize_copy_on_write(state : BranchDocuments) -> Unit {
       state.document_revisions,
     )
     state.history = clone_history(state.history)
+    state.hot_write_times = clone_hot_write_times(state.hot_write_times)
+    state.composite_index_ready = clone_document_revisions(
+      state.composite_index_ready,
+    )
     state.copy_on_write = false
+  }
+}
+
+///|
+let strict_max_document_bytes : Int32 = 1048576
+
+///|
+let strict_hot_write_window_millis : Int64 = 1000L
+
+///|
+let strict_hot_write_burst : Int32 = 5
+
+///|
+let strict_max_document_name_bytes : Int32 = 6144
+
+///|
+let strict_max_field_name_bytes : Int32 = 1500
+
+///|
+let strict_max_value_depth : Int32 = 20
+
+///|
+fn utf8_byte_length(text : String) -> Int32 {
+  @utf8.encode(text).length()
+}
+
+///|
+fn validate_strict_field_name(name : String, path : String) -> Unit raise {
+  if utf8_byte_length(name) > strict_max_field_name_bytes {
+    raise invalid_argument("field name exceeds the production limit: " + path)
+  }
+  if name.length() >= 4 && name.has_prefix("__") && name.has_suffix("__") {
+    raise invalid_argument(
+      "field name uses the reserved __*__ production form: " + path,
+    )
+  }
+}
+
+///|
+fn validate_strict_value_depth(
+  value : @firestore.Value,
+  depth : Int32,
+  path : String,
+) -> Unit raise {
+  if depth > strict_max_value_depth {
+    raise invalid_argument(
+      "document field depth exceeds the production limit at " + path,
+    )
+  }
+  match value.value_type {
+    @firestore.Value_ValueType::ArrayValue(array) =>
+      for item in array.values {
+        validate_strict_value_depth(item, depth + 1, path + "[]")
+      }
+    @firestore.Value_ValueType::MapValue(map) =>
+      for key, item in map.fields {
+        let child_path = path + "." + key
+        validate_strict_field_name(key, child_path)
+        validate_strict_value_depth(item, depth + 1, child_path)
+      }
+    _ => ()
+  }
+}
+
+///|
+fn validate_strict_document_limits(
+  strict : Bool,
+  document : @firestore.Document,
+) -> Unit raise {
+  if !strict {
+    return
+  }
+  if utf8_byte_length(document.name) > strict_max_document_name_bytes {
+    raise invalid_argument(
+      "document name exceeds the production limit: " + document.name,
+    )
+  }
+  for field, value in document.fields {
+    validate_strict_field_name(field, field)
+    validate_strict_value_depth(value, 1, field)
+  }
+  let size = encode_document(document).length()
+  if size > strict_max_document_bytes {
+    raise resource_exhausted(
+      "document size " +
+      size.to_string() +
+      " bytes exceeds the production limit of " +
+      strict_max_document_bytes.to_string() +
+      " bytes",
+    )
+  }
+}
+
+///|
+fn recent_hot_write_times(
+  values : Array[Int64],
+  now_millis : Int64,
+) -> Array[Int64] {
+  let recent : Array[Int64] = []
+  for value in values {
+    if value + strict_hot_write_window_millis > now_millis {
+      recent.push(value)
+    }
+  }
+  recent
+}
+
+///|
+fn hot_write_times_in_window(
+  state : BranchDocuments,
+  name : String,
+  now_millis : Int64,
+) -> Array[Int64] {
+  match state.hot_write_times.get(name) {
+    Some(values) => recent_hot_write_times(values, now_millis)
+    None => []
+  }
+}
+
+///|
+fn check_hot_document_write(
+  strict : Bool,
+  state : BranchDocuments,
+  name : String,
+  now_millis : Int64,
+) -> Unit raise {
+  if !strict {
+    return
+  }
+  if hot_write_times_in_window(state, name, now_millis).length() >=
+    strict_hot_write_burst {
+    raise resource_exhausted(
+      "write rate for hot document exceeds the strict profile burst limit: " +
+      name,
+    )
+  }
+}
+
+///|
+fn record_hot_document_write(
+  strict : Bool,
+  state : BranchDocuments,
+  name : String,
+  now_millis : Int64,
+) -> Unit {
+  if !strict {
+    return
+  }
+  let recent = hot_write_times_in_window(state, name, now_millis)
+  recent.push(now_millis)
+  state.hot_write_times[name] = recent
+}
+
+///|
+let strict_ttl_delete_delay_millis : Int64 = 86400000L
+
+///|
+fn timestamp_unix_millis(timestamp : @wellknown.Timestamp) -> Int64 {
+  timestamp.seconds * 1000L + timestamp.nanos.to_int64() / 1000000L
+}
+
+///|
+fn strict_ttl_expiration_millis(document : @firestore.Document) -> Int64? {
+  match document.fields.get("ttl") {
+    Some(value) =>
+      match value.value_type {
+        @firestore.Value_ValueType::TimestampValue(timestamp) =>
+          Some(timestamp_unix_millis(timestamp))
+        _ => None
+      }
+    None => None
+  }
+}
+
+///|
+/// Firestore TTL deletion is asynchronous in production. STRICT-001 uses the
+/// emulator-local top-level `ttl` timestamp field as the enabled TTL field and
+/// models the documented deletion delay deterministically as the 24 hour upper
+/// bound on the branch virtual clock.
+fn DocumentStore::cleanup_strict_ttl_documents(
+  self : DocumentStore,
+  branch : String,
+  now_millis : Int64,
+) -> Unit {
+  if !self.production_strict {
+    return
+  }
+  let state = self.branch(branch)
+  let expired : Array[String] = []
+  for name, document in state.documents {
+    match strict_ttl_expiration_millis(document) {
+      Some(expiration) =>
+        if expiration + strict_ttl_delete_delay_millis <= now_millis {
+          expired.push(name)
+        }
+      None => ()
+    }
+  }
+  if expired.length() == 0 {
+    return
+  }
+  materialize_copy_on_write(state)
+  for name in expired {
+    if state.documents.get(name) is Some(_) {
+      state.documents.remove(name)
+      record_document_revision(state, name, None, now_millis)
+    }
   }
 }
 
@@ -259,6 +506,10 @@ fn copy_baseline_from_parent(
       replaying_operation_log: false,
       fault_rng_state: fault_rng_state_from_seed(initial_seed),
       fault_hits: fault_initial_hits(fault_rule_count),
+      hot_write_times: Map([]),
+      composite_index_ready: clone_document_revisions(
+        parent_state.composite_index_ready,
+      ),
       rpc_lock: @async.Mutex::Mutex(),
     }
   } else {
@@ -268,6 +519,7 @@ fn copy_baseline_from_parent(
     snapshot.clock_millis = simulation_initial_clock_millis()
     snapshot.next_transaction_id = 0L
     snapshot.operation_log = []
+    snapshot.hot_write_times = Map([])
     snapshot.fault_rng_state = fault_rng_state_from_seed(initial_seed)
     snapshot.fault_hits = fault_initial_hits(fault_rule_count)
     snapshot
@@ -661,8 +913,11 @@ pub fn DocumentStore::create_document(
   }
   stored.create_time = Some(timestamp)
   stored.update_time = Some(timestamp)
+  validate_strict_document_limits(self.production_strict, stored)
+  check_hot_document_write(self.production_strict, state, name, now_millis)
   state.documents[name] = stored
   record_document_revision(state, name, Some(stored), now_millis)
+  record_hot_document_write(self.production_strict, state, name, now_millis)
   apply_read_mask(stored, request.mask)
 }
 
@@ -711,10 +966,12 @@ fn update_document_in_state(
   current_document : @firestore.Precondition?,
   update_transforms : Array[@firestore.DocumentTransform_FieldTransform],
   now_millis : Int64,
+  strict : Bool,
 ) -> (@firestore.Document, Array[@firestore.Value], Bool) raise {
   validate_document_name(input.name)
   let existing = state.documents.get(input.name)
   check_precondition(current_document, existing)
+  check_hot_document_write(strict, state, input.name, now_millis)
   let request_time = timestamp_from_unix_millis(now_millis)
   let updated : @firestore.Document = Default::default()
   updated.name = input.name
@@ -739,8 +996,10 @@ fn update_document_in_state(
       }
     None => Some(request_time)
   }
+  validate_strict_document_limits(strict, updated)
   state.documents[input.name] = clone_document(updated)
   record_document_revision(state, input.name, Some(updated), now_millis)
+  record_hot_document_write(strict, state, input.name, now_millis)
   (updated, transform_results, changed)
 }
 
@@ -766,6 +1025,7 @@ pub fn DocumentStore::update_document(
     request.current_document,
     [],
     now_millis,
+    self.production_strict,
   )
   apply_read_mask(updated, request.mask)
 }
@@ -781,10 +1041,22 @@ pub fn DocumentStore::delete_document(
   let state = self.writable_branch(branch)
   let existing = state.documents.get(request.name)
   check_precondition(request.current_document, existing)
+  check_hot_document_write(
+    self.production_strict,
+    state,
+    request.name,
+    now_millis,
+  )
   state.documents.remove(request.name)
   if existing is Some(_) {
     record_document_revision(state, request.name, None, now_millis)
   }
+  record_hot_document_write(
+    self.production_strict,
+    state,
+    request.name,
+    now_millis,
+  )
 }
 
 ///|
@@ -1089,6 +1361,7 @@ pub fn DocumentStore::apply_write(
         write.current_document,
         write.update_transforms,
         now_millis,
+        self.production_strict,
       )
       ignore(changed)
       write_result(updated.update_time, transform_results)
@@ -1105,10 +1378,12 @@ pub fn DocumentStore::apply_write(
       )
       let existing = state.documents.get(name)
       check_precondition(write.current_document, existing)
+      check_hot_document_write(self.production_strict, state, name, now_millis)
       state.documents.remove(name)
       if existing is Some(_) {
         record_document_revision(state, name, None, now_millis)
       }
+      record_hot_document_write(self.production_strict, state, name, now_millis)
       write_result(None, [])
     }
     @firestore.Write_Operation::Transform(transform) => {
@@ -1129,6 +1404,12 @@ pub fn DocumentStore::apply_write(
       check_precondition(write.current_document, existing)
       match existing {
         Some(document) => {
+          check_hot_document_write(
+            self.production_strict,
+            state,
+            transform.document,
+            now_millis,
+          )
           let request_time = timestamp_from_unix_millis(now_millis)
           let updated = clone_document(document)
           let results = apply_field_transforms(
@@ -1140,11 +1421,18 @@ pub fn DocumentStore::apply_write(
           if changed {
             updated.update_time = Some(request_time)
           }
+          validate_strict_document_limits(self.production_strict, updated)
           state.documents[transform.document] = clone_document(updated)
           record_document_revision(
             state,
             transform.document,
             Some(updated),
+            now_millis,
+          )
+          record_hot_document_write(
+            self.production_strict,
+            state,
+            transform.document,
             now_millis,
           )
           write_result(updated.update_time, results)
@@ -1284,6 +1572,8 @@ fn adopt_working_branch(
   state.next_transaction_id = working_state.next_transaction_id
   state.fault_rng_state = working_state.fault_rng_state
   state.fault_hits = working_state.fault_hits
+  state.hot_write_times = working_state.hot_write_times
+  state.composite_index_ready = working_state.composite_index_ready
 }
 
 ///|
@@ -1319,6 +1609,7 @@ fn DocumentStore::commit_transaction(
   transaction.active = false
   let working_state = clone_branch(state)
   let working = DocumentStore::new()
+  working.production_strict = self.production_strict
   working.branches[branch] = working_state
   let results : Array[@firestore.WriteResult] = []
   for write in request.writes {
@@ -1367,6 +1658,7 @@ pub fn DocumentStore::commit_documents(
   let state = self.branch(branch)
   let working_state = clone_branch(state)
   let working = DocumentStore::new()
+  working.production_strict = self.production_strict
   working.branches[branch] = working_state
   let results : Array[@firestore.WriteResult] = []
   for write in request.writes {

@@ -11,6 +11,8 @@ service BranchControl {
   rpc ListBranches(ListBranchesRequest) returns (ListBranchesResponse);
   rpc SetStrictMode(SetStrictModeRequest) returns (StrictMode);
   rpc GetStrictMode(GetStrictModeRequest) returns (StrictMode);
+  rpc SetProductionProfile(SetProductionProfileRequest) returns (ProductionProfile);
+  rpc GetProductionProfile(GetProductionProfileRequest) returns (ProductionProfile);
 }
 
 message Empty {}
@@ -61,4 +63,15 @@ message GetStrictModeRequest {}
 
 message StrictMode {
   bool enabled = 1;
+}
+
+message SetProductionProfileRequest {
+  // Either "compat" or "strict".
+  string profile = 1;
+}
+
+message GetProductionProfileRequest {}
+
+message ProductionProfile {
+  string profile = 1;
 }
