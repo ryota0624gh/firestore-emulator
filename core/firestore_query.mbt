@@ -1040,7 +1040,7 @@ fn reject_run_query_consistency(
     _ =>
       raise @wire.StatusError(
         @moonrpc.Status::Unimplemented,
-        "transaction and read_time consistency are implemented by CORE-005 and later issues",
+        "RunQuery transaction and read_time consistency are outside CORE-004 scope",
       )
   }
 }

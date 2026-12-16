@@ -3,19 +3,53 @@
 /// RPC dispatch for CORE-003 document operations.
 
 ///|
+priv struct DocumentRevision {
+  revision : Int64
+  timestamp : @wellknown.Timestamp
+  document : @firestore.Document?
+}
+
+///|
 priv struct BranchDocuments {
   mut documents : Map[String, @firestore.Document]
   mut next_auto_id : Int64
+  mut revision : Int64
+  mut document_revisions : Map[String, Int64]
+  mut history : Map[String, Array[DocumentRevision]]
+}
+
+///|
+priv enum TransactionMode {
+  ReadWrite
+  ReadOnly
+}
+
+///|
+priv struct TransactionState {
+  database : String
+  branch : String
+  mode : TransactionMode
+  snapshot_revision : Int64
+  snapshot_documents : Map[String, @firestore.Document]
+  read_names : Map[String, Bool]
+  write_names : Map[String, Bool]
+  mut active : Bool
 }
 
 ///|
 pub struct DocumentStore {
   priv branches : Map[String, BranchDocuments]
+  priv transactions : Map[String, TransactionState]
+  priv mut next_transaction_id : Int64
 }
 
 ///|
 pub fn DocumentStore::new() -> DocumentStore {
-  DocumentStore::{ branches: Map([]), }
+  DocumentStore::{
+    branches: Map([]),
+    transactions: Map([]),
+    next_transaction_id: 0L,
+  }
 }
 
 ///|
@@ -26,7 +60,13 @@ fn DocumentStore::branch(
   match self.branches.get(branch) {
     Some(state) => state
     None => {
-      let state = BranchDocuments::{ documents: Map([]), next_auto_id: 0L, }
+      let state = BranchDocuments::{
+        documents: Map([]),
+        next_auto_id: 0L,
+        revision: 0L,
+        document_revisions: Map([]),
+        history: Map([]),
+      }
       self.branches[branch] = state
       state
     }
@@ -45,10 +85,39 @@ fn clone_documents(
 }
 
 ///|
+fn clone_document_revisions(
+  revisions : Map[String, Int64],
+) -> Map[String, Int64] {
+  let cloned : Map[String, Int64] = Map([])
+  for name, revision in revisions {
+    cloned[name] = revision
+  }
+  cloned
+}
+
+///|
+fn clone_history(
+  history : Map[String, Array[DocumentRevision]],
+) -> Map[String, Array[DocumentRevision]] {
+  let cloned : Map[String, Array[DocumentRevision]] = Map([])
+  for name, revisions in history {
+    let copied : Array[DocumentRevision] = []
+    for revision in revisions {
+      copied.push(revision)
+    }
+    cloned[name] = copied
+  }
+  cloned
+}
+
+///|
 fn clone_branch(state : BranchDocuments) -> BranchDocuments {
   BranchDocuments::{
     documents: clone_documents(state.documents),
     next_auto_id: state.next_auto_id,
+    revision: state.revision,
+    document_revisions: clone_document_revisions(state.document_revisions),
+    history: clone_history(state.history),
   }
 }
 
@@ -60,6 +129,155 @@ fn next_auto_document_id(state : BranchDocuments) -> String {
     id = "0" + id
   }
   id
+}
+
+///|
+fn record_document_revision(
+  state : BranchDocuments,
+  name : String,
+  document : @firestore.Document?,
+  now_millis : Int64,
+) -> Unit {
+  state.revision = state.revision + 1
+  state.document_revisions[name] = state.revision
+  let revision = DocumentRevision::{
+    revision: state.revision,
+    timestamp: timestamp_from_unix_millis(now_millis),
+    document: match document {
+      Some(current) => Some(clone_document(current))
+      None => None
+    },
+  }
+  match state.history.get(name) {
+    Some(revisions) => revisions.push(revision)
+    None => state.history[name] = [revision]
+  }
+}
+
+///|
+fn timestamp_compare(
+  left : @wellknown.Timestamp,
+  right : @wellknown.Timestamp,
+) -> Int64 {
+  if left.seconds < right.seconds {
+    -1
+  } else if left.seconds > right.seconds {
+    1
+  } else if left.nanos < right.nanos {
+    -1
+  } else if left.nanos > right.nanos {
+    1
+  } else {
+    0
+  }
+}
+
+///|
+fn validate_read_time(read_time : @wellknown.Timestamp) -> Unit raise {
+  require_argument(
+    read_time.seconds >= 0,
+    "read_time must not be before the Unix epoch",
+  )
+  require_argument(
+    read_time.nanos % 1000 == 0,
+    "read_time must be microsecond aligned",
+  )
+}
+
+///|
+fn snapshot_at_read_time(
+  state : BranchDocuments,
+  read_time : @wellknown.Timestamp,
+) -> Map[String, @firestore.Document] {
+  let mut cutoff_revision = 0L
+  for _name, revisions in state.history {
+    for revision in revisions {
+      if timestamp_compare(revision.timestamp, read_time) <= 0 &&
+        revision.revision > cutoff_revision {
+        cutoff_revision = revision.revision
+      }
+    }
+  }
+  let documents : Map[String, @firestore.Document] = Map([])
+  for name, revisions in state.history {
+    let mut selected : DocumentRevision? = None
+    for revision in revisions {
+      if revision.revision <= cutoff_revision {
+        selected = Some(revision)
+      } else {
+        break
+      }
+    }
+    match selected {
+      Some(revision) =>
+        match revision.document {
+          Some(document) => documents[name] = clone_document(document)
+          None => ()
+        }
+      None => ()
+    }
+  }
+  documents
+}
+
+///|
+fn transaction_key(transaction : Bytes) -> String {
+  @utf8.decode_lossy(transaction[:])
+}
+
+///|
+fn new_transaction_token(id : Int64, branch : String) -> Bytes {
+  @utf8.encode(
+    "core005:" +
+    id.to_string() +
+    ":" +
+    branch.length().to_string() +
+    ":" +
+    branch,
+  )
+}
+
+///|
+fn DocumentStore::require_transaction(
+  self : DocumentStore,
+  branch : String,
+  transaction : Bytes,
+) -> TransactionState raise {
+  require_argument(transaction.length() > 0, "transaction must not be empty")
+  let key = transaction_key(transaction)
+  match self.transactions.get(key) {
+    Some(state) => {
+      if !state.active {
+        raise invalid_argument("transaction is no longer active")
+      }
+      if state.branch != branch {
+        raise invalid_argument("transaction belongs to a different branch")
+      }
+      state
+    }
+    None => raise invalid_argument("transaction not found")
+  }
+}
+
+///|
+fn require_transaction_database(
+  transaction : TransactionState,
+  database : String,
+) -> Unit raise {
+  require_argument(
+    transaction.database == database,
+    "request database does not match the transaction database",
+  )
+}
+
+///|
+fn write_document_name(write : @firestore.Write) -> String {
+  match write.operation {
+    @firestore.Write_Operation::Update(document) => document.name
+    @firestore.Write_Operation::Delete(name) => name
+    @firestore.Write_Operation::Transform(transform) => transform.document
+    @firestore.Write_Operation::NotSet => ""
+  }
 }
 
 ///|
@@ -103,44 +321,34 @@ fn check_precondition(
 }
 
 ///|
-fn reject_get_consistency(
-  selector : @firestore.GetDocumentRequest_ConsistencySelector,
-) -> Unit raise {
-  match selector {
-    @firestore.GetDocumentRequest_ConsistencySelector::NotSet => ()
-    _ =>
-      raise @wire.StatusError(
-        @moonrpc.Status::Unimplemented,
-        "transaction and read_time consistency are implemented by CORE-005 and later issues",
-      )
-  }
+fn DocumentStore::transaction_snapshot(
+  self : DocumentStore,
+  branch : String,
+  transaction_bytes : Bytes,
+) -> (Map[String, @firestore.Document], TransactionState) raise {
+  let transaction = self.require_transaction(branch, transaction_bytes)
+  (transaction.snapshot_documents, transaction)
 }
 
 ///|
-fn reject_list_consistency(
-  selector : @firestore.ListDocumentsRequest_ConsistencySelector,
+fn require_document_in_transaction_database(
+  transaction : TransactionState,
+  name : String,
 ) -> Unit raise {
-  match selector {
-    @firestore.ListDocumentsRequest_ConsistencySelector::NotSet => ()
-    _ =>
-      raise @wire.StatusError(
-        @moonrpc.Status::Unimplemented,
-        "transaction and read_time consistency are implemented by CORE-005 and later issues",
-      )
-  }
+  require_argument(
+    database_name_of_document(name) == transaction.database,
+    "document is not a child of the transaction database: " + name,
+  )
 }
 
 ///|
-fn reject_batch_get_consistency(
-  selector : @firestore.BatchGetDocumentsRequest_ConsistencySelector,
-) -> Unit raise {
-  match selector {
-    @firestore.BatchGetDocumentsRequest_ConsistencySelector::NotSet => ()
-    _ =>
-      raise @wire.StatusError(
-        @moonrpc.Status::Unimplemented,
-        "transaction and read_time consistency are implemented by CORE-005 and later issues",
-      )
+fn record_transaction_read(
+  transaction : TransactionState?,
+  name : String,
+) -> Unit {
+  match transaction {
+    Some(state) => state.read_names[name] = true
+    None => ()
   }
 }
 
@@ -152,9 +360,25 @@ pub fn DocumentStore::get_document(
 ) -> @firestore.Document raise {
   validate_document_name(request.name)
   validate_mask(request.mask)
-  reject_get_consistency(request.consistency_selector)
   let state = self.branch(branch)
-  match state.documents.get(request.name) {
+  let mut transaction : TransactionState? = None
+  let documents = match request.consistency_selector {
+    @firestore.GetDocumentRequest_ConsistencySelector::NotSet => state.documents
+    @firestore.GetDocumentRequest_ConsistencySelector::ReadTime(read_time) => {
+      validate_read_time(read_time)
+      snapshot_at_read_time(state, read_time)
+    }
+    @firestore.GetDocumentRequest_ConsistencySelector::Transaction(token) => {
+      let (snapshot, active_transaction) = self.transaction_snapshot(
+        branch, token,
+      )
+      require_document_in_transaction_database(active_transaction, request.name)
+      transaction = Some(active_transaction)
+      snapshot
+    }
+  }
+  record_transaction_read(transaction, request.name)
+  match documents.get(request.name) {
     Some(document) => apply_read_mask(document, request.mask)
     None => raise not_found("document not found: " + request.name)
   }
@@ -199,6 +423,7 @@ pub fn DocumentStore::create_document(
   stored.create_time = Some(timestamp)
   stored.update_time = Some(timestamp)
   state.documents[name] = stored
+  record_document_revision(state, name, Some(stored), now_millis)
   apply_read_mask(stored, request.mask)
 }
 
@@ -276,6 +501,7 @@ fn update_document_in_state(
     None => Some(request_time)
   }
   state.documents[input.name] = clone_document(updated)
+  record_document_revision(state, input.name, Some(updated), now_millis)
   (updated, transform_results, changed)
 }
 
@@ -310,12 +536,16 @@ pub fn DocumentStore::delete_document(
   self : DocumentStore,
   branch : String,
   request : @firestore.DeleteDocumentRequest,
+  now_millis : Int64,
 ) -> Unit raise {
   validate_document_name(request.name)
   let state = self.branch(branch)
   let existing = state.documents.get(request.name)
   check_precondition(request.current_document, existing)
   state.documents.remove(request.name)
+  if existing is Some(_) {
+    record_document_revision(state, request.name, None, now_millis)
+  }
 }
 
 ///|
@@ -382,7 +612,6 @@ pub fn DocumentStore::list_documents(
 ) -> @firestore.ListDocumentsResponse raise {
   validate_parent_name(request.parent)
   validate_mask(request.mask)
-  reject_list_consistency(request.consistency_selector)
   if request.collection_id != "" {
     validate_collection_id(request.collection_id)
   }
@@ -402,6 +631,26 @@ pub fn DocumentStore::list_documents(
     raise invalid_argument("page_size must not be negative")
   }
   let state = self.branch(branch)
+  let mut transaction : TransactionState? = None
+  let documents = match request.consistency_selector {
+    @firestore.ListDocumentsRequest_ConsistencySelector::NotSet =>
+      state.documents
+    @firestore.ListDocumentsRequest_ConsistencySelector::ReadTime(read_time) => {
+      validate_read_time(read_time)
+      snapshot_at_read_time(state, read_time)
+    }
+    @firestore.ListDocumentsRequest_ConsistencySelector::Transaction(token) => {
+      let (snapshot, active_transaction) = self.transaction_snapshot(
+        branch, token,
+      )
+      require_transaction_database(
+        active_transaction,
+        database_name_of_document(request.parent),
+      )
+      transaction = Some(active_transaction)
+      snapshot
+    }
+  }
   let names : Array[String] = []
   let missing_names : Map[String, Bool] = Map([])
   let parent_prefix = request.parent + "/"
@@ -410,7 +659,7 @@ pub fn DocumentStore::list_documents(
   } else {
     parent_prefix + request.collection_id + "/"
   }
-  for name, _document in state.documents {
+  for name, _document in documents {
     if request.collection_id == "" {
       if name.has_prefix(parent_prefix) &&
         name.length() > parent_prefix.length() {
@@ -422,7 +671,7 @@ pub fn DocumentStore::list_documents(
         names.push(name)
       } else if request.show_missing && rest.length() > 0 {
         let missing_name = collection_prefix + first_path_segment(rest)
-        if state.documents.get(missing_name) is None {
+        if documents.get(missing_name) is None {
           add_missing_list_document(names, missing_names, missing_name)
         }
       }
@@ -447,7 +696,8 @@ pub fn DocumentStore::list_documents(
   let response : @firestore.ListDocumentsResponse = Default::default()
   for i in offset..<end {
     let name = names[i]
-    match state.documents.get(name) {
+    record_transaction_read(transaction, name)
+    match documents.get(name) {
       Some(document) =>
         response.documents.push(apply_read_mask(document, request.mask))
       None =>
@@ -473,11 +723,57 @@ pub fn DocumentStore::batch_get_documents(
 ) -> Array[@firestore.BatchGetDocumentsResponse] raise {
   validate_database_name(request.database)
   validate_mask(request.mask)
-  reject_batch_get_consistency(request.consistency_selector)
   let state = self.branch(branch)
+  let mut transaction : TransactionState? = None
+  let mut response_transaction = b""
+  let documents = match request.consistency_selector {
+    @firestore.BatchGetDocumentsRequest_ConsistencySelector::NotSet =>
+      state.documents
+    @firestore.BatchGetDocumentsRequest_ConsistencySelector::ReadTime(read_time) => {
+      validate_read_time(read_time)
+      snapshot_at_read_time(state, read_time)
+    }
+    @firestore.BatchGetDocumentsRequest_ConsistencySelector::Transaction(token) => {
+      let (snapshot, active_transaction) = self.transaction_snapshot(
+        branch, token,
+      )
+      require_transaction_database(active_transaction, request.database)
+      transaction = Some(active_transaction)
+      snapshot
+    }
+    @firestore.BatchGetDocumentsRequest_ConsistencySelector::NewTransaction(
+      options,
+    ) => {
+      let begin_options = match options.mode {
+        @firestore.TransactionOptions_Mode::NotSet => {
+          // BatchGetDocuments.new_transaction defaults to read-only, unlike
+          // BeginTransaction which defaults to read-write.
+          let read_only : @firestore.TransactionOptions_ReadOnly = Default::default()
+          let defaulted : @firestore.TransactionOptions = Default::default()
+          defaulted.mode = @firestore.TransactionOptions_Mode::ReadOnly(
+            read_only,
+          )
+          defaulted
+        }
+        _ => options
+      }
+      let begin_request : @firestore.BeginTransactionRequest = Default::default()
+      begin_request.database = request.database
+      begin_request.options = Some(begin_options)
+      let begun = self.begin_transaction(branch, begin_request, now_millis)
+      let active_transaction = self.require_transaction(
+        branch,
+        begun.transaction,
+      )
+      transaction = Some(active_transaction)
+      response_transaction = begun.transaction
+      active_transaction.snapshot_documents
+    }
+  }
   let read_time = timestamp_from_unix_millis(now_millis)
   let responses : Array[@firestore.BatchGetDocumentsResponse] = []
   let seen : Array[String] = []
+  let mut first_response = true
   for name in request.documents {
     validate_document_name(name)
     require_argument(
@@ -495,9 +791,14 @@ pub fn DocumentStore::batch_get_documents(
       continue
     }
     seen.push(name)
+    record_transaction_read(transaction, name)
     let response : @firestore.BatchGetDocumentsResponse = Default::default()
+    if first_response {
+      response.transaction = response_transaction
+      first_response = false
+    }
     response.read_time = Some(read_time)
-    match state.documents.get(name) {
+    match documents.get(name) {
       Some(document) =>
         response.result = @firestore.BatchGetDocumentsResponse_Result::Found(
           apply_read_mask(document, request.mask),
@@ -507,6 +808,12 @@ pub fn DocumentStore::batch_get_documents(
           name,
         )
     }
+    responses.push(response)
+  }
+  if responses.length() == 0 && response_transaction.length() > 0 {
+    let response : @firestore.BatchGetDocumentsResponse = Default::default()
+    response.transaction = response_transaction
+    response.read_time = Some(read_time)
     responses.push(response)
   }
   responses
@@ -560,6 +867,9 @@ pub fn DocumentStore::apply_write(
       let existing = state.documents.get(name)
       check_precondition(write.current_document, existing)
       state.documents.remove(name)
+      if existing is Some(_) {
+        record_document_revision(state, name, None, now_millis)
+      }
       write_result(None, [])
     }
     @firestore.Write_Operation::Transform(transform) => {
@@ -587,10 +897,17 @@ pub fn DocumentStore::apply_write(
             transform.field_transforms,
             request_time,
           )
-          if updated.fields != document.fields {
+          let changed = updated.fields != document.fields
+          if changed {
             updated.update_time = Some(request_time)
           }
           state.documents[transform.document] = clone_document(updated)
+          record_document_revision(
+            state,
+            transform.document,
+            Some(updated),
+            now_millis,
+          )
           write_result(updated.update_time, results)
         }
         None => raise not_found("document not found: " + transform.document)
@@ -622,9 +939,167 @@ fn validate_write_database(
 }
 
 ///|
-/// Apply a non-transactional Commit atomically. This exists in CORE-003
-/// because protobuf Write is the only public carrier for document transforms;
-/// transaction-aware Commit semantics remain CORE-005 scope.
+pub fn DocumentStore::begin_transaction(
+  self : DocumentStore,
+  branch : String,
+  request : @firestore.BeginTransactionRequest,
+  _now_millis : Int64,
+) -> @firestore.BeginTransactionResponse raise {
+  validate_database_name(request.database)
+  let state = self.branch(branch)
+  let mut mode = TransactionMode::ReadWrite
+  let mut snapshot_documents = clone_documents(state.documents)
+  match request.options {
+    None => ()
+    Some(options) =>
+      match options.mode {
+        @firestore.TransactionOptions_Mode::NotSet => ()
+        @firestore.TransactionOptions_Mode::ReadWrite(read_write) => {
+          match read_write.concurrency_mode {
+            @firestore.TransactionOptions_ConcurrencyMode::CONCURRENCY_MODE_UNSPECIFIED
+            | @firestore.TransactionOptions_ConcurrencyMode::OPTIMISTIC => ()
+            @firestore.TransactionOptions_ConcurrencyMode::PESSIMISTIC =>
+              raise @wire.StatusError(
+                @moonrpc.Status::Unimplemented,
+                "pessimistic transaction concurrency is outside CORE-005 scope",
+              )
+            _ => raise invalid_argument("unknown transaction concurrency mode")
+          }
+          ignore(read_write.retry_transaction)
+        }
+        @firestore.TransactionOptions_Mode::ReadOnly(read_only) => {
+          mode = TransactionMode::ReadOnly
+          match read_only.consistency_selector {
+            @firestore.TransactionOptions_ReadOnly_ConsistencySelector::NotSet =>
+              ()
+            @firestore.TransactionOptions_ReadOnly_ConsistencySelector::ReadTime(
+              read_time,
+            ) => {
+              validate_read_time(read_time)
+              snapshot_documents = snapshot_at_read_time(state, read_time)
+            }
+          }
+        }
+      }
+  }
+  self.next_transaction_id = self.next_transaction_id + 1
+  let token = new_transaction_token(self.next_transaction_id, branch)
+  let transaction = TransactionState::{
+    database: request.database,
+    branch,
+    mode,
+    snapshot_revision: state.revision,
+    snapshot_documents,
+    read_names: Map([]),
+    write_names: Map([]),
+    active: true,
+  }
+  self.transactions[transaction_key(token)] = transaction
+  let response : @firestore.BeginTransactionResponse = Default::default()
+  response.transaction = token
+  response
+}
+
+///|
+fn document_changed_since(
+  state : BranchDocuments,
+  name : String,
+  revision : Int64,
+) -> Bool {
+  match state.document_revisions.get(name) {
+    Some(document_revision) => document_revision > revision
+    None => false
+  }
+}
+
+///|
+fn transaction_has_conflict(
+  state : BranchDocuments,
+  transaction : TransactionState,
+) -> Bool {
+  for name, _ in transaction.read_names {
+    if document_changed_since(state, name, transaction.snapshot_revision) {
+      return true
+    }
+  }
+  for name, _ in transaction.write_names {
+    if document_changed_since(state, name, transaction.snapshot_revision) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn adopt_working_branch(
+  state : BranchDocuments,
+  working_state : BranchDocuments,
+) -> Unit {
+  state.documents = working_state.documents
+  state.next_auto_id = working_state.next_auto_id
+  state.revision = working_state.revision
+  state.document_revisions = working_state.document_revisions
+  state.history = working_state.history
+}
+
+///|
+fn DocumentStore::commit_transaction(
+  self : DocumentStore,
+  branch : String,
+  request : @firestore.CommitRequest,
+  now_millis : Int64,
+) -> @firestore.CommitResponse raise {
+  let transaction = self.require_transaction(branch, request.transaction)
+  require_transaction_database(transaction, request.database)
+  match transaction.mode {
+    TransactionMode::ReadWrite => ()
+    TransactionMode::ReadOnly =>
+      raise invalid_argument("read-only transactions cannot commit writes")
+  }
+  for write in request.writes {
+    validate_write_database(request.database, write)
+    let name = write_document_name(write)
+    require_argument(name != "", "write operation is required")
+    transaction.write_names[name] = true
+  }
+  let state = self.branch(branch)
+  if transaction_has_conflict(state, transaction) {
+    transaction.active = false
+    raise aborted(
+      "transaction aborted because a read or written document changed after the transaction snapshot",
+    )
+  }
+  transaction.active = false
+  let working_state = clone_branch(state)
+  let working = DocumentStore::new()
+  working.branches[branch] = working_state
+  let results : Array[@firestore.WriteResult] = []
+  for write in request.writes {
+    results.push(working.apply_write(branch, write, now_millis))
+  }
+  adopt_working_branch(state, working_state)
+  let response : @firestore.CommitResponse = Default::default()
+  response.write_results = results
+  response.commit_time = Some(timestamp_from_unix_millis(now_millis))
+  response
+}
+
+///|
+pub fn DocumentStore::rollback_transaction(
+  self : DocumentStore,
+  branch : String,
+  request : @firestore.RollbackRequest,
+) -> Unit raise {
+  validate_database_name(request.database)
+  let transaction = self.require_transaction(branch, request.transaction)
+  require_transaction_database(transaction, request.database)
+  transaction.active = false
+}
+
+///|
+/// Apply a non-transactional Commit atomically. Transactional Commit uses
+/// optimistic conflict detection against every document read or written after
+/// BeginTransaction.
 pub fn DocumentStore::commit_documents(
   self : DocumentStore,
   branch : String,
@@ -632,16 +1107,13 @@ pub fn DocumentStore::commit_documents(
   now_millis : Int64,
 ) -> @firestore.CommitResponse raise {
   validate_database_name(request.database)
+  if request.transaction.length() > 0 {
+    return self.commit_transaction(branch, request, now_millis)
+  }
   require_argument(
     request.writes.length() > 0,
     "CommitRequest.writes must not be empty",
   )
-  if request.transaction.length() > 0 {
-    raise @wire.StatusError(
-      @moonrpc.Status::Unimplemented,
-      "transactional Commit is implemented by CORE-005",
-    )
-  }
   let state = self.branch(branch)
   let working_state = clone_branch(state)
   let working = DocumentStore::new()
@@ -651,8 +1123,7 @@ pub fn DocumentStore::commit_documents(
     validate_write_database(request.database, write)
     results.push(working.apply_write(branch, write, now_millis))
   }
-  state.documents = working_state.documents
-  state.next_auto_id = working_state.next_auto_id
+  adopt_working_branch(state, working_state)
   let response : @firestore.CommitResponse = Default::default()
   response.write_results = results
   response.commit_time = Some(timestamp_from_unix_millis(now_millis))
@@ -676,6 +1147,12 @@ pub let batch_get_documents_path : String = "/google.firestore.v1.Firestore/Batc
 
 ///|
 pub let commit_path : String = "/google.firestore.v1.Firestore/Commit"
+
+///|
+pub let begin_transaction_path : String = "/google.firestore.v1.Firestore/BeginTransaction"
+
+///|
+pub let rollback_path : String = "/google.firestore.v1.Firestore/Rollback"
 
 ///|
 pub let list_documents_path : String = "/google.firestore.v1.Firestore/ListDocuments"
@@ -707,7 +1184,7 @@ pub fn dispatch_document_rpc(
     [encode_document(response)]
   } else if path == delete_document_path {
     let request = decode_delete_document_request(payload)
-    store.delete_document(branch, request)
+    store.delete_document(branch, request, now_millis)
     [b""]
   } else if path == batch_get_documents_path {
     let request = decode_batch_get_documents_request(payload)
@@ -721,6 +1198,14 @@ pub fn dispatch_document_rpc(
     let request = decode_commit_request(payload)
     let response = store.commit_documents(branch, request, now_millis)
     [encode_commit_response(response)]
+  } else if path == begin_transaction_path {
+    let request = decode_begin_transaction_request(payload)
+    let response = store.begin_transaction(branch, request, now_millis)
+    [encode_begin_transaction_response(response)]
+  } else if path == rollback_path {
+    let request = decode_rollback_request(payload)
+    store.rollback_transaction(branch, request)
+    [b""]
   } else if path == list_documents_path {
     let request = decode_list_documents_request(payload)
     let response = store.list_documents(branch, request)

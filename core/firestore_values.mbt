@@ -23,6 +23,11 @@ fn already_exists(message : String) -> @wire.StatusError {
 }
 
 ///|
+fn aborted(message : String) -> @wire.StatusError {
+  @wire.StatusError(@moonrpc.Status::Aborted, message)
+}
+
+///|
 fn require_argument(condition : Bool, message : String) -> Unit raise {
   if !condition {
     raise invalid_argument(message)
@@ -800,6 +805,31 @@ fn encode_commit_response(response : @firestore.CommitResponse) -> Bytes raise {
   let writer = @buffer.Buffer()
   @protobuf.Write::write(response, writer)
   writer.to_bytes()
+}
+
+///|
+fn encode_begin_transaction_response(
+  response : @firestore.BeginTransactionResponse,
+) -> Bytes raise {
+  let writer = @buffer.Buffer()
+  @protobuf.Write::write(response, writer)
+  writer.to_bytes()
+}
+
+///|
+fn decode_begin_transaction_request(
+  payload : Bytes,
+) -> @firestore.BeginTransactionRequest raise {
+  try @protobuf.BytesReader::from_bytes(payload) |> @protobuf.Read::read catch {
+    _ => raise invalid_argument("malformed BeginTransactionRequest protobuf")
+  }
+}
+
+///|
+fn decode_rollback_request(payload : Bytes) -> @firestore.RollbackRequest raise {
+  try @protobuf.BytesReader::from_bytes(payload) |> @protobuf.Read::read catch {
+    _ => raise invalid_argument("malformed RollbackRequest protobuf")
+  }
 }
 
 ///|

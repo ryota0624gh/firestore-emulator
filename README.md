@@ -78,9 +78,10 @@ each `x-emulator-branch` value, and forwards opaque protobuf message bytes over
 Unix domain sockets with length-prefixed framing. Workers are re-executions of
 the same binary and are restarted after abnormal exits. Firestore document
 dispatch for document CRUD, preconditions, update masks, transforms, BatchGet,
-ListDocuments, non-transactional Commit, and StructuredQuery RunQuery is
-implemented in the worker. Transaction, Listen, aggregation, and branch-control
-RPCs remain UNIMPLEMENTED until their respective CORE/BRANCH issues.
+ListDocuments, Commit, optimistic read-write/read-only transactions, and
+StructuredQuery RunQuery are implemented in the worker. Listen, aggregation,
+and branch-control RPCs remain UNIMPLEMENTED until their respective
+CORE/BRANCH issues.
 
 ## Feasibility gates (before committing to the architecture)
 
