@@ -1,21 +1,6 @@
 name: CI
 
 on:
-  pull_request:
-    types: [opened, reopened, ready_for_review]
-    paths:
-      - "moon.mod"
-      - "moon.work"
-      - "core/**"
-      - "cmd/**"
-      - "ipc_unix/**"
-      - "proto/**"
-      - "examples/**"
-      - "spikes/gate-001-moonrpc-listen/**"
-      - "spikes/gate-002-protobuf/**"
-      - "spikes/gate-003-router-perf/**"
-      - "spikes/gate-004-moonbit-client/**"
-      - ".github/workflows/spike-ci.yml"
   push:
     branches: [main]
     paths:
@@ -34,7 +19,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:

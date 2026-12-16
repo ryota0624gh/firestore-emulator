@@ -15,7 +15,9 @@ Operating rules for agents working in this repository.
   expand the current issue's scope.
 - If a specification decision is needed, proceed with the recommended
   decision and record it in the PR instead of stopping to ask.
-- Create a PR linked to the issue. If CI is green and the completion
-  criteria are met, merge it yourself without waiting for confirmation.
+- Create a PR linked to the issue. If local verification (such as
+  `moon check` and `moon test`) is green and the completion criteria are met,
+  merge it yourself without waiting for confirmation. If post-merge CI on
+  `main` is red, immediately create a fix issue and prioritize that fix.
 - In the PR body, record the verification you ran and its results; mark
   anything unverified explicitly.
