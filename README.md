@@ -98,6 +98,18 @@ still fully materialized before IPC delivery; the rationale and the incremental
 streaming design direction are recorded in
 [docs/runquery-streaming.md](docs/runquery-streaming.md).
 
+RunQuery supports the `read_time`, `transaction`, and `new_transaction`
+consistency selectors. `read_time` reads the branch MVCC history at the
+requested microsecond-aligned timestamp. Transactional queries read the
+transaction snapshot and report the transaction snapshot time as response
+`read_time`; `new_transaction` starts a transaction (defaulting to read-only)
+and returns it in a leading transaction-only response. Query conflict tracking
+treats every document matching the collection/filter/order-key shape as read
+and detects phantom writes by re-evaluating post-snapshot document revisions
+against that shape. Cursor position, offset, and limit are intentionally not
+part of the conflict shape, so those pagination forms conservatively use the
+same filter/order-key shape.
+
 ## Branch control API
 
 The emulator exposes an emulator-local unary gRPC service,

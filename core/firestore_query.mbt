@@ -1266,16 +1266,50 @@ fn projection_mask(
 }
 
 ///|
-fn reject_run_query_consistency(
-  selector : @firestore.RunQueryRequest_ConsistencySelector,
-) -> Unit raise {
-  match selector {
-    @firestore.RunQueryRequest_ConsistencySelector::NotSet => ()
-    _ =>
-      raise @wire.StatusError(
-        @moonrpc.Status::Unimplemented,
-        "RunQuery transaction and read_time consistency are outside CORE-004 scope",
-      )
+fn clone_structured_query(
+  query : @firestore.StructuredQuery,
+) -> @firestore.StructuredQuery raise {
+  let writer = @buffer.Buffer()
+  @protobuf.Write::write(query, writer)
+  let decoded : @firestore.StructuredQuery = @protobuf.BytesReader::from_bytes(
+      writer.to_bytes(),
+    )
+    |> @protobuf.Read::read
+  decoded
+}
+
+///|
+fn make_transaction_query_read(
+  parent : String,
+  selector : @firestore.StructuredQuery_CollectionSelector,
+  query : @firestore.StructuredQuery,
+  orders : Array[QueryOrderSpec],
+) -> TransactionQueryRead raise {
+  let selector_copy : @firestore.StructuredQuery_CollectionSelector = Default::default()
+  selector_copy.collection_id = selector.collection_id
+  selector_copy.all_descendants = selector.all_descendants
+  TransactionQueryRead::{
+    parent_parts: split_resource_name(parent),
+    selector: selector_copy,
+    query: clone_structured_query(query),
+    orders: orders.copy(),
+  }
+}
+
+///|
+fn run_query_new_transaction_options(
+  options : @firestore.TransactionOptions,
+) -> @firestore.TransactionOptions {
+  match options.mode {
+    @firestore.TransactionOptions_Mode::NotSet => {
+      // RunQuery.new_transaction defaults to read-only, unlike
+      // BeginTransaction which defaults to read-write.
+      let read_only : @firestore.TransactionOptions_ReadOnly = Default::default()
+      let defaulted : @firestore.TransactionOptions = Default::default()
+      defaulted.mode = @firestore.TransactionOptions_Mode::ReadOnly(read_only)
+      defaulted
+    }
+    _ => options
   }
 }
 
@@ -1288,7 +1322,6 @@ pub async fn DocumentStore::run_query(
 ) -> Array[@firestore.RunQueryResponse] {
   validate_parent_name(request.parent)
   let database_name = database_name_of_parent(request.parent)
-  reject_run_query_consistency(request.consistency_selector)
   if request.explain_options is Some(_) {
     raise @wire.StatusError(
       @moonrpc.Status::Unimplemented,
@@ -1368,9 +1401,43 @@ pub async fn DocumentStore::run_query(
   self.enforce_strict_composite_index(branch, selector, query, now_millis)
   let mask = projection_mask(query.select)
   let state = self.branch(branch)
+  let mut transaction : TransactionState? = None
+  let mut response_transaction = b""
+  let mut read_time = timestamp_from_unix_millis(now_millis)
+  let documents = match request.consistency_selector {
+    @firestore.RunQueryRequest_ConsistencySelector::NotSet => state.documents
+    @firestore.RunQueryRequest_ConsistencySelector::ReadTime(requested) => {
+      validate_read_time(state, requested)
+      read_time = requested
+      snapshot_at_read_time(state, requested)
+    }
+    @firestore.RunQueryRequest_ConsistencySelector::Transaction(token) => {
+      let (snapshot, active_transaction) = self.transaction_snapshot(
+        branch, token,
+      )
+      require_transaction_database(active_transaction, database_name)
+      transaction = Some(active_transaction)
+      read_time = active_transaction.snapshot_time
+      snapshot
+    }
+    @firestore.RunQueryRequest_ConsistencySelector::NewTransaction(options) => {
+      let begin_request : @firestore.BeginTransactionRequest = Default::default()
+      begin_request.database = database_name
+      begin_request.options = Some(run_query_new_transaction_options(options))
+      let begun = self.begin_transaction(branch, begin_request, now_millis)
+      let active_transaction = self.require_transaction(
+        branch,
+        begun.transaction,
+      )
+      transaction = Some(active_transaction)
+      response_transaction = begun.transaction
+      read_time = active_transaction.snapshot_time
+      active_transaction.snapshot_documents
+    }
+  }
   let parent_parts = split_resource_name(request.parent)
   let snapshot : Array[QuerySnapshotEntry] = []
-  for name, document in state.documents {
+  for name, document in documents {
     snapshot.push(QuerySnapshotEntry::{ name, document, })
   }
   let entries : Array[QueryEntry] = []
@@ -1396,9 +1463,24 @@ pub async fn DocumentStore::run_query(
       None => ()
     }
   }
+  match transaction {
+    Some(active_transaction) => {
+      active_transaction.query_reads.push(
+        make_transaction_query_read(request.parent, selector, query, orders),
+      )
+      for entry in entries {
+        active_transaction.read_names[entry.document.name] = true
+      }
+    }
+    None => ()
+  }
   entries.sort_by((left, right) => compare_query_entries(left, right, orders))
-  let read_time = timestamp_from_unix_millis(now_millis)
   let responses : Array[@firestore.RunQueryResponse] = []
+  if response_transaction.length() > 0 {
+    let first : @firestore.RunQueryResponse = Default::default()
+    first.transaction = response_transaction
+    responses.push(first)
+  }
   let mut skipped = 0
   let mut emitted = 0
   for entry in entries {
@@ -1426,7 +1508,7 @@ pub async fn DocumentStore::run_query(
       @async.sleep(0)
     }
   }
-  if responses.length() == 0 {
+  if emitted == 0 {
     let response : @firestore.RunQueryResponse = Default::default()
     response.read_time = Some(read_time)
     responses.push(response)
