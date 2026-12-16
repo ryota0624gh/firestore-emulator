@@ -23,6 +23,8 @@ priv struct BranchDocuments {
   mut next_transaction_id : Int64
   mut operation_log : Array[OperationLogEntry]
   mut replaying_operation_log : Bool
+  mut fault_rng_state : Int64
+  mut fault_hits : Array[Int64]
   rpc_lock : @async.Mutex
 }
 
@@ -49,14 +51,23 @@ pub struct DocumentStore {
   priv branches : Map[String, BranchDocuments]
   priv transactions : Map[String, TransactionState]
   priv mut main_frozen : Bool
+  priv fault_rules : Array[FaultRule]
 }
 
 ///|
 pub fn DocumentStore::new() -> DocumentStore {
+  DocumentStore::new_with_fault_rules([])
+}
+
+///|
+pub fn DocumentStore::new_with_fault_rules(
+  fault_rules : Array[FaultRule],
+) -> DocumentStore {
   DocumentStore::{
     branches: Map([]),
     transactions: Map([]),
     main_frozen: false,
+    fault_rules,
   }
 }
 
@@ -82,6 +93,8 @@ fn DocumentStore::branch(
           next_transaction_id: 0L,
           operation_log: [],
           replaying_operation_log: false,
+          fault_rng_state: fault_initial_rng_state(branch),
+          fault_hits: fault_initial_hits(self.fault_rules.length()),
           rpc_lock: @async.Mutex::Mutex(),
         }
       } else {
@@ -102,6 +115,8 @@ fn DocumentStore::branch(
           next_transaction_id: 0L,
           operation_log: [],
           replaying_operation_log: false,
+          fault_rng_state: fault_initial_rng_state(branch),
+          fault_hits: fault_initial_hits(self.fault_rules.length()),
           rpc_lock: @async.Mutex::Mutex(),
         }
       }
@@ -163,6 +178,8 @@ fn clone_branch(state : BranchDocuments) -> BranchDocuments {
     next_transaction_id: state.next_transaction_id,
     operation_log: state.operation_log,
     replaying_operation_log: false,
+    fault_rng_state: state.fault_rng_state,
+    fault_hits: state.fault_hits.copy(),
     rpc_lock: @async.Mutex::Mutex(),
   }
 }
@@ -1252,6 +1269,8 @@ fn adopt_working_branch(
   state.rng_state = working_state.rng_state
   state.clock_millis = working_state.clock_millis
   state.next_transaction_id = working_state.next_transaction_id
+  state.fault_rng_state = working_state.fault_rng_state
+  state.fault_hits = working_state.fault_hits
 }
 
 ///|

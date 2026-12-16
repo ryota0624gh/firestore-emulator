@@ -10,6 +10,7 @@ pub(all) enum Mode {
   Branch001Smoke
   Branch002Smoke
   Sim001Smoke
+  Fault001Smoke
 }
 
 ///|
@@ -21,6 +22,7 @@ pub(all) struct LaunchConfig {
   workers : Int32
   socket_dir : String
   worker_socket_path : String?
+  fault_scenario : String
 }
 
 ///|
@@ -29,7 +31,7 @@ pub fn usage() -> String {
     #|usage: firestore-emulator <mode> [options]
     #|
     #|modes:
-    #|  router [--listen host:port] [--workers n] [--socket-dir dir]
+    #|  router [--listen host:port] [--workers n] [--socket-dir dir] [--fault-scenario file]
     #|      start as the router process and supervise the worker pool
     #|  worker <worker-id> [unix-socket-path]
     #|      start as a worker process (normally re-executed by the router)
@@ -58,6 +60,7 @@ fn router_config(
   listen_addr : String,
   workers : Int32,
   socket_dir : String,
+  fault_scenario : String,
 ) -> LaunchConfig {
   LaunchConfig::{
     mode: Router,
@@ -66,6 +69,7 @@ fn router_config(
     workers,
     socket_dir,
     worker_socket_path: None,
+    fault_scenario,
   }
 }
 
@@ -86,10 +90,14 @@ fn parse_router_args(args : Array[String]) -> LaunchConfig raise {
   let mut listen_addr = "127.0.0.1:8080"
   let mut workers = 0
   let mut socket_dir = ""
+  let mut fault_scenario = ""
   let mut index = 1
   while index < args.length() {
     let name = args[index]
-    if name != "--listen" && name != "--workers" && name != "--socket-dir" {
+    if name != "--listen" &&
+      name != "--workers" &&
+      name != "--socket-dir" &&
+      name != "--fault-scenario" {
       raise Failure::Failure("unknown router option: \{name}")
     }
     let value = option_value(args, index, name)
@@ -97,12 +105,14 @@ fn parse_router_args(args : Array[String]) -> LaunchConfig raise {
       listen_addr = value
     } else if name == "--workers" {
       workers = parse_nonnegative(value, "workers")
-    } else {
+    } else if name == "--socket-dir" {
       socket_dir = value
+    } else {
+      fault_scenario = value
     }
     index += 2
   }
-  router_config(listen_addr, workers, socket_dir)
+  router_config(listen_addr, workers, socket_dir, fault_scenario)
 }
 
 ///|
@@ -121,6 +131,7 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         worker_socket_path: Some(
           "/tmp/firestore-emulator-worker-\{worker_id}.sock",
         ),
+        fault_scenario: "",
       }
     ["worker", worker_id, socket_path] =>
       LaunchConfig::{
@@ -130,6 +141,17 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         workers: 0,
         socket_dir: "",
         worker_socket_path: Some(socket_path),
+        fault_scenario: "",
+      }
+    ["worker", worker_id, socket_path, fault_scenario] =>
+      LaunchConfig::{
+        mode: Worker,
+        worker_id: Some(parse_worker_id(worker_id)),
+        listen_addr: "",
+        workers: 0,
+        socket_dir: "",
+        worker_socket_path: Some(socket_path),
+        fault_scenario,
       }
     ["core002-smoke", listen_addr, socket_dir] =>
       LaunchConfig::{
@@ -139,6 +161,7 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         workers: 0,
         socket_dir,
         worker_socket_path: None,
+        fault_scenario: "",
       }
     ["core003-smoke", listen_addr] =>
       LaunchConfig::{
@@ -148,6 +171,7 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         workers: 0,
         socket_dir: "",
         worker_socket_path: None,
+        fault_scenario: "",
       }
     ["core004-smoke", listen_addr] =>
       LaunchConfig::{
@@ -157,6 +181,7 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         workers: 0,
         socket_dir: "",
         worker_socket_path: None,
+        fault_scenario: "",
       }
     ["core005-smoke", listen_addr] =>
       LaunchConfig::{
@@ -166,6 +191,7 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         workers: 0,
         socket_dir: "",
         worker_socket_path: None,
+        fault_scenario: "",
       }
     ["branch001-smoke", listen_addr] =>
       LaunchConfig::{
@@ -175,6 +201,7 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         workers: 0,
         socket_dir: "",
         worker_socket_path: None,
+        fault_scenario: "",
       }
     ["branch002-smoke", listen_addr] =>
       LaunchConfig::{
@@ -193,6 +220,17 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         workers: 0,
         socket_dir: "",
         worker_socket_path: None,
+        fault_scenario: "",
+      }
+    ["fault001-smoke", listen_addr] =>
+      LaunchConfig::{
+        mode: Fault001Smoke,
+        worker_id: None,
+        listen_addr,
+        workers: 0,
+        socket_dir: "",
+        worker_socket_path: None,
+        fault_scenario: "",
       }
     _ => raise Failure::Failure("expected 'router' or 'worker <worker-id>'")
   }
@@ -213,5 +251,6 @@ pub fn LaunchConfig::describe(self : LaunchConfig) -> String {
     Branch001Smoke => "mode=branch001-smoke listen=\{self.listen_addr}"
     Branch002Smoke => "mode=branch002-smoke listen=\{self.listen_addr}"
     Sim001Smoke => "mode=sim001-smoke listen=\{self.listen_addr}"
+    Fault001Smoke => "mode=fault001-smoke listen=\{self.listen_addr}"
   }
 }

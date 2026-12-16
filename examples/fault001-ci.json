@@ -1,0 +1,34 @@
+{
+  "rules": [
+    {
+      "branch": "fault001-e2e",
+      "rpc": "GetDocument",
+      "collection": "missing",
+      "first": 1,
+      "action": "unavailable",
+      "message": "first get unavailable"
+    },
+    {
+      "branch": "fault001-e2e",
+      "rpc": "Commit",
+      "documentPath": "writes/commit-item",
+      "first": 1,
+      "action": "failAfterCommit",
+      "message": "commit lost after apply"
+    },
+    {
+      "branch": "fault001-delay",
+      "rpc": "CreateDocument",
+      "collection": "delayed",
+      "first": 1,
+      "action": "virtualDelay",
+      "delayMs": 20
+    },
+    {
+      "branch": "fault001-disconnect",
+      "rpc": "GetDocument",
+      "first": 1,
+      "action": "disconnect"
+    }
+  ]
+}
