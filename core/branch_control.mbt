@@ -40,6 +40,259 @@ pub fn branch_control_path(path : String) -> Bool {
 }
 
 ///|
+/// Branch-scoped fault rule wire shape. Field names mirror the FAULT-001 JSON
+/// object schema; probability is a wrapper so proto3 can distinguish an omitted
+/// value (the JSON default, 1.0) from an explicit zero.
+#derive(Eq, Debug)
+pub(all) struct BranchFaultRule {
+  mut branch : String
+  mut rpc : String
+  mut collection : String
+  mut document_path : String
+  mut first : Int32
+  mut every : Int32
+  mut probability : @wellknown.DoubleValue?
+  mut action : String
+  mut delay_millis : Int32
+  mut message : String
+}
+
+///|
+pub impl Default for BranchFaultRule with fn default() -> BranchFaultRule {
+  BranchFaultRule::{
+    branch: "",
+    rpc: "",
+    collection: "",
+    document_path: "",
+    first: 0,
+    every: 0,
+    probability: None,
+    action: "",
+    delay_millis: 0,
+    message: "injected fault",
+  }
+}
+
+///|
+pub impl @protobuf.Sized for BranchFaultRule with fn size_of(
+  self : BranchFaultRule,
+) {
+  let mut size = 0U
+  if self.branch != "" {
+    size += @protobuf.size_of_length_delimited_field(
+      1U,
+      @protobuf.size_of(self.branch),
+    )
+  }
+  if self.rpc != "" {
+    size += @protobuf.size_of_length_delimited_field(
+      2U,
+      @protobuf.size_of(self.rpc),
+    )
+  }
+  if self.collection != "" {
+    size += @protobuf.size_of_length_delimited_field(
+      3U,
+      @protobuf.size_of(self.collection),
+    )
+  }
+  if self.document_path != "" {
+    size += @protobuf.size_of_length_delimited_field(
+      4U,
+      @protobuf.size_of(self.document_path),
+    )
+  }
+  if self.first != 0 {
+    size += @protobuf.size_of_field(5U, @protobuf.size_of(self.first))
+  }
+  if self.every != 0 {
+    size += @protobuf.size_of_field(6U, @protobuf.size_of(self.every))
+  }
+  if self.probability is Some(value) {
+    size += @protobuf.size_of_length_delimited_field(
+      7U,
+      @protobuf.size_of(value),
+    )
+  }
+  if self.action != "" {
+    size += @protobuf.size_of_length_delimited_field(
+      8U,
+      @protobuf.size_of(self.action),
+    )
+  }
+  if self.delay_millis != 0 {
+    size += @protobuf.size_of_field(9U, @protobuf.size_of(self.delay_millis))
+  }
+  if self.message != "" {
+    size += @protobuf.size_of_length_delimited_field(
+      10U,
+      @protobuf.size_of(self.message),
+    )
+  }
+  size
+}
+
+///|
+pub impl @protobuf.Read for BranchFaultRule with fn read_with_limit(
+  reader : @protobuf.LimitedReader[&@protobuf.Reader],
+) -> BranchFaultRule raise {
+  let msg : BranchFaultRule = Default::default()
+  while (reader |> @protobuf.read_next_message_field())
+        is Some((field_number, wire)) {
+    match (field_number, wire) {
+      (1, _) => msg.branch = reader |> @protobuf.read_string()
+      (2, _) => msg.rpc = reader |> @protobuf.read_string()
+      (3, _) => msg.collection = reader |> @protobuf.read_string()
+      (4, _) => msg.document_path = reader |> @protobuf.read_string()
+      (5, _) => msg.first = reader |> @protobuf.read_int32()
+      (6, _) => msg.every = reader |> @protobuf.read_int32()
+      (7, @protobuf.WIRE_TYPE_LENGTH_DELIMITED) =>
+        msg.probability = Some(
+          (reader |> @protobuf.read_message() : @wellknown.DoubleValue),
+        )
+      (8, _) => msg.action = reader |> @protobuf.read_string()
+      (9, _) => msg.delay_millis = reader |> @protobuf.read_int32()
+      (10, _) => msg.message = reader |> @protobuf.read_string()
+      _ => reader |> @protobuf.skip_message_field_by_number(field_number, wire)
+    }
+  }
+  msg
+}
+
+///|
+pub impl @protobuf.Write for BranchFaultRule with fn write(
+  self : BranchFaultRule,
+  writer : &@protobuf.Writer,
+) -> Unit raise {
+  if self.branch != "" {
+    writer |> @protobuf.write_varint(10UL)
+    writer |> @protobuf.write_string(self.branch)
+  }
+  if self.rpc != "" {
+    writer |> @protobuf.write_varint(18UL)
+    writer |> @protobuf.write_string(self.rpc)
+  }
+  if self.collection != "" {
+    writer |> @protobuf.write_varint(26UL)
+    writer |> @protobuf.write_string(self.collection)
+  }
+  if self.document_path != "" {
+    writer |> @protobuf.write_varint(34UL)
+    writer |> @protobuf.write_string(self.document_path)
+  }
+  if self.first != 0 {
+    writer |> @protobuf.write_varint(40UL)
+    writer |> @protobuf.write_int32(self.first)
+  }
+  if self.every != 0 {
+    writer |> @protobuf.write_varint(48UL)
+    writer |> @protobuf.write_int32(self.every)
+  }
+  if self.probability is Some(value) {
+    writer |> @protobuf.write_varint(58UL)
+    writer |> @protobuf.write_message(value)
+  }
+  if self.action != "" {
+    writer |> @protobuf.write_varint(66UL)
+    writer |> @protobuf.write_string(self.action)
+  }
+  if self.delay_millis != 0 {
+    writer |> @protobuf.write_varint(72UL)
+    writer |> @protobuf.write_int32(self.delay_millis)
+  }
+  if self.message != "" {
+    writer |> @protobuf.write_varint(82UL)
+    writer |> @protobuf.write_string(self.message)
+  }
+}
+
+///|
+fn clone_branch_fault_rule(rule : BranchFaultRule) -> BranchFaultRule {
+  let probability = match rule.probability {
+    Some(value) => {
+      let copied : @wellknown.DoubleValue = Default::default()
+      copied.value = value.value
+      Some(copied)
+    }
+    None => None
+  }
+  BranchFaultRule::{
+    branch: rule.branch,
+    rpc: rule.rpc,
+    collection: rule.collection,
+    document_path: rule.document_path,
+    first: rule.first,
+    every: rule.every,
+    probability,
+    action: rule.action,
+    delay_millis: rule.delay_millis,
+    message: rule.message,
+  }
+}
+
+///|
+fn copy_branch_fault_rules(
+  values : Array[BranchFaultRule],
+) -> Array[BranchFaultRule] {
+  let copied : Array[BranchFaultRule] = []
+  for value in values {
+    copied.push(clone_branch_fault_rule(value))
+  }
+  copied
+}
+
+///|
+fn invalid_branch_fault_rule(message : String) -> @wire.StatusError {
+  invalid_argument("invalid branch fault rule: " + message)
+}
+
+///|
+/// Convert wire rules into FAULT-001 rules owned by one branch. The ownership
+/// scope is authoritative: rules are evaluated only while executing that
+/// branch. A branch selector inside the object must therefore be empty, `*`,
+/// or the owning branch ID; contradictory selectors are rejected instead of
+/// silently becoming inert.
+fn parse_branch_fault_rules(
+  branch : String,
+  wire_rules : Array[BranchFaultRule],
+) -> Array[FaultRule] raise {
+  let rules : Array[FaultRule] = []
+  for wire_rule in wire_rules {
+    require_argument(
+      fault_wildcard(wire_rule.branch) || wire_rule.branch == branch,
+      "fault rule branch selector conflicts with the owning branch: " +
+      wire_rule.branch,
+    )
+    let action = parse_fault_action(wire_rule.action) catch {
+      Failure::Failure(message) => raise invalid_branch_fault_rule(message)
+      error => raise error
+    }
+    let probability = match wire_rule.probability {
+      Some(value) => value.value
+      None => 1.0
+    }
+    let rule = FaultRule::{
+      branch: wire_rule.branch,
+      rpc: wire_rule.rpc,
+      collection: wire_rule.collection,
+      document_path: wire_rule.document_path,
+      first: wire_rule.first,
+      every: wire_rule.every,
+      probability,
+      action,
+      delay_millis: wire_rule.delay_millis,
+      message: wire_rule.message,
+    }
+    validate_fault_rule(rule) catch {
+      Failure::Failure(message) => raise invalid_branch_fault_rule(message)
+      error => raise error
+    }
+    rules.push(rule)
+  }
+  rules
+}
+
+///|
 /// Wire shape of both CreateBranchRequest and Branch. The response uses the
 /// same first five fields plus server-populated lifecycle metadata.
 #derive(Eq, Debug)
@@ -47,7 +300,7 @@ pub(all) struct BranchInfo {
   mut branch_id : String
   mut parent_branch : String
   mut seed : Int64
-  mut fault_rules : Array[String]
+  mut fault_rules : Array[BranchFaultRule]
   mut idle_ttl_seconds : Int64
   mut created_at_unix_ms : Int64
   mut last_accessed_at_unix_ms : Int64
@@ -69,21 +322,12 @@ pub impl Default for BranchInfo with fn default() -> BranchInfo {
 }
 
 ///|
-fn copy_strings(values : Array[String]) -> Array[String] {
-  let copied : Array[String] = []
-  for value in values {
-    copied.push(value)
-  }
-  copied
-}
-
-///|
 pub fn clone_branch_info(info : BranchInfo) -> BranchInfo {
   BranchInfo::{
     branch_id: info.branch_id,
     parent_branch: info.parent_branch,
     seed: info.seed,
-    fault_rules: copy_strings(info.fault_rules),
+    fault_rules: copy_branch_fault_rules(info.fault_rules),
     idle_ttl_seconds: info.idle_ttl_seconds,
     created_at_unix_ms: info.created_at_unix_ms,
     last_accessed_at_unix_ms: info.last_accessed_at_unix_ms,
@@ -150,7 +394,10 @@ pub impl @protobuf.Read for BranchInfo with fn read_with_limit(
       (1, _) => msg.branch_id = reader |> @protobuf.read_string()
       (2, _) => msg.parent_branch = reader |> @protobuf.read_string()
       (3, _) => msg.seed = reader |> @protobuf.read_int64()
-      (4, _) => msg.fault_rules.push(reader |> @protobuf.read_string())
+      (4, @protobuf.WIRE_TYPE_LENGTH_DELIMITED) =>
+        msg.fault_rules.push(
+          (reader |> @protobuf.read_message() : BranchFaultRule),
+        )
       (5, _) => msg.idle_ttl_seconds = reader |> @protobuf.read_int64()
       (6, _) => msg.created_at_unix_ms = reader |> @protobuf.read_int64()
       (7, _) => msg.last_accessed_at_unix_ms = reader |> @protobuf.read_int64()
@@ -180,7 +427,7 @@ pub impl @protobuf.Write for BranchInfo with fn write(
   }
   for rule in self.fault_rules {
     writer |> @protobuf.write_varint(34UL)
-    writer |> @protobuf.write_string(rule)
+    writer |> @protobuf.write_message(rule)
   }
   if self.idle_ttl_seconds != 0L {
     writer |> @protobuf.write_varint(40UL)
@@ -385,7 +632,12 @@ pub fn dispatch_branch_control_rpc(
     } else {
       request.parent_branch
     }
-    store.create_branch(branch, parent, request.seed)
+    store.create_branch_with_fault_rules(
+      branch,
+      parent,
+      request.seed,
+      parse_branch_fault_rules(branch, request.fault_rules),
+    )
     [b""]
   } else if path == delete_branch_path {
     let request : BranchKey = decode_control_message(payload)
@@ -409,7 +661,12 @@ pub fn dispatch_branch_control_rpc(
       internal.branch_id == branch,
       "control RPC branch target does not match the reset branch_id",
     )
-    store.reset_branch(branch, internal.parent_branch, internal.seed)
+    store.reset_branch_with_fault_rules(
+      branch,
+      internal.parent_branch,
+      internal.seed,
+      parse_branch_fault_rules(branch, internal.fault_rules),
+    )
     [b""]
   } else if path == set_production_profile_path {
     let request : ProductionProfile = decode_control_message(payload)

@@ -177,11 +177,29 @@ pub fn BranchAffinity::release(Self, String) -> Unit
 pub fn BranchAffinity::worker_count(Self) -> Int32
 
 #derive(Eq, @debug.Debug)
+pub(all) struct BranchFaultRule {
+  mut branch : String
+  mut rpc : String
+  mut collection : String
+  mut document_path : String
+  mut first : Int32
+  mut every : Int32
+  mut probability : @moonbitlang/protobuf/google/protobuf.DoubleValue?
+  mut action : String
+  mut delay_millis : Int32
+  mut message : String
+}
+pub impl Default for BranchFaultRule
+pub impl @moonbitlang/protobuf.Read for BranchFaultRule
+pub impl @moonbitlang/protobuf.Sized for BranchFaultRule
+pub impl @moonbitlang/protobuf.Write for BranchFaultRule
+
+#derive(Eq, @debug.Debug)
 pub(all) struct BranchInfo {
   mut branch_id : String
   mut parent_branch : String
   mut seed : Int64
-  mut fault_rules : Array[String]
+  mut fault_rules : Array[BranchFaultRule]
   mut idle_ttl_seconds : Int64
   mut created_at_unix_ms : Int64
   mut last_accessed_at_unix_ms : Int64
@@ -218,6 +236,7 @@ pub fn DocumentStore::begin_transaction(Self, String, @v1.BeginTransactionReques
 pub fn DocumentStore::branch_clock_millis(Self, String) -> Int64
 pub fn DocumentStore::commit_documents(Self, String, @v1.CommitRequest, Int64) -> @v1.CommitResponse raise
 pub fn DocumentStore::create_branch(Self, String, String, Int64) -> Unit raise
+pub fn DocumentStore::create_branch_with_fault_rules(Self, String, String, Int64, Array[FaultRule]) -> Unit raise
 pub fn DocumentStore::create_document(Self, String, @v1.CreateDocumentRequest, Int64) -> @v1.Document raise
 pub fn DocumentStore::delete_branch(Self, String) -> Unit raise
 pub fn DocumentStore::delete_document(Self, String, @v1.DeleteDocumentRequest, Int64) -> Unit raise
@@ -232,6 +251,7 @@ pub fn DocumentStore::new_with_fault_rules(Array[FaultRule]) -> Self
 pub fn DocumentStore::operation_log(Self, String) -> OperationLog
 pub async fn DocumentStore::replay_operation_log(Self, OperationLog) -> Array[OperationLogEntry]
 pub fn DocumentStore::reset_branch(Self, String, String, Int64) -> Unit raise
+pub fn DocumentStore::reset_branch_with_fault_rules(Self, String, String, Int64, Array[FaultRule]) -> Unit raise
 pub fn DocumentStore::rollback_transaction(Self, String, @v1.RollbackRequest) -> Unit raise
 pub async fn DocumentStore::run_query(Self, String, @v1.RunQueryRequest, Int64) -> Array[@v1.RunQueryResponse]
 pub fn DocumentStore::set_production_strict(Self, Bool) -> Unit
