@@ -1,6 +1,7 @@
 _build/
 .mooncakes/
 .repos/
+/.tools/
 spikes/gate-002-protobuf/.tools/
 
 __pycache__/

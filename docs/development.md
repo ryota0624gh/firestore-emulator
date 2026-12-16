@@ -10,6 +10,21 @@ moon build --target native
 moon test
 ```
 
+## Firestore protobuf generation
+
+The generated MoonBit protobuf module lives in `proto/firestore_v1_proto` and
+is a workspace member. It is generated code; do not edit or reformat it by
+hand. Regenerate it with the pinned toolchain and inputs:
+
+```sh
+scripts/setup-firestore-proto-tools.sh
+scripts/generate-firestore-proto.sh
+scripts/check-firestore-proto.sh
+```
+
+`check-firestore-proto.sh` regenerates the module into a temporary directory
+and compares it with the committed output.
+
 The single binary entry point is `cmd/firestore-emulator`:
 
 ```sh
@@ -32,6 +47,10 @@ and lifecycle boundaries:
   injection, seed import/export, strict profile, and listen/write streams.
 - `tests/smoke`: end-to-end smoke clients and their whitebox test helpers.
   This test-only package is not part of the production executable.
+- `proto/firestore_v1_proto`: generated Firestore protobuf module.
+- `spikes`: historical feasibility-gate artifacts. `spikes/moon.mod` makes
+  the directory a separate module outside the production workspace, so the
+  root build and test commands do not include spike packages.
 
 Package dependencies are one-way: `emulator/router` depends on the lower
 implementation packages, while `emulator/store` depends on `emulator/ipc` and

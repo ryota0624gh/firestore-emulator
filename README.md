@@ -95,7 +95,9 @@ moon build --target native
 moon test
 ```
 
-The single binary entry point is `cmd/firestore-emulator`. See
-[docs/development.md](docs/development.md) for implementation details and
-[docs/decisions.md](docs/decisions.md) for the architectural decisions behind
-them. Operating rules for coding agents are in [AGENTS.md](AGENTS.md).
+The single binary entry point is `cmd/firestore-emulator`. Generated Firestore
+protobuf code lives in `proto/firestore_v1_proto`. See
+[docs/development.md](docs/development.md) for implementation details and the
+regeneration procedure, and [docs/decisions.md](docs/decisions.md) for the
+architectural decisions behind them. Operating rules for coding agents are in
+[AGENTS.md](AGENTS.md).

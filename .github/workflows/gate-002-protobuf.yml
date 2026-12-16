@@ -1,15 +1,19 @@
-name: Protobuf generation spike
+name: Firestore protobuf generation
 
 on:
   push:
     branches: [main]
     paths:
-      - 'spikes/gate-002-protobuf/**'
+      - 'proto/firestore_v1_proto/**'
+      - 'scripts/firestore-proto-tool-versions.env'
+      - 'scripts/setup-firestore-proto-tools.sh'
+      - 'scripts/generate-firestore-proto.sh'
+      - 'scripts/check-firestore-proto.sh'
       - '.github/workflows/gate-002-protobuf.yml'
   workflow_dispatch:
 
 concurrency:
-  group: gate-002-protobuf-${{ github.ref }}
+  group: firestore-protobuf-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -19,7 +23,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install pinned tools
-        run: spikes/gate-002-protobuf/scripts/setup.sh
+        run: scripts/setup-firestore-proto-tools.sh
 
-      - name: Check generation, compilation, and round-trip tests
-        run: spikes/gate-002-protobuf/scripts/check.sh
+      - name: Check generated output is reproducible
+        run: scripts/check-firestore-proto.sh
