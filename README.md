@@ -163,7 +163,9 @@ collection shape as read and conservatively ignores page boundaries and ordering
 for phantom conflict detection: a post-snapshot create, update, or delete that
 could affect that scanned shape aborts Commit. BatchGetDocuments and
 GetDocument track their explicitly requested document names, including missing
-reads.
+reads. BatchGetDocuments response `read_time` is the requested timestamp for a
+direct `read_time` read and the transaction snapshot time for a transactional
+read; strong reads use the RPC's virtual-clock time.
 
 ## Branch control API
 

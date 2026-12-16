@@ -1510,7 +1510,9 @@ pub async fn DocumentStore::run_query(
     }
     @firestore.RunQueryRequest_ConsistencySelector::Transaction(token) => {
       let (snapshot, active_transaction) = self.transaction_snapshot(
-        branch, token,
+        branch,
+        token,
+        Some(now_millis),
       )
       require_transaction_database(active_transaction, database_name)
       transaction = Some(active_transaction)
@@ -1525,6 +1527,7 @@ pub async fn DocumentStore::run_query(
       let (snapshot, active_transaction) = self.transaction_snapshot(
         branch,
         begun.transaction,
+        Some(now_millis),
       )
       transaction = Some(active_transaction)
       response_transaction = begun.transaction

@@ -1371,12 +1371,17 @@ fn DocumentStore::transaction_snapshot(
   self : DocumentStore,
   branch : String,
   transaction_bytes : Bytes,
+  read_millis : Int64?,
 ) -> (Map[String, @firestore.Document], TransactionState) raise {
   let transaction = self.require_transaction(branch, transaction_bytes)
   if !transaction.snapshot_initialized {
     let state = self.branch(branch)
+    let snapshot_millis = match read_millis {
+      Some(value) => value
+      None => state.clock_millis
+    }
     transaction.snapshot_revision = state.revision
-    transaction.snapshot_time = timestamp_from_unix_millis(state.clock_millis)
+    transaction.snapshot_time = timestamp_from_unix_millis(snapshot_millis)
     transaction.snapshot_documents = share_documents(state.documents)
     transaction.snapshot_initialized = true
   }
@@ -1423,7 +1428,9 @@ pub fn DocumentStore::get_document(
     }
     @firestore.GetDocumentRequest_ConsistencySelector::Transaction(token) => {
       let (snapshot, active_transaction) = self.transaction_snapshot(
-        branch, token,
+        branch,
+        token,
+        None,
       )
       require_document_in_transaction_database(active_transaction, request.name)
       transaction = Some(active_transaction)
@@ -1715,7 +1722,9 @@ pub fn DocumentStore::list_documents(
     }
     @firestore.ListDocumentsRequest_ConsistencySelector::Transaction(token) => {
       let (snapshot, active_transaction) = self.transaction_snapshot(
-        branch, token,
+        branch,
+        token,
+        None,
       )
       require_transaction_database(
         active_transaction,
@@ -1809,19 +1818,24 @@ pub fn DocumentStore::batch_get_documents(
   let state = self.branch(branch)
   let mut transaction : TransactionState? = None
   let mut response_transaction = b""
+  let mut response_read_time = timestamp_from_unix_millis(now_millis)
   let documents = match request.consistency_selector {
     @firestore.BatchGetDocumentsRequest_ConsistencySelector::NotSet =>
       state.documents
     @firestore.BatchGetDocumentsRequest_ConsistencySelector::ReadTime(read_time) => {
       validate_read_time(state, read_time)
+      response_read_time = read_time
       snapshot_at_read_time(state, read_time)
     }
     @firestore.BatchGetDocumentsRequest_ConsistencySelector::Transaction(token) => {
       let (snapshot, active_transaction) = self.transaction_snapshot(
-        branch, token,
+        branch,
+        token,
+        Some(now_millis),
       )
       require_transaction_database(active_transaction, request.database)
       transaction = Some(active_transaction)
+      response_read_time = active_transaction.snapshot_time
       snapshot
     }
     @firestore.BatchGetDocumentsRequest_ConsistencySelector::NewTransaction(
@@ -1847,13 +1861,14 @@ pub fn DocumentStore::batch_get_documents(
       let (snapshot, active_transaction) = self.transaction_snapshot(
         branch,
         begun.transaction,
+        Some(now_millis),
       )
       transaction = Some(active_transaction)
       response_transaction = begun.transaction
+      response_read_time = active_transaction.snapshot_time
       snapshot
     }
   }
-  let read_time = timestamp_from_unix_millis(now_millis)
   let responses : Array[@firestore.BatchGetDocumentsResponse] = []
   let seen : Array[String] = []
   let mut first_response = true
@@ -1880,7 +1895,7 @@ pub fn DocumentStore::batch_get_documents(
       response.transaction = response_transaction
       first_response = false
     }
-    response.read_time = Some(read_time)
+    response.read_time = Some(response_read_time)
     match documents.get(name) {
       Some(document) =>
         response.result = @firestore.BatchGetDocumentsResponse_Result::Found(
@@ -1896,7 +1911,7 @@ pub fn DocumentStore::batch_get_documents(
   if responses.length() == 0 && response_transaction.length() > 0 {
     let response : @firestore.BatchGetDocumentsResponse = Default::default()
     response.transaction = response_transaction
-    response.read_time = Some(read_time)
+    response.read_time = Some(response_read_time)
     responses.push(response)
   }
   responses

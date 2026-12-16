@@ -77,6 +77,7 @@ test "batch get transaction snapshot starts at first read" {
     core057_batch_read(transaction.transaction),
     2500L,
   )
+  assert_eq(first[0].read_time, Some(timestamp_from_unix_millis(2500L)))
   match first[0].result {
     @firestore.BatchGetDocumentsResponse_Result::Found(document) =>
       assert_eq(document.fields["score"], integer_value(9))
@@ -89,6 +90,7 @@ test "batch get transaction snapshot starts at first read" {
     core057_batch_read(transaction.transaction),
     2700L,
   )
+  assert_eq(second[0].read_time, Some(timestamp_from_unix_millis(2500L)))
   match second[0].result {
     @firestore.BatchGetDocumentsResponse_Result::Found(document) =>
       assert_eq(document.fields["score"], integer_value(9))
@@ -165,4 +167,32 @@ test "list documents transaction detects a post-first-read phantom" {
   )
   assert_eq(second.documents.length(), 1)
   core057_expect_aborted_commit(store, transaction.transaction)
+}
+
+///|
+test "batch get read_time response uses the requested snapshot time" {
+  let store = DocumentStore::new()
+  let base = simulation_initial_clock_millis()
+  ignore(
+    store.create_document(
+      "branch-a",
+      core003_create_request("alice", core003_document("")),
+      base + 1000L,
+    ),
+  )
+  core057_update_alice_score(store, 2L, base + 2000L)
+  let request : @firestore.BatchGetDocumentsRequest = Default::default()
+  request.database = core003_database()
+  request.documents.push(core003_alice())
+  let read_time = timestamp_from_unix_millis(base + 1500L)
+  request.consistency_selector = @firestore.BatchGetDocumentsRequest_ConsistencySelector::ReadTime(
+    read_time,
+  )
+  let responses = store.batch_get_documents("branch-a", request, base + 3000L)
+  assert_eq(responses[0].read_time, Some(read_time))
+  match responses[0].result {
+    @firestore.BatchGetDocumentsResponse_Result::Found(document) =>
+      assert_eq(document.fields["score"], integer_value(1))
+    _ => fail("read_time batch read did not find alice")
+  }
 }
