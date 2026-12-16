@@ -37,14 +37,24 @@ priv enum TransactionMode {
 }
 
 ///|
+priv struct TransactionQueryRead {
+  parent_parts : Array[String]
+  selector : @firestore.StructuredQuery_CollectionSelector
+  query : @firestore.StructuredQuery
+  orders : Array[QueryOrderSpec]
+}
+
+///|
 priv struct TransactionState {
   database : String
   branch : String
   mode : TransactionMode
   snapshot_revision : Int64
+  snapshot_time : @wellknown.Timestamp
   snapshot_documents : Map[String, @firestore.Document]
   read_names : Map[String, Bool]
   write_names : Map[String, Bool]
+  query_reads : Array[TransactionQueryRead]
   mut active : Bool
 }
 
@@ -1470,11 +1480,12 @@ pub fn DocumentStore::begin_transaction(
   self : DocumentStore,
   branch : String,
   request : @firestore.BeginTransactionRequest,
-  _now_millis : Int64,
+  now_millis : Int64,
 ) -> @firestore.BeginTransactionResponse raise {
   validate_database_name(request.database)
   let state = self.branch(branch)
   let mut mode = TransactionMode::ReadWrite
+  let mut snapshot_time = timestamp_from_unix_millis(now_millis)
   let mut snapshot_documents = clone_documents(state.documents)
   match request.options {
     None => ()
@@ -1503,6 +1514,7 @@ pub fn DocumentStore::begin_transaction(
               read_time,
             ) => {
               validate_read_time(read_time)
+              snapshot_time = read_time
               snapshot_documents = snapshot_at_read_time(state, read_time)
             }
           }
@@ -1516,9 +1528,11 @@ pub fn DocumentStore::begin_transaction(
     branch,
     mode,
     snapshot_revision: state.revision,
+    snapshot_time,
     snapshot_documents,
     read_names: Map([]),
     write_names: Map([]),
+    query_reads: [],
     active: true,
   }
   self.transactions[transaction_key(token)] = transaction
@@ -1540,10 +1554,69 @@ fn document_changed_since(
 }
 
 ///|
+fn transaction_query_document_matches(
+  query_read : TransactionQueryRead,
+  name : String,
+  document : @firestore.Document,
+) -> Bool raise {
+  if !document_matches_collection(
+      name,
+      query_read.parent_parts,
+      query_read.selector,
+    ) {
+    return false
+  }
+  let filter_matches = match query_read.query.where_ {
+    Some(filter) => eval_query_filter(document, filter)
+    None => true
+  }
+  if !filter_matches {
+    return false
+  }
+  make_query_entry(document, query_read.orders) is Some(_)
+}
+
+///|
+fn transaction_query_revision_conflicts(
+  state : BranchDocuments,
+  transaction : TransactionState,
+) -> Bool raise {
+  for name, revision in state.document_revisions {
+    if revision <= transaction.snapshot_revision {
+      continue
+    }
+    for query_read in transaction.query_reads {
+      if !document_matches_collection(
+          name,
+          query_read.parent_parts,
+          query_read.selector,
+        ) {
+        continue
+      }
+      match transaction.snapshot_documents.get(name) {
+        Some(before) =>
+          if transaction_query_document_matches(query_read, name, before) {
+            return true
+          }
+        None => ()
+      }
+      match state.documents.get(name) {
+        Some(after) =>
+          if transaction_query_document_matches(query_read, name, after) {
+            return true
+          }
+        None => ()
+      }
+    }
+  }
+  false
+}
+
+///|
 fn transaction_has_conflict(
   state : BranchDocuments,
   transaction : TransactionState,
-) -> Bool {
+) -> Bool raise {
   for name, _ in transaction.read_names {
     if document_changed_since(state, name, transaction.snapshot_revision) {
       return true
@@ -1554,7 +1627,7 @@ fn transaction_has_conflict(
       return true
     }
   }
-  false
+  transaction_query_revision_conflicts(state, transaction)
 }
 
 ///|
