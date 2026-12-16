@@ -58,6 +58,12 @@ async fn run_config(config : @core.LaunchConfig) -> Unit {
         config.socket_dir,
         config.worker_socket_path.unwrap_or("json"),
       )
+    @core.Mode::Sim001RestartSmoke =>
+      @core.run_sim001_restart_smoke(
+        config.listen_addr,
+        config.socket_dir,
+        config.worker_socket_path.unwrap_or("record"),
+      )
   }
 }
 

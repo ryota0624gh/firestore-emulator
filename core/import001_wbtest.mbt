@@ -43,6 +43,19 @@ test "official export entity roundtrips Firestore typed values" {
 }
 
 ///|
+test "seed import canonicalizes document order for reproducible revisions" {
+  let store = DocumentStore::new()
+  let z_document : @firestore.Document = Default::default()
+  z_document.name = "projects/p/databases/(default)/documents/items/z"
+  let a_document : @firestore.Document = Default::default()
+  a_document.name = "projects/p/databases/(default)/documents/items/a"
+  assert_eq(store.import_seed_documents([z_document, a_document]), 2)
+  let state = store.branch("main")
+  assert_eq(state.document_revisions[a_document.name], 1L)
+  assert_eq(state.document_revisions[z_document.name], 2L)
+}
+
+///|
 test "JSON fixture parses tagged values and relative references" {
   let documents = parse_seed_fixture(
     (

@@ -135,12 +135,15 @@ Official exports store timestamps at microsecond precision; finer nanosecond
 fractions are rounded down when exporting, matching the export format.
 
 JSON fixture version 1 has a top-level `project`, optional `database`
-(defaulting to `(default)`), and a `documents` array. Each document uses either
-`path` relative to `projects/<project>/databases/<database>/documents/` or a
-full resource `name`, plus a `fields` object. Plain JSON values map to
-Firestore null, boolean, integer/double number, string, array, and map values.
-Integers outside the exactly representable JSON-number range and intentional
-doubles can be forced with tagged objects. Typed values use:
+(defaulting to `(default)`), and a `documents` array. Seed documents are a set
+and are imported in canonical document-name order rather than fixture order, so
+their revision metadata remains reproducible across export/import. Each
+document uses either `path` relative to
+`projects/<project>/databases/<database>/documents/` or a full resource `name`,
+plus a `fields` object. Plain JSON values map to Firestore null, boolean,
+integer/double number, string, array, and map values. Integers outside the
+exactly representable JSON-number range and intentional doubles can be forced
+with tagged objects. Typed values use:
 
 ```json
 {
@@ -197,7 +200,7 @@ override that initial seed through BranchControl. Auto-generated document IDs
 are 20-character alphanumeric IDs drawn from that seeded generator.
 
 Mutating Firestore RPCs and virtual-clock advances are recorded per branch in a
-length-prefixed `FSELOG01` operation log. BranchControl lifecycle operations
+length-prefixed `FSELOG02` operation log. BranchControl lifecycle operations
 are control-plane operations and are not recorded in that per-branch log.
 Branch RPC execution is serialized so the log order is the state mutation order
 even when query encoding yields inside the worker event loop; independent
@@ -205,11 +208,28 @@ branches can still interleave. Internal debug
 unary paths `GetOperationLog`, `ReplayOperationLog`, and `GetBranchState`
 expose recording, replay, and a deterministic state fingerprint as opaque
 binary payloads.
-`ReplayOperationLog` resets its target non-main branch from the immutable
-`main` baseline, replays the recorded operations, and replaces the branch log
-with the replayed outcomes. Replaying `main` itself is intentionally out of
-SIM-001 scope; portable operation-log replay across process restarts is tracked in
-SIM-001-followup #39.
+
+`FSELOG02` binds the operation sequence to a versioned canonical fingerprint
+of the frozen `main` seed baseline (`FSEBASE01`). The fingerprint covers the
+baseline state inherited by branches: document names, Firestore field values,
+server timestamps, revision history, auto-ID state, and composite-index state
+in sorted order. The fingerprint format version is embedded in the fingerprint
+string. `ReplayOperationLog` rejects a log with `INVALID_ARGUMENT` when the
+current `main` baseline fingerprint does not match the fingerprint stored in
+the log. Legacy `FSELOG01` bytes are rejected explicitly because they have no
+baseline binding.
+
+Portable replay across process restarts is therefore: seed every worker from
+the original seed file (or from a frozen-`main` export whose re-imported
+baseline fingerprint matches), send the saved `FSELOG02` bytes to
+`ReplayOperationLog` on the same non-main branch, then compare `GetBranchState`.
+State fingerprints canonicalize document map ordering recursively, so seed
+export/import does not make fingerprints depend on protobuf map insertion
+order. Replaying `main` itself remains out of scope. Exact restart fingerprint
+equality is specified for file/imported seed baselines; arbitrary pre-freeze
+SDK writes may have equivalent logical document contents after export/import,
+but export cannot preserve their server timestamps and revision metadata.
+Mutable non-main parent snapshots are tracked separately in issue #43.
 
 ## Production strict profile
 

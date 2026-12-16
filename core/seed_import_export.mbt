@@ -263,7 +263,9 @@ pub fn parse_seed_fixture(text : String) -> Array[@firestore.Document] raise {
 }
 
 ///|
-/// Upsert imported seed documents into mutable main in input order. Imported
+/// Upsert imported seed documents into mutable main in document-name order.
+/// Seeds are document sets; canonical input ordering keeps revision metadata
+/// reproducible when frozen main is exported and imported again. Imported
 /// create/update times are the branch's current virtual clock because neither
 /// official exports nor JSON fixtures carry authoritative server timestamps.
 pub fn DocumentStore::import_seed_documents(
@@ -275,7 +277,11 @@ pub fn DocumentStore::import_seed_documents(
   }
   let state = self.branch("main")
   let timestamp = timestamp_from_unix_millis(state.clock_millis)
-  for seed_document in seed_documents {
+  let ordered = seed_documents.copy()
+  ordered.sort_by(fn(left, right) {
+    compare_plain_strings(left.name, right.name)
+  })
+  for seed_document in ordered {
     validate_document_name(seed_document.name)
     let document = clone_document(seed_document)
     document.create_time = Some(timestamp)
@@ -288,7 +294,7 @@ pub fn DocumentStore::import_seed_documents(
       state.clock_millis,
     )
   }
-  seed_documents.length()
+  ordered.length()
 }
 
 ///|

@@ -117,6 +117,89 @@ async test "operation log replay starts again from the frozen main baseline" {
 }
 
 ///|
+async test "operation log replay rejects a mismatched main baseline explicitly" {
+  let store = DocumentStore::new()
+  ignore(store.create_document("main", sim001_create_request("seeded"), 1000L))
+  let branch = "sim001-baseline-mismatch"
+  let created = execute_simulation_rpc_async(
+    store,
+    branch,
+    create_document_path,
+    core003_smoke_encode(sim001_create_fixed_request()),
+  )
+  assert_eq(created.status, 0)
+  let log = store.operation_log(branch)
+  assert_true(log.baseline_fingerprint.has_prefix("v1-"))
+
+  let replay_store = DocumentStore::new()
+  ignore(
+    replay_store.create_document(
+      "main",
+      sim001_create_request("different"),
+      1000L,
+    ),
+  )
+  let message = try {
+    ignore(replay_store.replay_operation_log(log))
+    ""
+  } catch {
+    @wire.StatusError(_, error_message) => error_message
+    error => "unexpected error type: \{error}"
+  }
+  assert_true(message.contains("operation log baseline mismatch"))
+}
+
+///|
+test "legacy FSELOG01 is rejected because it has no baseline binding" {
+  let rejected = try {
+    ignore(decode_operation_log(b"FSELOG01"))
+    false
+  } catch {
+    @wire.StatusError(status, message) =>
+      status == @moonrpc.Status::InvalidArgument &&
+      message.contains("no baseline binding")
+    _ => false
+  }
+  assert_true(rejected)
+}
+
+///|
+test "main baseline fingerprint covers replay-relevant document metadata" {
+  let first_store = DocumentStore::new()
+  let second_store = DocumentStore::new()
+  ignore(
+    first_store.create_document("main", sim001_create_request("seeded"), 1000L),
+  )
+  ignore(
+    second_store.create_document("main", sim001_create_request("seeded"), 1000L),
+  )
+  assert_eq(
+    first_store.main_baseline_fingerprint(),
+    second_store.main_baseline_fingerprint(),
+  )
+
+  let different_timestamp_store = DocumentStore::new()
+  ignore(
+    different_timestamp_store.create_document(
+      "main",
+      sim001_create_request("seeded"),
+      2000L,
+    ),
+  )
+  assert_true(
+    first_store.main_baseline_fingerprint() !=
+    different_timestamp_store.main_baseline_fingerprint(),
+  )
+  ignore(
+    second_store.create_document("main", sim001_create_request("other"), 1000L),
+  )
+  assert_true(
+    first_store.main_baseline_fingerprint() !=
+    second_store.main_baseline_fingerprint(),
+  )
+}
+
+///|
 async test "branch RPC mutex copies share the same branch critical section" {
   let store = DocumentStore::new()
   let state = store.branch("sim001-mutex")
