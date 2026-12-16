@@ -549,6 +549,23 @@ async fn execute_simulation_rpc_unlocked(
 }
 
 ///|
+fn control_parent_for_lock(path : String, payload : Bytes) -> String? {
+  if path != create_branch_path && path != reset_branch_path {
+    return None
+  }
+  try {
+    let info : BranchInfo = decode_control_message(payload)
+    if info.parent_branch == "" {
+      Some("main")
+    } else {
+      Some(info.parent_branch)
+    }
+  } catch {
+    _ => None
+  }
+}
+
+///|
 /// Execute one RPC under the branch simulation context and return its complete
 /// outcome, including error status. Branch RPCs are serialized even when query
 /// encoding yields inside the worker event loop, making operation-log order the
@@ -561,15 +578,29 @@ pub async fn execute_simulation_rpc_async(
   payload : Bytes,
 ) -> OperationLogEntry {
   if branch_control_path(path) {
+    let locks : Array[@async.Mutex] = []
     match store.branches.get(branch) {
-      Some(state) => {
-        state.rpc_lock.acquire()
-        defer state.rpc_lock.release()
-        return execute_simulation_rpc_unlocked(store, branch, path, payload)
-      }
-      None =>
-        return execute_simulation_rpc_unlocked(store, branch, path, payload)
+      Some(state) => locks.push(state.rpc_lock)
+      None => ()
     }
+    match control_parent_for_lock(path, payload) {
+      Some(parent) =>
+        if parent != branch {
+          match store.branches.get(parent) {
+            Some(parent_state) => locks.push(parent_state.rpc_lock)
+            None => ()
+          }
+        }
+      None => ()
+    }
+    for lock in locks {
+      lock.acquire()
+    }
+    let outcome = execute_simulation_rpc_unlocked(store, branch, path, payload)
+    for lock in locks {
+      lock.release()
+    }
+    return outcome
   }
   let lock = store.branch(branch).rpc_lock
   lock.acquire()

@@ -444,6 +444,10 @@ async fn router_create_branch(server : RouterServer, payload : Bytes) -> Bytes {
     ignore(require_registered_branch(server, parent))
   }
   require_argument(request.seed >= 0L, "seed must not be negative")
+  require_argument(
+    request.seed < 2147483648L,
+    "seed must fit the 31-bit generator",
+  )
   let effective_seed = if request.seed == 0L {
     simulation_seed_for_branch(request.branch_id)
   } else {

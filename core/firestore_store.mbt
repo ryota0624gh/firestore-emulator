@@ -209,6 +209,7 @@ fn validate_branch_id(branch : String) -> Unit raise {
 ///|
 fn control_branch_seed(branch : String, seed : Int64) -> Int64 raise {
   require_argument(seed >= 0L, "seed must not be negative")
+  require_argument(seed < 2147483648L, "seed must fit the 31-bit generator")
   if seed == 0L {
     simulation_seed_for_branch(branch)
   } else {

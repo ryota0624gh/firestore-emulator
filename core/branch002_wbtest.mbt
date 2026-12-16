@@ -130,3 +130,25 @@ test "explicit seed controls the branch random sequence across reset" {
   )
   assert_eq(replayed.name, first.name)
 }
+
+///|
+async test "explicit seed is recorded and used by operation log replay" {
+  let store = DocumentStore::new()
+  let branch = "branch002-explicit-replay-seed"
+  store.create_branch(branch, "main", 77L)
+  let created = execute_simulation_rpc_async(
+    store,
+    branch,
+    create_document_path,
+    core003_smoke_encode(sim001_create_request("")),
+  )
+  assert_eq(created.status, 0)
+  let log = store.operation_log(branch)
+  assert_eq(log.seed, 77L)
+  let state_before = store.encode_branch_state(branch)
+
+  let replay_store = DocumentStore::new()
+  let replayed = replay_store.replay_operation_log(log)
+  assert_eq(replayed, log.entries)
+  assert_eq(replay_store.encode_branch_state(branch), state_before)
+}

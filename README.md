@@ -103,7 +103,8 @@ discarded automatically.
 A branch created from a mutable parent inherits the parent's worker affinity so
 the snapshot is consistent within the process-pool architecture. A positive
 seed initializes that branch's deterministic random generator; the proto3 zero
-default means derivation from the branch ID. Fault rules are persisted as
+default means derivation from the branch ID. Positive seeds must fit the
+current 31-bit generator. Fault rules are persisted as
 branch metadata, and their evaluation is implemented by FAULT-001.
 
 ## Deterministic simulation
