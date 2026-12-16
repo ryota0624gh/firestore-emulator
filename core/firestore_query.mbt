@@ -1297,7 +1297,7 @@ pub async fn DocumentStore::run_query(
   let documents = match request.consistency_selector {
     @firestore.RunQueryRequest_ConsistencySelector::NotSet => state.documents
     @firestore.RunQueryRequest_ConsistencySelector::ReadTime(requested) => {
-      validate_read_time(requested)
+      validate_read_time(state, requested)
       read_time = requested
       snapshot_at_read_time(state, requested)
     }

@@ -26,15 +26,16 @@ fn core037_run_users(
 ///|
 async test "run query read_time uses the MVCC snapshot" {
   let store = DocumentStore::new()
-  core037_create_user(store, "branch-a", "alice", 1000L)
-  core037_create_user(store, "branch-a", "bob", 2000L)
-  let read_time = timestamp_from_unix_millis(1500L)
+  let base = simulation_initial_clock_millis()
+  core037_create_user(store, "branch-a", "alice", base + 1000L)
+  core037_create_user(store, "branch-a", "bob", base + 2000L)
+  let read_time = timestamp_from_unix_millis(base + 1500L)
   let responses = store.run_query(
     "branch-a",
     core037_run_users(
       @firestore.RunQueryRequest_ConsistencySelector::ReadTime(read_time),
     ),
-    3000L,
+    base + 3000L,
   )
   assert_eq(core004_names(responses), [core003_alice()])
   assert_eq(responses[0].read_time, Some(read_time))
@@ -43,12 +44,14 @@ async test "run query read_time uses the MVCC snapshot" {
 ///|
 async test "read-only transaction query reads the transaction snapshot" {
   let store = DocumentStore::new()
-  core037_create_user(store, "branch-a", "alice", 1000L)
-  core037_create_user(store, "branch-a", "bob", 2000L)
+  let base = simulation_initial_clock_millis()
+  core037_create_user(store, "branch-a", "alice", base + 1000L)
+  core037_create_user(store, "branch-a", "bob", base + 2000L)
+  let read_time = timestamp_from_unix_millis(base + 1500L)
   let transaction = store.begin_transaction(
     "branch-a",
-    core005_begin_read_only(timestamp_from_unix_millis(1500L)),
-    3000L,
+    core005_begin_read_only(read_time),
+    base + 3000L,
   )
   let responses = store.run_query(
     "branch-a",
@@ -57,10 +60,10 @@ async test "read-only transaction query reads the transaction snapshot" {
         transaction.transaction,
       ),
     ),
-    3001L,
+    base + 3001L,
   )
   assert_eq(core004_names(responses), [core003_alice()])
-  assert_eq(responses[0].read_time, Some(timestamp_from_unix_millis(1500L)))
+  assert_eq(responses[0].read_time, Some(read_time))
 }
 
 ///|
