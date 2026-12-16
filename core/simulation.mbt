@@ -1,0 +1,564 @@
+///|
+/// Branch-scoped deterministic simulation primitives: virtual time, seeded
+/// randomness, operation-log recording, serialization, and replay.
+
+///|
+pub let advance_virtual_clock_path : String = "/firestore.emulator.Debug/AdvanceVirtualClock"
+
+///|
+pub let get_operation_log_path : String = "/firestore.emulator.Debug/GetOperationLog"
+
+///|
+pub let replay_operation_log_path : String = "/firestore.emulator.Debug/ReplayOperationLog"
+
+///|
+pub let get_branch_state_path : String = "/firestore.emulator.Debug/GetBranchState"
+
+///|
+#derive(Eq, Debug)
+pub(all) struct OperationLogEntry {
+  path : String
+  payload : Bytes
+  status : Int32
+  message : String
+  responses : Array[Bytes]
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) struct OperationLog {
+  branch : String
+  seed : Int64
+  initial_clock_millis : Int64
+  entries : Array[OperationLogEntry]
+}
+
+///|
+pub fn simulation_initial_clock_millis() -> Int64 {
+  1704067200000L
+}
+
+///|
+/// Derive the branch random seed from the branch ID. Tests can therefore use
+/// the test name as the branch ID and as the reproduction key.
+pub fn simulation_seed_for_branch(branch : String) -> Int64 {
+  let modulus = 2147483647L
+  let mut hash = 146959810L
+  let encoded = @utf8.encode(branch)
+  for i in 0..<encoded.length() {
+    hash = (hash * 131L + encoded[i].to_int().to_int64()) % modulus
+  }
+  if hash == 0L {
+    1L
+  } else {
+    hash
+  }
+}
+
+///|
+fn next_random_index(state : BranchDocuments, modulo : Int32) -> Int32 {
+  state.rng_state = (state.rng_state * 1103515245L + 12345L) % 2147483648L
+  (state.rng_state / 32768L % modulo.to_int64()).to_int()
+}
+
+///|
+fn next_seeded_document_id(state : BranchDocuments) -> String {
+  let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789".to_array()
+  let chars : Array[Char] = []
+  for _ in 0..<20 {
+    chars.push(alphabet[next_random_index(state, alphabet.length())])
+  }
+  String::from_array(chars)
+}
+
+///|
+fn DocumentStore::tick_branch_clock(
+  self : DocumentStore,
+  branch : String,
+) -> Int64 {
+  let state = self.branch(branch)
+  state.clock_millis = state.clock_millis + 1L
+  state.clock_millis
+}
+
+///|
+pub fn DocumentStore::branch_clock_millis(
+  self : DocumentStore,
+  branch : String,
+) -> Int64 {
+  self.branch(branch).clock_millis
+}
+
+///|
+pub fn DocumentStore::advance_branch_clock(
+  self : DocumentStore,
+  branch : String,
+  delta_millis : Int64,
+) -> Int64 raise {
+  require_argument(
+    delta_millis >= 0L,
+    "virtual clock delta must not be negative",
+  )
+  let state = self.branch(branch)
+  require_argument(
+    state.clock_millis <= @int64.MAX_VALUE - delta_millis,
+    "virtual clock advance overflows Int64",
+  )
+  state.clock_millis = state.clock_millis + delta_millis
+  state.clock_millis
+}
+
+///|
+fn copy_entries(entries : Array[OperationLogEntry]) -> Array[OperationLogEntry] {
+  let copied : Array[OperationLogEntry] = []
+  for entry in entries {
+    copied.push(entry)
+  }
+  copied
+}
+
+///|
+pub fn DocumentStore::operation_log(
+  self : DocumentStore,
+  branch : String,
+) -> OperationLog {
+  let state = self.branch(branch)
+  OperationLog::{
+    branch,
+    seed: simulation_seed_for_branch(branch),
+    initial_clock_millis: simulation_initial_clock_millis(),
+    entries: copy_entries(state.operation_log),
+  }
+}
+
+///|
+fn sim_write_len_bytes(buf : @buffer.Buffer, bytes : Bytes) -> Unit {
+  buf.write_int_be(bytes.length())
+  buf.write_bytesview(bytes[:])
+}
+
+///|
+fn sim_write_len_string(buf : @buffer.Buffer, value : String) -> Unit {
+  sim_write_len_bytes(buf, @utf8.encode(value))
+}
+
+///|
+/// Serialize an operation log in the emulator-internal FSELOG01 binary format.
+/// The format is length-prefixed and stable across processes; it is not part of
+/// the Firestore protobuf API.
+pub fn encode_operation_log(log : OperationLog) -> Bytes {
+  let buf = @buffer.Buffer()
+  buf.write_bytesview(b"FSELOG01"[:])
+  sim_write_len_string(buf, log.branch)
+  buf.write_int64_be(log.seed)
+  buf.write_int64_be(log.initial_clock_millis)
+  buf.write_int_be(log.entries.length())
+  for entry in log.entries {
+    sim_write_len_string(buf, entry.path)
+    sim_write_len_bytes(buf, entry.payload)
+    buf.write_int_be(entry.status)
+    sim_write_len_string(buf, entry.message)
+    buf.write_int_be(entry.responses.length())
+    for response in entry.responses {
+      sim_write_len_bytes(buf, response)
+    }
+  }
+  buf.to_bytes()
+}
+
+///|
+priv struct OperationLogReader {
+  data : Bytes
+  mut offset : Int32
+}
+
+///|
+fn OperationLogReader::read_exact(
+  self : OperationLogReader,
+  len : Int32,
+) -> Bytes raise {
+  if len < 0 || len > self.data.length() - self.offset {
+    raise invalid_argument("truncated operation log")
+  }
+  let value = self.data[self.offset:self.offset + len].to_owned()
+  self.offset += len
+  value
+}
+
+///|
+fn OperationLogReader::read_int(self : OperationLogReader) -> Int32 raise {
+  let bytes = self.read_exact(4)
+  (bytes[0].to_int() << 24) |
+  (bytes[1].to_int() << 16) |
+  (bytes[2].to_int() << 8) |
+  bytes[3].to_int()
+}
+
+///|
+fn OperationLogReader::read_int64(self : OperationLogReader) -> Int64 raise {
+  let bytes = self.read_exact(8)
+  let mut value = 0L
+  for i in 0..<8 {
+    value = value * 256L + bytes[i].to_int().to_int64()
+  }
+  value
+}
+
+///|
+fn OperationLogReader::read_len_bytes(self : OperationLogReader) -> Bytes raise {
+  self.read_exact(self.read_int())
+}
+
+///|
+fn OperationLogReader::read_len_string(
+  self : OperationLogReader,
+) -> String raise {
+  @utf8.decode_lossy(self.read_len_bytes()[:])
+}
+
+///|
+pub fn decode_operation_log(data : Bytes) -> OperationLog raise {
+  let reader = OperationLogReader::{ data, offset: 0, }
+  require_argument(
+    reader.read_exact(8) == b"FSELOG01",
+    "invalid operation log magic",
+  )
+  let branch = reader.read_len_string()
+  let seed = reader.read_int64()
+  let initial_clock_millis = reader.read_int64()
+  let entry_count = reader.read_int()
+  require_argument(entry_count >= 0, "negative operation log entry count")
+  let entries : Array[OperationLogEntry] = []
+  for _ in 0..<entry_count {
+    let path = reader.read_len_string()
+    let payload = reader.read_len_bytes()
+    let status = reader.read_int()
+    let message = reader.read_len_string()
+    let response_count = reader.read_int()
+    require_argument(
+      response_count >= 0,
+      "negative operation log response count",
+    )
+    let responses : Array[Bytes] = []
+    for _ in 0..<response_count {
+      responses.push(reader.read_len_bytes())
+    }
+    entries.push(OperationLogEntry::{
+      path,
+      payload,
+      status,
+      message,
+      responses,
+    })
+  }
+  require_argument(
+    reader.offset == data.length(),
+    "trailing bytes in operation log",
+  )
+  OperationLog::{ branch, seed, initial_clock_millis, entries, }
+}
+
+///|
+fn compare_plain_strings(left : String, right : String) -> Int32 {
+  compare_bytes(@utf8.encode(left), @utf8.encode(right))
+}
+
+///|
+fn[T] sorted_string_keys(map : Map[String, T]) -> Array[String] {
+  let keys : Array[String] = []
+  for key, _ in map {
+    keys.push(key)
+  }
+  keys.sort_by(compare_plain_strings)
+  keys
+}
+
+///|
+fn encode_optional_document(
+  buf : @buffer.Buffer,
+  document : @firestore.Document?,
+) -> Unit raise {
+  match document {
+    Some(value) => {
+      buf.write_byte(b'\x01')
+      sim_write_len_bytes(buf, encode_document(value))
+    }
+    None => buf.write_byte(b'\x00')
+  }
+}
+
+///|
+/// Serialize the replay-relevant branch state in a deterministic order. This
+/// includes document contents, revision history, transaction snapshots and
+/// read/write metadata, the virtual clock, and random generator state.
+pub fn DocumentStore::encode_branch_state(
+  self : DocumentStore,
+  branch : String,
+) -> Bytes raise {
+  let state = self.branch(branch)
+  let buf = @buffer.Buffer()
+  buf.write_bytesview(b"FSESTATE01"[:])
+  sim_write_len_string(buf, branch)
+  buf.write_int64_be(state.clock_millis)
+  buf.write_int64_be(state.rng_state)
+  buf.write_int64_be(state.next_auto_id)
+  buf.write_int64_be(state.next_transaction_id)
+  buf.write_int64_be(state.revision)
+  buf.write_byte(if state.copy_on_write { b'\x01' } else { b'\x00' })
+
+  let document_names = sorted_string_keys(state.documents)
+  buf.write_int_be(document_names.length())
+  for name in document_names {
+    sim_write_len_string(buf, name)
+    sim_write_len_bytes(buf, encode_document(state.documents[name]))
+  }
+
+  let revision_names = sorted_string_keys(state.document_revisions)
+  buf.write_int_be(revision_names.length())
+  for name in revision_names {
+    sim_write_len_string(buf, name)
+    buf.write_int64_be(state.document_revisions[name])
+  }
+
+  let history_names = sorted_string_keys(state.history)
+  buf.write_int_be(history_names.length())
+  for name in history_names {
+    sim_write_len_string(buf, name)
+    let revisions = state.history[name]
+    buf.write_int_be(revisions.length())
+    for revision in revisions {
+      buf.write_int64_be(revision.revision)
+      buf.write_int64_be(revision.timestamp.seconds)
+      buf.write_int_be(revision.timestamp.nanos)
+      encode_optional_document(buf, revision.document)
+    }
+  }
+
+  let transaction_keys : Array[String] = []
+  for key, transaction in self.transactions {
+    if transaction.branch == branch {
+      transaction_keys.push(key)
+    }
+  }
+  transaction_keys.sort_by(compare_plain_strings)
+  buf.write_int_be(transaction_keys.length())
+  for key in transaction_keys {
+    let transaction = self.transactions[key]
+    sim_write_len_string(buf, key)
+    sim_write_len_string(buf, transaction.database)
+    buf.write_byte(
+      match transaction.mode {
+        TransactionMode::ReadWrite => b'\x00'
+        TransactionMode::ReadOnly => b'\x01'
+      },
+    )
+    buf.write_int64_be(transaction.snapshot_revision)
+    buf.write_byte(if transaction.active { b'\x01' } else { b'\x00' })
+
+    let snapshot_names = sorted_string_keys(transaction.snapshot_documents)
+    buf.write_int_be(snapshot_names.length())
+    for name in snapshot_names {
+      sim_write_len_string(buf, name)
+      sim_write_len_bytes(
+        buf,
+        encode_document(transaction.snapshot_documents[name]),
+      )
+    }
+
+    let read_names = sorted_string_keys(transaction.read_names)
+    buf.write_int_be(read_names.length())
+    for name in read_names {
+      sim_write_len_string(buf, name)
+    }
+    let write_names = sorted_string_keys(transaction.write_names)
+    buf.write_int_be(write_names.length())
+    for name in write_names {
+      sim_write_len_string(buf, name)
+    }
+  }
+  buf.to_bytes()
+}
+
+///|
+fn decode_clock_delta(payload : Bytes) -> Int64 raise {
+  require_argument(
+    payload.length() == 8,
+    "AdvanceVirtualClock payload must be 8 bytes",
+  )
+  let mut value = 0L
+  for i in 0..<8 {
+    value = value * 256L + payload[i].to_int().to_int64()
+  }
+  value
+}
+
+///|
+fn encode_clock_value(value : Int64) -> Bytes {
+  let buf = @buffer.Buffer()
+  buf.write_int64_be(value)
+  buf.to_bytes()
+}
+
+///|
+fn should_record_operation(path : String) -> Bool {
+  path != get_operation_log_path &&
+  path != replay_operation_log_path &&
+  path != get_branch_state_path &&
+  path != debug_echo_path
+}
+
+///|
+fn reset_branch_for_replay(
+  store : DocumentStore,
+  branch : String,
+) -> Unit raise {
+  require_argument(
+    branch != "main",
+    "main seed replay is outside SIM-001 scope",
+  )
+  let main_state = store.branch("main")
+  store.branches[branch] = BranchDocuments::{
+    documents: main_state.documents,
+    next_auto_id: main_state.next_auto_id,
+    revision: main_state.revision,
+    document_revisions: main_state.document_revisions,
+    history: main_state.history,
+    copy_on_write: true,
+    rng_state: simulation_seed_for_branch(branch),
+    clock_millis: simulation_initial_clock_millis(),
+    next_transaction_id: 0L,
+    operation_log: [],
+    replaying_operation_log: false,
+    rpc_lock: @async.Mutex::Mutex(),
+  }
+}
+
+///|
+fn clear_operation_log_replay(state : BranchDocuments) -> Unit {
+  state.replaying_operation_log = false
+}
+
+///|
+/// Replay a branch operation log from the immutable main baseline. The replayed
+/// outcomes are returned and become the branch's new in-memory operation log.
+pub async fn DocumentStore::replay_operation_log(
+  self : DocumentStore,
+  log : OperationLog,
+) -> Array[OperationLogEntry] {
+  require_argument(
+    log.initial_clock_millis == simulation_initial_clock_millis(),
+    "operation log initial clock does not match this emulator",
+  )
+  require_argument(
+    log.seed == simulation_seed_for_branch(log.branch),
+    "operation log seed does not match its branch ID",
+  )
+  reset_branch_for_replay(self, log.branch)
+  let replay_state = self.branch(log.branch)
+  replay_state.replaying_operation_log = true
+  defer clear_operation_log_replay(replay_state)
+  let replayed : Array[OperationLogEntry] = []
+  for entry in log.entries {
+    replayed.push(
+      execute_simulation_rpc_unlocked(
+        self,
+        log.branch,
+        entry.path,
+        entry.payload,
+      ),
+    )
+  }
+  replay_state.operation_log = copy_entries(replayed)
+  replayed
+}
+
+///|
+async fn execute_simulation_payload(
+  store : DocumentStore,
+  branch : String,
+  path : String,
+  payload : Bytes,
+) -> Array[Bytes] {
+  if path == get_operation_log_path {
+    return [encode_operation_log(store.operation_log(branch))]
+  }
+  if path == get_branch_state_path {
+    return [store.encode_branch_state(branch)]
+  }
+  if path == replay_operation_log_path {
+    let log = decode_operation_log(payload)
+    require_argument(
+      log.branch == branch,
+      "ReplayOperationLog metadata branch must match the log branch",
+    )
+    let replayed = store.replay_operation_log(log)
+    return [
+      encode_operation_log(OperationLog::{
+        branch: log.branch,
+        seed: log.seed,
+        initial_clock_millis: log.initial_clock_millis,
+        entries: replayed,
+      }),
+    ]
+  }
+  if path == advance_virtual_clock_path {
+    let delta = decode_clock_delta(payload)
+    let now = store.advance_branch_clock(branch, delta)
+    return [encode_clock_value(now)]
+  }
+  let now = store.tick_branch_clock(branch)
+  dispatch_document_rpc_async(store, branch, path, payload, now)
+}
+
+///|
+async fn execute_simulation_rpc_unlocked(
+  store : DocumentStore,
+  branch : String,
+  path : String,
+  payload : Bytes,
+) -> OperationLogEntry {
+  let mut status = 0
+  let mut error_message = ""
+  let responses = execute_simulation_payload(store, branch, path, payload) catch {
+    @wire.StatusError(error_status, message) => {
+      status = error_status.code()
+      error_message = message
+      []
+    }
+    error => {
+      status = status_internal()
+      error_message = "internal Firestore dispatch error: \{error}"
+      []
+    }
+  }
+  let outcome = OperationLogEntry::{
+    path,
+    payload,
+    status,
+    message: error_message,
+    responses,
+  }
+  if should_record_operation(path) &&
+    !store.branch(branch).replaying_operation_log {
+    store.branch(branch).operation_log.push(outcome)
+  }
+  outcome
+}
+
+///|
+/// Execute one RPC under the branch simulation context and return its complete
+/// outcome, including error status. Branch RPCs are serialized even when query
+/// encoding yields inside the worker event loop, making operation-log order the
+/// same as state mutation order. Mutating simulation operations are appended to
+/// the branch operation log unless the store is currently replaying one.
+pub async fn execute_simulation_rpc_async(
+  store : DocumentStore,
+  branch : String,
+  path : String,
+  payload : Bytes,
+) -> OperationLogEntry {
+  let lock = store.branch(branch).rpc_lock
+  lock.acquire()
+  defer lock.release()
+  execute_simulation_rpc_unlocked(store, branch, path, payload)
+}

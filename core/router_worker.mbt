@@ -11,7 +11,8 @@ let firestore_rpc_paths : Array[String] = [
   "/google.firestore.v1.Firestore/PartitionQuery", "/google.firestore.v1.Firestore/Write",
   "/google.firestore.v1.Firestore/Listen", "/google.firestore.v1.Firestore/ListDocuments",
   "/google.firestore.v1.Firestore/ListCollectionIds", "/google.firestore.v1.Firestore/BatchWrite",
-  debug_echo_path,
+  advance_virtual_clock_path, get_operation_log_path, replay_operation_log_path,
+  get_branch_state_path, debug_echo_path,
 ]
 
 ///|
@@ -193,7 +194,7 @@ async fn forward_responses(
 
 ///|
 fn replicate_main_rpc(branch : String, path : String) -> Bool {
-  branch == "main" && path != debug_echo_path
+  branch == "main" && path.has_prefix("/google.firestore.v1.Firestore/")
 }
 
 ///|
@@ -755,19 +756,12 @@ async fn worker_connection(
               )
               return
             }
-            let responses = dispatch_document_rpc_async(
+            let outcome = execute_simulation_rpc_async(
               store,
               branch,
               path,
               request_payloads[0],
-              @async.now(),
             ) catch {
-              @wire.StatusError(status, message) => {
-                write_end(conn, status.code(), message) catch {
-                  _ => ()
-                }
-                return
-              }
               error => {
                 write_end(
                   conn,
@@ -779,7 +773,13 @@ async fn worker_connection(
                 return
               }
             }
-            for response in responses {
+            if outcome.status != 0 {
+              write_end(conn, outcome.status, outcome.message) catch {
+                _ => ()
+              }
+              return
+            }
+            for response in outcome.responses {
               write_frame(conn, ResponseMessage(response))
             }
             write_end(conn, 0, "")

@@ -88,6 +88,34 @@ lazily created branch shares that immutable baseline until its first write
 Listen, aggregation, and branch-control RPCs remain UNIMPLEMENTED until their
 respective CORE/BRANCH issues.
 
+## Deterministic simulation
+
+Each branch owns a virtual clock starting at a fixed epoch. Every Firestore RPC
+executed through the worker consumes exactly 1 ms of that clock, so document
+`create_time` / `update_time`, server-timestamp transforms, commit times, query
+and BatchGet `read_time` values are reproducible rather than wall-clock based.
+Internal unary debug path `/firestore.emulator.Debug/AdvanceVirtualClock`
+accepts an 8-byte big-endian millisecond delta and advances the branch clock;
+it is an emulator control surface, not a Firestore protobuf API. Real time is
+still used for client deadlines and process supervision.
+
+Branch randomness is derived from the branch ID, so using the test name as the
+branch ID is the reproduction key. Auto-generated document IDs are 20-character
+alphanumeric IDs drawn from that seeded generator.
+
+Mutating Firestore RPCs and virtual-clock advances are recorded per branch in a
+length-prefixed `FSELOG01` operation log. Branch RPC execution is serialized so
+the log order is the state mutation order even when query encoding yields inside
+the worker event loop; independent branches can still interleave. Internal debug
+unary paths `GetOperationLog`, `ReplayOperationLog`, and `GetBranchState`
+expose recording, replay, and a deterministic state fingerprint as opaque
+binary payloads.
+`ReplayOperationLog` resets its target non-main branch from the immutable
+`main` baseline, replays the recorded operations, and replaces the branch log
+with the replayed outcomes. Replaying `main` itself is intentionally out of
+SIM-001 scope; portable seed/log replay across process restarts is tracked in
+IMPORT-001 and SIM-001-followup #39.
+
 ## Feasibility gates (before committing to the architecture)
 
 1. moonrpc can push Listen stream messages triggered by other clients'

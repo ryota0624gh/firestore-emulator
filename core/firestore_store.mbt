@@ -17,6 +17,12 @@ priv struct BranchDocuments {
   mut document_revisions : Map[String, Int64]
   mut history : Map[String, Array[DocumentRevision]]
   mut copy_on_write : Bool
+  mut rng_state : Int64
+  mut clock_millis : Int64
+  mut next_transaction_id : Int64
+  mut operation_log : Array[OperationLogEntry]
+  mut replaying_operation_log : Bool
+  rpc_lock : @async.Mutex
 }
 
 ///|
@@ -41,7 +47,6 @@ priv struct TransactionState {
 pub struct DocumentStore {
   priv branches : Map[String, BranchDocuments]
   priv transactions : Map[String, TransactionState]
-  priv mut next_transaction_id : Int64
   priv mut main_frozen : Bool
 }
 
@@ -50,7 +55,6 @@ pub fn DocumentStore::new() -> DocumentStore {
   DocumentStore::{
     branches: Map([]),
     transactions: Map([]),
-    next_transaction_id: 0L,
     main_frozen: false,
   }
 }
@@ -71,6 +75,12 @@ fn DocumentStore::branch(
           document_revisions: Map([]),
           history: Map([]),
           copy_on_write: false,
+          rng_state: simulation_seed_for_branch(branch),
+          clock_millis: simulation_initial_clock_millis(),
+          next_transaction_id: 0L,
+          operation_log: [],
+          replaying_operation_log: false,
+          rpc_lock: @async.Mutex::Mutex(),
         }
       } else {
         // The first non-main access is the seed boundary: main becomes frozen
@@ -84,6 +94,12 @@ fn DocumentStore::branch(
           document_revisions: main_state.document_revisions,
           history: main_state.history,
           copy_on_write: true,
+          rng_state: simulation_seed_for_branch(branch),
+          clock_millis: simulation_initial_clock_millis(),
+          next_transaction_id: 0L,
+          operation_log: [],
+          replaying_operation_log: false,
+          rpc_lock: @async.Mutex::Mutex(),
         }
       }
       self.branches[branch] = state
@@ -138,6 +154,12 @@ fn clone_branch(state : BranchDocuments) -> BranchDocuments {
     document_revisions: clone_document_revisions(state.document_revisions),
     history: clone_history(state.history),
     copy_on_write: false,
+    rng_state: state.rng_state,
+    clock_millis: state.clock_millis,
+    next_transaction_id: state.next_transaction_id,
+    operation_log: state.operation_log,
+    replaying_operation_log: false,
+    rpc_lock: @async.Mutex::Mutex(),
   }
 }
 
@@ -177,11 +199,7 @@ fn DocumentStore::writable_branch(
 ///|
 fn next_auto_document_id(state : BranchDocuments) -> String {
   state.next_auto_id = state.next_auto_id + 1
-  let mut id = state.next_auto_id.to_string()
-  while id.length() < 20 {
-    id = "0" + id
-  }
-  id
+  next_seeded_document_id(state)
 }
 
 ///|
@@ -1035,8 +1053,8 @@ pub fn DocumentStore::begin_transaction(
         }
       }
   }
-  self.next_transaction_id = self.next_transaction_id + 1
-  let token = new_transaction_token(self.next_transaction_id, branch)
+  state.next_transaction_id = state.next_transaction_id + 1
+  let token = new_transaction_token(state.next_transaction_id, branch)
   let transaction = TransactionState::{
     database: request.database,
     branch,
@@ -1093,6 +1111,9 @@ fn adopt_working_branch(
   state.revision = working_state.revision
   state.document_revisions = working_state.document_revisions
   state.history = working_state.history
+  state.rng_state = working_state.rng_state
+  state.clock_millis = working_state.clock_millis
+  state.next_transaction_id = working_state.next_transaction_id
 }
 
 ///|
