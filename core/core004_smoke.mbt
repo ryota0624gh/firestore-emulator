@@ -169,6 +169,44 @@ pub async fn run_core004_smoke(listen_addr : String) -> Unit {
       "RunQuery response did not include read_time",
     )
 
+    let transaction_query = core004_smoke_run_query()
+    transaction_query.consistency_selector = @firestore.RunQueryRequest_ConsistencySelector::NewTransaction(
+      Default::default(),
+    )
+    let (tx_query_status, tx_query_messages, tx_query_message) = core004_smoke_rpc(
+      channel,
+      "core004-a",
+      run_query_path,
+      core004_smoke_encode(transaction_query),
+    )
+    core004_smoke_expect(
+      tx_query_status == 0,
+      "RunQuery new_transaction failed with status \{tx_query_status}: \{tx_query_message}",
+    )
+    core004_smoke_expect(
+      tx_query_messages.length() == 3,
+      "RunQuery new_transaction returned \{tx_query_messages.length()} messages, expected 3",
+    )
+    let transaction_response = core004_smoke_decode_query_response(
+      tx_query_messages[0],
+    )
+    core004_smoke_expect(
+      transaction_response.transaction.length() > 0,
+      "RunQuery new_transaction first response did not include a transaction",
+    )
+    core004_smoke_expect(
+      transaction_response.document is None &&
+      transaction_response.read_time is None,
+      "RunQuery new_transaction first response was not transaction-only",
+    )
+    let first_document_response = core004_smoke_decode_query_response(
+      tx_query_messages[1],
+    )
+    core004_smoke_expect(
+      first_document_response.document is Some(_),
+      "RunQuery new_transaction second response did not include a document",
+    )
+
     channel.close()
     pump.cancel()
     println("core004-smoke status=ok")
