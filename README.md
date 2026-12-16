@@ -197,6 +197,43 @@ counters and probability stream. Delete and idle-TTL expiration discard both
 rules and counters; recreating the branch installs the newly supplied rules
 with fresh counters.
 
+### Worker restart consistency
+
+Workers hold branch document state only in memory. When the supervisor restarts
+a worker, the router does not guess whether operations in flight during the
+crash committed. Every registered branch whose fixed affinity names that
+worker is explicitly invalidated; the same guard applies to lazily created
+branches because silently re-forking them would discard writes. The router
+retains the branch registry entries, their parent/seed/fault-rule/TTL metadata,
+and their fixed worker affinity.
+
+An RPC already in flight during the kill can fail with UNAVAILABLE or a closed
+worker connection; its outcome is not reapplied. After the replacement worker
+starts, branch-scoped data operations, index administration, virtual-clock
+operations, and operation-log/state debug operations on an invalidated branch
+fail with FAILED_PRECONDITION until the branch is reset or deleted and
+recreated. The stateless debug echo path remains available so tests can verify
+that affinity did not move.
+
+Control operations keep the following meanings after a worker restart.
+Router-owned control operations are serialized so registry updates do not
+interleave with each other:
+
+- `ListBranches` is router-registry state and continues to return the retained
+  branch metadata. It does not imply that the worker-local document state is
+  still valid.
+- `ResetBranch` is the recovery operation. It first restores the replicated
+  main baseline when needed, then re-forks from the recorded parent and
+  redistributes the recorded seed and fault rules with fresh hit counters. If
+  a mutable parent is itself invalidated, the parent must be reset first;
+  resetting the child before its parent is rejected with FAILED_PRECONDITION.
+- `DeleteBranch` discards the registry entry, TTL state, and fixed affinity
+  even when the worker-local state is already gone. After deletion the branch
+  ID can be created again.
+- `CreateBranch` for an invalidated existing branch still returns
+  ALREADY_EXISTS. Creating a different branch, or recreating a deleted one, is
+  valid when its parent is valid; an invalidated non-main parent is rejected.
+
 ## Seed import and frozen-main export
 
 The router accepts `--seed-import <file-or-directory>`. The file is validated

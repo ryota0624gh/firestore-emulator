@@ -1071,7 +1071,7 @@ pub fn dispatch_branch_control_rpc(
       internal.branch_id == branch,
       "control RPC branch target does not match the reset branch_id",
     )
-    store.reset_branch_with_fault_rules(
+    store.reset_branch_with_fault_rules_allow_missing(
       branch,
       internal.parent_branch,
       internal.seed,

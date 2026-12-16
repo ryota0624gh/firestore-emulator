@@ -777,10 +777,27 @@ pub fn DocumentStore::reset_branch_with_fault_rules(
   seed : Int64,
   fault_rules : Array[FaultRule],
 ) -> Unit raise {
+  ignore(self.existing_branch(branch))
+  self.reset_branch_with_fault_rules_allow_missing(
+    branch, parent_branch, seed, fault_rules,
+  )
+}
+
+///|
+/// Reset as an upsert for router-initiated recovery after a worker restart.
+/// The router remains the external existence authority, so a missing worker-local
+/// branch means the in-memory state was already discarded rather than a client
+/// request to reset a nonexistent branch.
+fn DocumentStore::reset_branch_with_fault_rules_allow_missing(
+  self : DocumentStore,
+  branch : String,
+  parent_branch : String,
+  seed : Int64,
+  fault_rules : Array[FaultRule],
+) -> Unit raise {
   validate_branch_id(branch)
   validate_branch_id(parent_branch)
   require_argument(branch != "main", "main is reserved and cannot be reset")
-  ignore(self.existing_branch(branch))
   let parent_state = self.branch(parent_branch)
   self.branches[branch] = copy_baseline_from_parent(
     branch,

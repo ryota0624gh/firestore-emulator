@@ -937,6 +937,9 @@ async fn router_create_branch(server : RouterServer, payload : Bytes) -> Bytes {
   let parent = control_parent_branch(request)
   if parent != "main" {
     ignore(require_registered_branch(server, parent))
+    if !server.branch_worker_state_valid(parent) {
+      raise failed_precondition("parent " + invalidated_branch_message(parent))
+    }
   }
   require_argument(request.seed >= 0L, "seed must not be negative")
   require_argument(
@@ -976,8 +979,10 @@ async fn router_create_branch(server : RouterServer, payload : Bytes) -> Bytes {
   errdefer {
     server.branches.remove(info.branch_id)
     server.affinity.release(info.branch_id)
+    server.branch_worker_restarts.remove(info.branch_id)
   }
   send_create_to_worker(server, worker_id, info)
+  server.record_branch_worker_state(info.branch_id, worker_id)
   server.baseline_synced_branches[info.branch_id] = true
   server.main_frozen = true
   encode_control_message(info)
@@ -992,19 +997,22 @@ async fn router_delete_branch(server : RouterServer, payload : Bytes) -> Bytes {
     Some(worker) => worker
     None => raise failed_precondition("branch has no worker assignment")
   }
-  let key = BranchKey::{ branch_id: info.branch_id, }
-  let (status, _response, message) = worker_control_rpc(
-    server,
-    worker_id,
-    delete_branch_path,
-    info.branch_id,
-    encode_control_message(key),
-  )
-  if status != 0 {
-    raise failed_precondition("worker rejected DeleteBranch: " + message)
+  if server.branch_worker_state_valid(info.branch_id) {
+    let key = BranchKey::{ branch_id: info.branch_id, }
+    let (status, _response, message) = worker_control_rpc(
+      server,
+      worker_id,
+      delete_branch_path,
+      info.branch_id,
+      encode_control_message(key),
+    )
+    if status != 0 && status != status_not_found() {
+      raise failed_precondition("worker rejected DeleteBranch: " + message)
+    }
   }
   server.branches.remove(info.branch_id)
   server.affinity.release(info.branch_id)
+  server.branch_worker_restarts.remove(info.branch_id)
   server.baseline_synced_branches.remove(info.branch_id)
   b""
 }
@@ -1016,7 +1024,14 @@ async fn router_reset_branch(server : RouterServer, payload : Bytes) -> Bytes {
   let info = require_registered_branch(server, request.branch_id)
   if info.parent_branch != "main" {
     ignore(require_registered_branch(server, info.parent_branch))
+    if !server.branch_worker_state_valid(info.parent_branch) {
+      raise failed_precondition(
+        "parent " + invalidated_branch_message(info.parent_branch),
+      )
+    }
   }
+  wait_main_replication_quiet(server)
+  ensure_main_replicas(server)
   let worker_id = match server.affinity.assignment(info.branch_id) {
     Some(worker) => worker
     None => raise failed_precondition("branch has no worker assignment")
@@ -1041,6 +1056,7 @@ async fn router_reset_branch(server : RouterServer, payload : Bytes) -> Bytes {
   if status != 0 {
     raise failed_precondition("worker rejected ResetBranch: " + message)
   }
+  server.record_branch_worker_state(info.branch_id, worker_id)
   let now = @async.now()
   info.created_at_unix_ms = now
   info.last_accessed_at_unix_ms = now
@@ -1084,6 +1100,8 @@ async fn dispatch_router_control_rpc(
   path : String,
   payload : Bytes,
 ) -> Bytes {
+  server.control_lock.acquire()
+  defer server.control_lock.release()
   if path == create_branch_path {
     router_create_branch(server, payload)
   } else if path == delete_branch_path {
@@ -1181,6 +1199,7 @@ async fn expire_idle_branches(server : RouterServer) -> Unit {
       let worker_id = server.affinity.assignment(branch)
       server.branches.remove(branch)
       server.affinity.release(branch)
+      server.branch_worker_restarts.remove(branch)
       server.baseline_synced_branches.remove(branch)
       match worker_id {
         Some(worker) => {
@@ -1239,6 +1258,7 @@ async fn scan_proxy_streams(
           let now = @async.now()
           let mut allowed = true
           let mut worker_id = 0
+          let mut branch_state_invalid = false
           if branch == "main" {
             worker_id = server.affinity.assign(branch)
           } else {
@@ -1252,12 +1272,16 @@ async fn scan_proxy_streams(
                     Some(worker) => worker
                     None => server.affinity.assign(branch)
                   }
+                  branch_state_invalid = !server.branch_worker_state_valid(
+                    branch,
+                  )
                 }
               None =>
                 if server.strict_mode {
                   allowed = false
                 } else {
                   worker_id = server.affinity.assign(branch)
+                  server.record_branch_worker_state(branch, worker_id)
                   server.branches[branch] = BranchInfo::{
                     branch_id: branch,
                     parent_branch: "main",
@@ -1277,6 +1301,13 @@ async fn scan_proxy_streams(
               stream_id,
               status_not_found(),
               "branch is not explicitly created: " + branch,
+            )
+          } else if branch_state_invalid && stream.path != debug_echo_path {
+            send_end(
+              live,
+              stream_id,
+              status_failed_precondition(),
+              invalidated_branch_message(branch),
             )
           } else {
             if branch != "main" && stream.path != debug_echo_path {
@@ -1415,10 +1446,13 @@ async fn drive_connection(
 pub struct RouterServer {
   worker_paths : Array[String]
   affinity : BranchAffinity
+  priv worker_supervisor : WorkerSupervisor?
+  priv branch_worker_restarts : Map[String, Int32]
   priv mut listener : @tcp.Listener?
   priv mut next_conn : Int32
   priv mut main_frozen : Bool
   priv branches : Map[String, BranchInfo]
+  priv control_lock : @async.Mutex
   priv mut strict_mode : Bool
   priv mut production_strict : Bool
   priv baseline_lock : @async.Mutex
@@ -1428,17 +1462,23 @@ pub struct RouterServer {
 }
 
 ///|
-pub fn RouterServer::new(worker_paths : Array[String]) -> RouterServer raise {
+fn router_server(
+  worker_paths : Array[String],
+  worker_supervisor : WorkerSupervisor?,
+) -> RouterServer raise {
   if worker_paths.length() == 0 {
     raise Failure::Failure("at least one worker is required")
   }
   RouterServer::{
     worker_paths,
     affinity: BranchAffinity::new(worker_paths.length()),
+    worker_supervisor,
+    branch_worker_restarts: Map([]),
     listener: None,
     next_conn: 0,
     main_frozen: false,
     branches: Map([]),
+    control_lock: @async.Mutex::Mutex(),
     strict_mode: false,
     production_strict: false,
     baseline_lock: @async.Mutex::Mutex(),
@@ -1446,6 +1486,61 @@ pub fn RouterServer::new(worker_paths : Array[String]) -> RouterServer raise {
     main_replication_pending: 0,
     baseline_synced_branches: Map([]),
   }
+}
+
+///|
+pub fn RouterServer::new(worker_paths : Array[String]) -> RouterServer raise {
+  router_server(worker_paths, None)
+}
+
+///|
+fn RouterServer::new_supervised(
+  worker_paths : Array[String],
+  worker_supervisor : WorkerSupervisor,
+) -> RouterServer raise {
+  router_server(worker_paths, Some(worker_supervisor))
+}
+
+///|
+fn RouterServer::worker_restart_count(
+  self : RouterServer,
+  worker_id : Int32,
+) -> Int32 {
+  match self.worker_supervisor {
+    Some(supervisor) => supervisor.restart_count(worker_id)
+    None => 0
+  }
+}
+
+///|
+fn RouterServer::record_branch_worker_state(
+  self : RouterServer,
+  branch : String,
+  worker_id : Int32,
+) -> Unit {
+  self.branch_worker_restarts[branch] = self.worker_restart_count(worker_id)
+}
+
+///|
+fn RouterServer::branch_worker_state_valid(
+  self : RouterServer,
+  branch : String,
+) -> Bool {
+  match self.affinity.assignment(branch) {
+    Some(worker_id) =>
+      match self.branch_worker_restarts.get(branch) {
+        Some(restart_count) =>
+          restart_count == self.worker_restart_count(worker_id)
+        None => false
+      }
+    None => false
+  }
+}
+
+///|
+fn invalidated_branch_message(branch : String) -> String {
+  "branch state was invalidated by a worker restart; reset the branch or delete and recreate it before retrying: " +
+  branch
 }
 
 ///|
@@ -1635,7 +1730,7 @@ pub async fn run_router(
     for path in worker_paths {
       wait_unix_ready(path)
     }
-    let server = RouterServer::new(worker_paths)
+    let server = RouterServer::new_supervised(worker_paths, supervisor)
     broadcast_production_profile(server, initial_production_strict)
     server.production_strict = initial_production_strict
     ensure_main_replicas(server)
