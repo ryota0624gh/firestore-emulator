@@ -59,6 +59,29 @@ async fn sim001_restart_record(
   work_dir : String,
 ) -> Unit {
   let branch = sim001_restart_branch()
+  strict001_set_profile(channel, "strict")
+  ignore(
+    sim001_restart_single_response(
+      sim001_restart_rpc(
+        channel,
+        "main",
+        create_index_path,
+        encode_control_message(strict001_smoke_index_request()),
+      ),
+      "CreateIndex on mutable main",
+    ),
+  )
+  ignore(
+    sim001_restart_single_response(
+      sim001_restart_rpc(
+        channel,
+        "main",
+        advance_virtual_clock_path,
+        sim001_clock_payload(2000L),
+      ),
+      "AdvanceVirtualClock on mutable main",
+    ),
+  )
   ignore(
     sim001_restart_single_response(
       sim001_restart_rpc(
@@ -105,6 +128,25 @@ async fn sim001_restart_record(
     ),
   )
 
+  ignore(
+    sim001_restart_single_response(
+      sim001_restart_rpc(
+        channel,
+        branch,
+        create_index_path,
+        encode_control_message(CreateIndexRequest::{
+          collection_id: "users",
+          all_descendants: false,
+          fields: [
+            strict001_smoke_index_field("state", false, false),
+            strict001_smoke_index_field("age", false, false),
+          ],
+        }),
+      ),
+      "CreateIndex recorded in branch operation log",
+    ),
+  )
+
   let export_dir = work_dir + "/export"
   ignore(
     sim001_restart_single_response(
@@ -127,6 +169,10 @@ async fn sim001_restart_record(
   )
   sim001_restart_write_file(work_dir + "/operation-log.bin", log_bytes)
   sim001_restart_write_file(work_dir + "/branch-state.bin", state_bytes)
+  sim001_restart_expect(
+    @fs.exists(export_dir + "/firestore_export/firestore-emulator-indexes.json"),
+    "ExportMain did not write composite index metadata",
+  )
   println("SIM001_RESTART_SMOKE_OK phase=record")
 }
 
@@ -136,6 +182,62 @@ async fn sim001_restart_replay(
   work_dir : String,
 ) -> Unit {
   let branch = sim001_restart_branch()
+  strict001_set_profile(channel, "strict")
+  let index_list_bytes = sim001_restart_single_response(
+    sim001_restart_rpc(channel, "main", list_indexes_path, b""),
+    "ListIndexes after restart import",
+  )
+  let index_list : CompositeIndexList = decode_control_message(index_list_bytes)
+  let remaining_build = strict_composite_index_build_millis - 2000L
+  let expected_ready = simulation_initial_clock_millis() + remaining_build
+  sim001_restart_expect(
+    index_list.indexes.length() == 1,
+    "restart import did not restore exactly one main index",
+  )
+  sim001_restart_expect(
+    index_list.indexes[0].state == "BUILDING" &&
+    index_list.indexes[0].ready_at_virtual_millis == expected_ready,
+    "restart import restored unexpected index build state: \{index_list.indexes[0].state} ready=\{index_list.indexes[0].ready_at_virtual_millis}",
+  )
+  let query_payload = core004_smoke_encode(strict001_smoke_composite_query())
+  ignore(
+    sim001_restart_single_response(
+      sim001_restart_rpc(
+        channel,
+        "main",
+        advance_virtual_clock_path,
+        sim001_clock_payload(remaining_build - 2L),
+      ),
+      "AdvanceVirtualClock before imported index readiness",
+    ),
+  )
+  let (building_status, _, building_message) = sim001_restart_rpc(
+    channel, "main", run_query_path, query_payload,
+  )
+  sim001_restart_expect(
+    building_status == @moonrpc.Status::FailedPrecondition.code() &&
+    building_message.contains("still building"),
+    "imported building index query returned status \{building_status}: \{building_message}",
+  )
+  ignore(
+    sim001_restart_single_response(
+      sim001_restart_rpc(
+        channel,
+        "main",
+        advance_virtual_clock_path,
+        sim001_clock_payload(1L),
+      ),
+      "AdvanceVirtualClock to imported index readiness",
+    ),
+  )
+  let (ready_status, _, ready_message) = sim001_restart_rpc(
+    channel, "main", run_query_path, query_payload,
+  )
+  sim001_restart_expect(
+    ready_status == 0,
+    "imported ready index query failed with status \{ready_status}: \{ready_message}",
+  )
+
   let log_bytes = @fs.read_file(work_dir + "/operation-log.bin").binary()
   let state_bytes = @fs.read_file(work_dir + "/branch-state.bin").binary()
   let replayed_log_bytes = sim001_restart_single_response(

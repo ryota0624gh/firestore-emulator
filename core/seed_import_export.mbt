@@ -299,6 +299,245 @@ pub fn DocumentStore::import_seed_documents(
 }
 
 ///|
+/// Emulator-local composite index sidecar carried next to the official export
+/// payload. The official files are left byte-compatible; consumers that do not
+/// know this filename can ignore it.
+let emulator_index_metadata_filename : String = "firestore-emulator-indexes.json"
+
+///|
+let emulator_index_metadata_kind : String = "firestore-emulator/composite-indexes"
+
+///|
+priv struct SeedCompositeIndexMetadata {
+  name : String
+  collection_id : String
+  all_descendants : Bool
+  fields : Array[CompositeIndexField]
+  ready_at_virtual_millis : Int64
+}
+
+///|
+fn seed_json_bool_field(
+  obj : Map[String, @json.Json],
+  key : String,
+) -> Bool raise {
+  match obj.get(key) {
+    Some(True) => true
+    Some(False) => false
+    Some(_) => raise seed_import_error("\{key} must be a boolean")
+    None => raise seed_import_error("\{key} is required")
+  }
+}
+
+///|
+fn seed_index_field_mode(field : CompositeIndexField) -> String {
+  if field.array_contains {
+    "ARRAY_CONTAINS"
+  } else if field.descending {
+    "DESCENDING"
+  } else {
+    "ASCENDING"
+  }
+}
+
+///|
+fn encode_seed_index_metadata(
+  indexes : Map[String, CompositeIndexState],
+  exported_at_virtual_millis : Int64,
+) -> String {
+  let index_values : Array[@json.Json] = []
+  for name in sorted_string_keys(indexes) {
+    let index = indexes[name]
+    let field_values : Array[@json.Json] = []
+    for field in index.fields {
+      let field_obj : Map[String, @json.Json] = Map([])
+      field_obj["fieldPath"] = @json.Json::string(field.field_path)
+      field_obj["mode"] = @json.Json::string(seed_index_field_mode(field))
+      field_values.push(@json.Json::object(field_obj))
+    }
+    let index_obj : Map[String, @json.Json] = Map([])
+    index_obj["name"] = @json.Json::string(name)
+    index_obj["collectionId"] = @json.Json::string(index.collection_id)
+    index_obj["allDescendants"] = @json.Json::boolean(index.all_descendants)
+    index_obj["fields"] = @json.Json::array(field_values)
+    index_obj["readyAtVirtualMillis"] = @json.Json::string(
+      index.ready_millis.to_string(),
+    )
+    index_values.push(@json.Json::object(index_obj))
+  }
+  let root : Map[String, @json.Json] = Map([])
+  root["kind"] = @json.Json::string(emulator_index_metadata_kind)
+  root["version"] = @json.Json::number(1.0)
+  root["exportedAtVirtualMillis"] = @json.Json::string(
+    exported_at_virtual_millis.to_string(),
+  )
+  root["indexes"] = @json.Json::array(index_values)
+  @json.Json::object(root).stringify(indent=2) + "\n"
+}
+
+///|
+fn parse_seed_index_field(value : @json.Json) -> CompositeIndexField raise {
+  let obj = seed_json_object(value, "index field")
+  let field_path = seed_json_string_field(obj, "fieldPath", required=true)
+  let mode = seed_json_string_field(obj, "mode", required=true)
+  if mode == "ASCENDING" {
+    CompositeIndexField::{
+      field_path,
+      descending: false,
+      array_contains: false,
+    }
+  } else if mode == "DESCENDING" {
+    CompositeIndexField::{
+      field_path,
+      descending: true,
+      array_contains: false,
+    }
+  } else if mode == "ARRAY_CONTAINS" {
+    CompositeIndexField::{
+      field_path,
+      descending: false,
+      array_contains: true,
+    }
+  } else {
+    raise seed_import_error("unknown index field mode: \{mode}")
+  }
+}
+
+///|
+/// Parse the emulator-local index sidecar. Unknown additional keys are ignored
+/// so version 1 metadata can be extended without breaking this reader, but all
+/// required version 1 fields and canonical names are validated strictly.
+fn parse_seed_index_metadata(
+  text : String,
+) -> (Int64, Array[SeedCompositeIndexMetadata]) raise {
+  let json = @json.parse(text) catch {
+    error =>
+      raise seed_import_error("index metadata JSON parse failed: \{error}")
+  }
+  let root = seed_json_object(json, "index metadata")
+  let kind = seed_json_string_field(root, "kind", required=true)
+  if kind != emulator_index_metadata_kind {
+    raise seed_import_error("unsupported index metadata kind: \{kind}")
+  }
+  let version = seed_json_int64_field(root, "version")
+  if version != 1L {
+    raise seed_import_error("unsupported index metadata version \{version}")
+  }
+  if root.get("exportedAtVirtualMillis") is None {
+    raise seed_import_error("exportedAtVirtualMillis is required")
+  }
+  let exported_at = seed_json_int64_field(root, "exportedAtVirtualMillis")
+  if exported_at < 0L {
+    raise seed_import_error("exportedAtVirtualMillis must not be negative")
+  }
+  let index_values = match root.get("indexes") {
+    Some(Array(values)) => values
+    Some(_) => raise seed_import_error("indexes must be an array")
+    None => raise seed_import_error("indexes is required")
+  }
+  let indexes : Array[SeedCompositeIndexMetadata] = []
+  let names : Map[String, Bool] = Map([])
+  for index_value in index_values {
+    let obj = seed_json_object(index_value, "index metadata entry")
+    let name = seed_json_string_field(obj, "name", required=true)
+    let collection_id = seed_json_string_field(
+      obj,
+      "collectionId",
+      required=true,
+    )
+    let all_descendants = seed_json_bool_field(obj, "allDescendants")
+    if obj.get("readyAtVirtualMillis") is None {
+      raise seed_import_error("readyAtVirtualMillis is required")
+    }
+    let ready_at = seed_json_int64_field(obj, "readyAtVirtualMillis")
+    if ready_at < 0L {
+      raise seed_import_error("readyAtVirtualMillis must not be negative")
+    }
+    let field_values = match obj.get("fields") {
+      Some(Array(values)) => values
+      Some(_) => raise seed_import_error("index fields must be an array")
+      None => raise seed_import_error("index fields is required")
+    }
+    let fields : Array[CompositeIndexField] = []
+    for field_value in field_values {
+      fields.push(parse_seed_index_field(field_value))
+    }
+    validate_composite_index_definition(collection_id, fields) catch {
+      @wire.StatusError(_, message) =>
+        raise seed_import_error("invalid index definition \{name}: \{message}")
+      error => raise error
+    }
+    let canonical_name = composite_index_key(
+      collection_id, all_descendants, fields,
+    )
+    if name != canonical_name {
+      raise seed_import_error(
+        "index name does not match its canonical definition: \{name}",
+      )
+    }
+    if names.get(name) is Some(_) {
+      raise seed_import_error("duplicate index metadata entry: \{name}")
+    }
+    names[name] = true
+    indexes.push(SeedCompositeIndexMetadata::{
+      name,
+      collection_id,
+      all_descendants,
+      fields,
+      ready_at_virtual_millis: ready_at,
+    })
+  }
+  (exported_at, indexes)
+}
+
+///|
+/// Install imported main indexes without consuming virtual clock time. The
+/// sidecar stores the original exported/ready virtual timestamps, but import
+/// deliberately normalizes them onto the fresh baseline clock: an index that
+/// was READY at export is ready immediately, while a BUILDING index keeps only
+/// its remaining build duration. This keeps portable replay deterministic even
+/// though the official export does not carry the main virtual clock itself.
+fn DocumentStore::import_seed_composite_indexes(
+  self : DocumentStore,
+  exported_at_virtual_millis : Int64,
+  indexes : Array[SeedCompositeIndexMetadata],
+) -> Unit raise {
+  if self.main_frozen {
+    raise frozen_main_error()
+  }
+  let state = self.branch("main")
+  for imported in indexes {
+    let remaining = if imported.ready_at_virtual_millis <=
+      exported_at_virtual_millis {
+      0L
+    } else {
+      imported.ready_at_virtual_millis - exported_at_virtual_millis
+    }
+    if remaining > @int64.MAX_VALUE - state.clock_millis {
+      raise seed_import_error(
+        "index readyAtVirtualMillis overflows the import clock",
+      )
+    }
+    state.composite_indexes[imported.name] = CompositeIndexState::{
+      collection_id: imported.collection_id,
+      all_descendants: imported.all_descendants,
+      fields: clone_index_fields(imported.fields),
+      ready_millis: state.clock_millis + remaining,
+    }
+  }
+}
+
+///|
+async fn read_seed_index_metadata(
+  path : String,
+) -> (Int64, Array[SeedCompositeIndexMetadata])? {
+  if !@fs.exists(path) {
+    return None
+  }
+  Some(parse_seed_index_metadata(@fs.read_file(path).text()))
+}
+
+///|
 fn DocumentStore::frozen_main_documents(
   self : DocumentStore,
 ) -> Array[@firestore.Document] {
@@ -324,7 +563,17 @@ pub async fn DocumentStore::export_frozen_main(
 ) -> Int32 {
   let documents = self.frozen_main_documents()
   let state = self.branch("main")
-  write_official_seed_export(documents, output_dir, state.clock_millis * 1000L)
+  let count = write_official_seed_export(
+    documents,
+    output_dir,
+    state.clock_millis * 1000L,
+  )
+  @fs.write_file(
+    output_dir + "/firestore_export/" + emulator_index_metadata_filename,
+    encode_seed_index_metadata(state.composite_indexes, state.clock_millis),
+    create_mode=CreateOrTruncate,
+  )
+  count
 }
 
 ///|
@@ -339,6 +588,7 @@ pub async fn load_seed_import_file(
     return 0
   }
   let documents : Array[@firestore.Document] = []
+  let mut index_metadata : (Int64, Array[SeedCompositeIndexMetadata])? = None
   let file_kind = @fs.kind(path)
   if file_kind is @fs.FileKind::Directory {
     let overall = path +
@@ -348,10 +598,19 @@ pub async fn load_seed_import_file(
         "export directory does not contain firestore_export/firestore_export.overall_export_metadata",
       )
     }
+    index_metadata = read_seed_index_metadata(
+      path + "/firestore_export/" + emulator_index_metadata_filename,
+    )
     for document in read_official_seed_export(overall) {
       documents.push(document)
     }
   } else if path.has_suffix(".overall_export_metadata") {
+    index_metadata = read_seed_index_metadata(
+      export_path_join(
+        export_path_parent(path),
+        emulator_index_metadata_filename,
+      ),
+    )
     for document in read_official_seed_export(path) {
       documents.push(document)
     }
@@ -361,5 +620,11 @@ pub async fn load_seed_import_file(
       documents.push(document)
     }
   }
-  store.import_seed_documents(documents)
+  let count = store.import_seed_documents(documents)
+  match index_metadata {
+    Some((exported_at, indexes)) =>
+      store.import_seed_composite_indexes(exported_at, indexes)
+    None => ()
+  }
+  count
 }
