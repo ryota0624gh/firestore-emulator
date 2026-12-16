@@ -274,7 +274,7 @@ override that initial seed through BranchControl. Auto-generated document IDs
 are 20-character alphanumeric IDs drawn from that seeded generator.
 
 Mutating Firestore RPCs, branch-scoped index-admin RPCs, and virtual-clock
-advances are recorded per branch in a length-prefixed `FSELOG02` operation
+advances are recorded per branch in a length-prefixed `FSELOG03` operation
 log. BranchControl lifecycle and profile operations are control-plane
 operations and are not recorded in that per-branch log. Branch RPC execution
 is serialized so the log order is the state mutation order even when query
@@ -284,30 +284,38 @@ unary paths `GetOperationLog`, `ReplayOperationLog`, and `GetBranchState`
 expose recording, replay, and a deterministic state fingerprint as opaque
 binary payloads.
 
-`FSELOG02` binds the operation sequence to a versioned canonical fingerprint
-of the frozen `main` seed baseline (`FSEBASE01`). The fingerprint covers the
-baseline state inherited by branches: document names, Firestore field values,
-server timestamps, revision history, auto-ID state, and composite-index state
-in sorted order. The fingerprint format version is embedded in the fingerprint
-string. `ReplayOperationLog` rejects a log with `INVALID_ARGUMENT` when the
-current `main` baseline fingerprint does not match the fingerprint stored in
-the log. Legacy `FSELOG01` bytes are rejected explicitly because they have no
-baseline binding.
+`FSELOG03` binds the operation sequence to a baseline kind and a versioned
+baseline fingerprint. A `main` baseline uses the canonical `FSEBASE01`
+fingerprint: document names, Firestore field values, server timestamps,
+revision history, auto-ID state, and composite-index state in sorted order. It
+is validated against the current frozen `main` state and is not embedded in
+the log. A mutable-parent baseline embeds the exact explicit-create/reset-time
+parent snapshot as `FSEBRB02`; its `v1e` fingerprint is a digest of those exact
+snapshot bytes. Replay decodes that snapshot, validates its fingerprint, and
+therefore does not observe later parent writes. The snapshot preserves protobuf
+map insertion order so replayed read responses remain byte-identical, while
+state fingerprints continue to compare logical map contents canonically.
+`ReplayOperationLog` rejects a log with `INVALID_ARGUMENT` when the required
+and actual baseline fingerprints do not match, when a mutable-parent snapshot
+is missing, or when an invalid main baseline embeds a snapshot. Legacy
+`FSELOG02` bytes are still decodable as main-baseline logs; legacy `FSELOG01`
+bytes are rejected explicitly because they have no baseline binding.
 
-Portable replay across process restarts is therefore: seed every worker from
-the original seed file (or from a frozen-`main` export whose re-imported
-baseline fingerprint matches), send the saved `FSELOG02` bytes to
+Portable replay across process restarts for a main-baseline branch is: seed
+every worker from the original seed file (or from a frozen-`main` export whose
+re-imported baseline fingerprint matches), send the saved `FSELOG03` bytes to
 `ReplayOperationLog` on the same non-main branch, then compare `GetBranchState`.
 State fingerprints canonicalize document map ordering recursively, so seed
 export/import does not make fingerprints depend on protobuf map insertion
-order. Replaying `main` itself remains out of scope. Exact restart fingerprint
-equality is specified for file/imported seed baselines; arbitrary pre-freeze
-SDK writes may have equivalent logical document contents after export/import,
-but export cannot preserve their server timestamps and revision metadata. The
-official export format likewise cannot carry emulator-local composite-index
-definitions created on mutable main; preserving those across export/import is
-follow-up issue #63. Mutable non-main parent snapshots are tracked separately
-in issue #43.
+order. Mutable-parent logs carry the worker-state snapshot needed for replay,
+but restoring BranchControl registry metadata across a router restart remains
+control-plane follow-up work. Replaying `main` itself remains out of scope.
+Exact restart fingerprint equality is specified for file/imported seed
+baselines; arbitrary pre-freeze SDK writes may have equivalent logical document
+contents after export/import, but export cannot preserve their server
+timestamps and revision metadata. The official export format likewise cannot
+carry emulator-local composite-index definitions created on mutable main;
+preserving those across export/import is follow-up issue #63.
 
 `read_time` validation follows the Firestore disabled-PITR behavior because the
 emulator does not expose database PITR configuration yet: timestamps must be

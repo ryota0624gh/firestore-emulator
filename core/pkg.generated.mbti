@@ -374,8 +374,16 @@ pub(all) struct OperationLog {
   branch : String
   seed : Int64
   initial_clock_millis : Int64
+  baseline_kind : OperationLogBaselineKind
   baseline_fingerprint : String
+  baseline_snapshot : Bytes
   entries : Array[OperationLogEntry]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum OperationLogBaselineKind {
+  Main
+  MutableParent
 }
 
 #derive(Eq, @debug.Debug)

@@ -674,6 +674,39 @@ async test "branch reset restores the parent index definition set deterministica
 }
 
 ///|
+async test "mutable parent replay baseline preserves explicit index definitions" {
+  let store = strict001_strict_store()
+  store.create_branch("index-parent", "main", 0L)
+  ignore(
+    store.create_index("index-parent", strict001_composite_index_request()),
+  )
+  store.create_branch("index-child", "index-parent", 0L)
+
+  let advanced = execute_simulation_rpc_async(
+    store,
+    "index-child",
+    advance_virtual_clock_path,
+    sim001_clock_payload(strict_composite_index_build_millis + 1L),
+  )
+  assert_eq(advanced.status, 0)
+  let query = execute_simulation_rpc_async(
+    store,
+    "index-child",
+    run_query_path,
+    core004_smoke_encode(strict001_smoke_composite_query()),
+  )
+  assert_eq(query.status, 0)
+
+  let log = store.operation_log("index-child")
+  assert_eq(log.baseline_kind, OperationLogBaselineKind::MutableParent)
+  assert_true(log.baseline_snapshot.length() > 0)
+  let decoded = decode_operation_log(encode_operation_log(log))
+  let replay_store = strict001_strict_store()
+  let replayed = replay_store.replay_operation_log(decoded)
+  assert_eq(replayed, decoded.entries)
+}
+
+///|
 test "index creation validates definitions and identical creation is idempotent" {
   let store = strict001_strict_store()
   let request = strict001_composite_index_request()

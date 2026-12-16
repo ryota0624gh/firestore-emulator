@@ -32,11 +32,20 @@ pub(all) struct OperationLogEntry {
 
 ///|
 #derive(Eq, Debug)
+pub(all) enum OperationLogBaselineKind {
+  Main
+  MutableParent
+}
+
+///|
+#derive(Eq, Debug)
 pub(all) struct OperationLog {
   branch : String
   seed : Int64
   initial_clock_millis : Int64
+  baseline_kind : OperationLogBaselineKind
   baseline_fingerprint : String
+  baseline_snapshot : Bytes
   entries : Array[OperationLogEntry]
 }
 
@@ -134,7 +143,9 @@ pub fn DocumentStore::operation_log(
     branch,
     seed: state.initial_seed,
     initial_clock_millis: simulation_initial_clock_millis(),
-    baseline_fingerprint: self.main_baseline_fingerprint(),
+    baseline_kind: state.replay_baseline_kind,
+    baseline_fingerprint: state.replay_baseline_fingerprint,
+    baseline_snapshot: state.replay_baseline_snapshot,
     entries: copy_entries(state.operation_log),
   }
 }
@@ -305,8 +316,7 @@ fn encode_composite_index_state(
 /// baseline revision history, auto-ID state, and composite-index state in
 /// sorted order. Differences in any replay-relevant baseline metadata therefore
 /// fail explicitly instead of replaying against a silently different baseline.
-fn DocumentStore::main_baseline_fingerprint(self : DocumentStore) -> String {
-  let state = self.branch("main")
+fn branch_baseline_fingerprint(state : BranchDocuments) -> String {
   let buf = @buffer.Buffer()
   buf.write_bytesview(b"FSEBASE01"[:])
   buf.write_int64_be(state.next_auto_id)
@@ -357,17 +367,138 @@ fn DocumentStore::main_baseline_fingerprint(self : DocumentStore) -> String {
 }
 
 ///|
-/// Serialize an operation log in the emulator-internal FSELOG02 binary format.
+fn DocumentStore::main_baseline_fingerprint(self : DocumentStore) -> String {
+  branch_baseline_fingerprint(self.branch("main"))
+}
+
+///|
+fn capture_main_replay_baseline(state : BranchDocuments) -> Unit {
+  state.replay_baseline_kind = OperationLogBaselineKind::Main
+  state.replay_baseline_fingerprint = branch_baseline_fingerprint(state)
+  state.replay_baseline_snapshot = b""
+}
+
+///|
+fn replay_baseline_snapshot_fingerprint(data : Bytes) -> String {
+  "v1e-" +
+  simulation_modular_hash(data, 1000000007L).to_string() +
+  "-" +
+  simulation_modular_hash(data, 1000000009L).to_string() +
+  "-" +
+  simulation_modular_hash(data, 1000000021L).to_string() +
+  "-" +
+  simulation_modular_hash(data, 1000000033L).to_string()
+}
+
+///|
+fn capture_mutable_parent_replay_baseline(
+  state : BranchDocuments,
+) -> Unit raise {
+  let snapshot = encode_replay_baseline_snapshot(state)
+  state.replay_baseline_kind = OperationLogBaselineKind::MutableParent
+  state.replay_baseline_fingerprint = replay_baseline_snapshot_fingerprint(
+    snapshot,
+  )
+  state.replay_baseline_snapshot = snapshot
+}
+
+///|
+fn write_replay_baseline_document(
+  buf : @buffer.Buffer,
+  name : String,
+  document : @firestore.Document,
+) -> Unit raise {
+  sim_write_len_string(buf, name)
+  sim_write_len_bytes(buf, encode_document(document))
+}
+
+///|
+/// Serialize the exact logical document snapshot used as a mutable parent's
+/// branch baseline. Volatile branch execution state (clock, randomness,
+/// transactions, fault hit counters, and the operation log itself) is excluded
+/// because branch creation/reset reinitializes it.
+fn encode_replay_baseline_snapshot(state : BranchDocuments) -> Bytes raise {
+  let buf = @buffer.Buffer()
+  buf.write_bytesview(b"FSEBRB02"[:])
+  buf.write_int64_be(state.next_auto_id)
+  buf.write_int64_be(state.revision)
+
+  // Map order is part of the exact execution snapshot: some maintenance
+  // operations iterate document maps, and protobuf responses preserve field
+  // insertion order. The canonical fingerprint sorts keys separately.
+  buf.write_int_be(state.documents.length())
+  for name, document in state.documents {
+    write_replay_baseline_document(buf, name, document)
+  }
+
+  buf.write_int_be(state.document_revisions.length())
+  for name, document_revision in state.document_revisions {
+    sim_write_len_string(buf, name)
+    buf.write_int64_be(document_revision)
+  }
+
+  buf.write_int_be(state.history.length())
+  for name, revisions in state.history {
+    sim_write_len_string(buf, name)
+    buf.write_int_be(revisions.length())
+    for revision in revisions {
+      buf.write_int64_be(revision.revision)
+      buf.write_int64_be(revision.timestamp.seconds)
+      buf.write_int_be(revision.timestamp.nanos)
+      match revision.document {
+        Some(document) => {
+          buf.write_byte(b'\x01')
+          sim_write_len_bytes(buf, encode_document(document))
+        }
+        None => buf.write_byte(b'\x00')
+      }
+    }
+  }
+
+  buf.write_int_be(state.composite_indexes.length())
+  for name, index in state.composite_indexes {
+    encode_composite_index_state(buf, name, index)
+  }
+  buf.to_bytes()
+}
+
+///|
+fn operation_log_baseline_kind_name(kind : OperationLogBaselineKind) -> String {
+  match kind {
+    OperationLogBaselineKind::Main => "main"
+    OperationLogBaselineKind::MutableParent => "mutable-parent"
+  }
+}
+
+///|
+fn parse_operation_log_baseline_kind(
+  value : String,
+) -> OperationLogBaselineKind raise {
+  if value == "main" {
+    OperationLogBaselineKind::Main
+  } else if value == "mutable-parent" {
+    OperationLogBaselineKind::MutableParent
+  } else {
+    raise invalid_argument("invalid operation log baseline kind: " + value)
+  }
+}
+
+///|
+/// Serialize an operation log in the emulator-internal FSELOG03 binary format.
 /// The format is length-prefixed and stable across processes; it is not part of
-/// the Firestore protobuf API. FSELOG02 binds the branch operation sequence to
-/// the canonical logical fingerprint of the frozen main seed baseline.
+/// the Firestore protobuf API. FSELOG03 identifies whether the baseline is the
+/// frozen main seed or a mutable-parent snapshot. Mutable-parent snapshots are
+/// embedded so replay uses the creation/reset-time state rather than the later
+/// parent state. FSELOG02 logs remain decodable as main-baseline logs.
 pub fn encode_operation_log(log : OperationLog) -> Bytes {
   let buf = @buffer.Buffer()
-  buf.write_bytesview(b"FSELOG02"[:])
+  buf.write_bytesview(b"FSELOG03"[:])
   sim_write_len_string(buf, log.branch)
   buf.write_int64_be(log.seed)
   buf.write_int64_be(log.initial_clock_millis)
+  sim_write_len_string(buf, operation_log_baseline_kind_name(log.baseline_kind))
   sim_write_len_string(buf, log.baseline_fingerprint)
+  sim_write_len_bytes(buf, log.baseline_snapshot)
   buf.write_int_be(log.entries.length())
   for entry in log.entries {
     sim_write_len_string(buf, entry.path)
@@ -433,19 +564,186 @@ fn OperationLogReader::read_len_string(
 }
 
 ///|
+fn read_replay_baseline_count(
+  reader : OperationLogReader,
+  label : String,
+) -> Int32 raise {
+  let count = reader.read_int()
+  require_argument(count >= 0, "negative replay baseline " + label + " count")
+  count
+}
+
+///|
+fn decode_replay_baseline_document(
+  payload : Bytes,
+) -> @firestore.Document raise {
+  try @protobuf.BytesReader::from_bytes(payload) |> @protobuf.Read::read catch {
+    _ => raise invalid_argument("malformed replay baseline document protobuf")
+  }
+}
+
+///|
+fn decode_replay_baseline_timestamp(
+  reader : OperationLogReader,
+) -> @wellknown.Timestamp raise {
+  let seconds = reader.read_int64()
+  let nanos = reader.read_int()
+  let timestamp : @wellknown.Timestamp = Default::default()
+  timestamp.seconds = seconds
+  timestamp.nanos = nanos
+  timestamp
+}
+
+///|
+/// Decode an embedded mutable-parent baseline directly into the initial branch
+/// execution state used by replay. The embedded bytes are retained in branch
+/// metadata so a later GetOperationLog round trip preserves the same baseline.
+fn decode_replay_baseline_state(
+  data : Bytes,
+  seed : Int64,
+  fault_rule_count : Int32,
+  fingerprint : String,
+) -> BranchDocuments raise {
+  let reader = OperationLogReader::{ data, offset: 0, }
+  require_argument(
+    reader.read_exact(8) == b"FSEBRB02",
+    "invalid replay baseline snapshot magic",
+  )
+  let next_auto_id = reader.read_int64()
+  let revision = reader.read_int64()
+
+  let documents : Map[String, @firestore.Document] = Map([])
+  let document_count = read_replay_baseline_count(reader, "document")
+  for _ in 0..<document_count {
+    let name = reader.read_len_string()
+    documents[name] = decode_replay_baseline_document(reader.read_len_bytes())
+  }
+
+  let document_revisions : Map[String, Int64] = Map([])
+  let revision_count = read_replay_baseline_count(reader, "document revision")
+  for _ in 0..<revision_count {
+    let name = reader.read_len_string()
+    document_revisions[name] = reader.read_int64()
+  }
+
+  let history : Map[String, Array[DocumentRevision]] = Map([])
+  let history_count = read_replay_baseline_count(reader, "history")
+  for _ in 0..<history_count {
+    let name = reader.read_len_string()
+    let revisions : Array[DocumentRevision] = []
+    let entry_count = read_replay_baseline_count(reader, "history entry")
+    for _ in 0..<entry_count {
+      let revision_id = reader.read_int64()
+      let timestamp = decode_replay_baseline_timestamp(reader)
+      let has_document = reader.read_exact(1)[0]
+      let document = if has_document == b'\x01' {
+        Some(decode_replay_baseline_document(reader.read_len_bytes()))
+      } else if has_document == b'\x00' {
+        None
+      } else {
+        raise invalid_argument("invalid replay baseline optional document tag")
+      }
+      revisions.push(DocumentRevision::{
+        revision: revision_id,
+        timestamp,
+        document,
+      })
+    }
+    history[name] = revisions
+  }
+
+  let composite_indexes : Map[String, CompositeIndexState] = Map([])
+  let index_count = read_replay_baseline_count(reader, "composite index")
+  for _ in 0..<index_count {
+    let name = reader.read_len_string()
+    let collection_id = reader.read_len_string()
+    let scope = reader.read_exact(1)[0]
+    if scope != b'\x00' && scope != b'\x01' {
+      raise invalid_argument("invalid replay baseline index scope")
+    }
+    let fields : Array[CompositeIndexField] = []
+    let field_count = read_replay_baseline_count(
+      reader, "composite index field",
+    )
+    for _ in 0..<field_count {
+      let field_path = reader.read_len_string()
+      let flags = reader.read_exact(1)[0].to_int()
+      if flags < 0 || flags > 3 {
+        raise invalid_argument("invalid replay baseline index field flags")
+      }
+      let descending = (flags & 1) != 0
+      let array_contains = (flags & 2) != 0
+      if descending && array_contains {
+        raise invalid_argument("invalid replay baseline array index direction")
+      }
+      fields.push(CompositeIndexField::{
+        field_path,
+        descending,
+        array_contains,
+      })
+    }
+    composite_indexes[name] = CompositeIndexState::{
+      collection_id,
+      all_descendants: scope == b'\x01',
+      fields,
+      ready_millis: reader.read_int64(),
+    }
+  }
+  require_argument(
+    reader.offset == data.length(),
+    "trailing bytes in replay baseline snapshot",
+  )
+  BranchDocuments::{
+    documents,
+    next_auto_id,
+    revision,
+    document_revisions,
+    history,
+    copy_on_write: false,
+    rng_state: seed,
+    initial_seed: seed,
+    clock_millis: simulation_initial_clock_millis(),
+    next_transaction_id: 0L,
+    operation_log: [],
+    replaying_operation_log: false,
+    fault_rng_state: fault_rng_state_from_seed(seed),
+    fault_hits: fault_initial_hits(fault_rule_count),
+    hot_write_times: Map([]),
+    composite_indexes,
+    rpc_lock: @async.Mutex::Mutex(),
+    replay_baseline_kind: OperationLogBaselineKind::MutableParent,
+    replay_baseline_fingerprint: fingerprint,
+    replay_baseline_snapshot: data,
+  }
+}
+
+///|
 pub fn decode_operation_log(data : Bytes) -> OperationLog raise {
   let reader = OperationLogReader::{ data, offset: 0, }
   let magic = reader.read_exact(8)
   if magic == b"FSELOG01" {
     raise invalid_argument(
-      "FSELOG01 operation logs have no baseline binding; re-record as FSELOG02",
+      "FSELOG01 operation logs have no baseline binding; re-record as FSELOG03",
     )
   }
-  require_argument(magic == b"FSELOG02", "invalid operation log magic")
+  require_argument(
+    magic == b"FSELOG02" || magic == b"FSELOG03",
+    "invalid operation log magic",
+  )
   let branch = reader.read_len_string()
   let seed = reader.read_int64()
   let initial_clock_millis = reader.read_int64()
+  let baseline_kind = if magic == b"FSELOG03" {
+    parse_operation_log_baseline_kind(reader.read_len_string())
+  } else {
+    OperationLogBaselineKind::Main
+  }
   let baseline_fingerprint = reader.read_len_string()
+  let baseline_snapshot = if magic == b"FSELOG03" {
+    reader.read_len_bytes()
+  } else {
+    b""
+  }
   let entry_count = reader.read_int()
   require_argument(entry_count >= 0, "negative operation log entry count")
   let entries : Array[OperationLogEntry] = []
@@ -479,7 +777,9 @@ pub fn decode_operation_log(data : Bytes) -> OperationLog raise {
     branch,
     seed,
     initial_clock_millis,
+    baseline_kind,
     baseline_fingerprint,
+    baseline_snapshot,
     entries,
   }
 }
@@ -741,31 +1041,79 @@ fn reset_branch_for_replay(
   store : DocumentStore,
   branch : String,
   seed : Int64,
+  log : OperationLog,
 ) -> Unit raise {
   require_argument(
     branch != "main",
     "main seed replay is outside SIM-001 scope",
   )
-  let main_state = store.branch("main")
-  store.branches[branch] = BranchDocuments::{
-    documents: main_state.documents,
-    next_auto_id: main_state.next_auto_id,
-    revision: main_state.revision,
-    document_revisions: main_state.document_revisions,
-    history: main_state.history,
-    copy_on_write: true,
-    rng_state: seed,
-    initial_seed: seed,
-    clock_millis: simulation_initial_clock_millis(),
-    next_transaction_id: 0L,
-    operation_log: [],
-    replaying_operation_log: false,
-    fault_rng_state: fault_rng_state_from_seed(seed),
-    fault_hits: fault_initial_hits(store.fault_rules.length()),
-    hot_write_times: Map([]),
-    composite_indexes: clone_composite_indexes(main_state.composite_indexes),
-    rpc_lock: @async.Mutex::Mutex(),
+  let state = match log.baseline_kind {
+    OperationLogBaselineKind::Main => {
+      require_argument(
+        log.baseline_snapshot.length() == 0,
+        "operation log baseline mismatch: main baseline must not embed a snapshot",
+      )
+      let actual_baseline = store.main_baseline_fingerprint()
+      require_argument(
+        actual_baseline == log.baseline_fingerprint,
+        "operation log baseline mismatch: log requires " +
+        log.baseline_fingerprint +
+        ", current main baseline is " +
+        actual_baseline,
+      )
+      let main_state = store.branch("main")
+      BranchDocuments::{
+        documents: main_state.documents,
+        next_auto_id: main_state.next_auto_id,
+        revision: main_state.revision,
+        document_revisions: main_state.document_revisions,
+        history: main_state.history,
+        copy_on_write: true,
+        rng_state: seed,
+        initial_seed: seed,
+        clock_millis: simulation_initial_clock_millis(),
+        next_transaction_id: 0L,
+        operation_log: [],
+        replaying_operation_log: false,
+        fault_rng_state: fault_rng_state_from_seed(seed),
+        fault_hits: fault_initial_hits(store.fault_rules.length()),
+        hot_write_times: Map([]),
+        composite_indexes: clone_composite_indexes(main_state.composite_indexes),
+        rpc_lock: @async.Mutex::Mutex(),
+        replay_baseline_kind: log.baseline_kind,
+        replay_baseline_fingerprint: log.baseline_fingerprint,
+        replay_baseline_snapshot: log.baseline_snapshot,
+      }
+    }
+    OperationLogBaselineKind::MutableParent => {
+      require_argument(
+        log.baseline_snapshot.length() > 0,
+        "operation log baseline mismatch: mutable-parent baseline snapshot is missing",
+      )
+      let decoded = decode_replay_baseline_state(
+        log.baseline_snapshot,
+        seed,
+        store.fault_rules.length(),
+        log.baseline_fingerprint,
+      )
+      let actual_baseline = replay_baseline_snapshot_fingerprint(
+        log.baseline_snapshot,
+      )
+      require_argument(
+        actual_baseline == log.baseline_fingerprint,
+        "operation log baseline mismatch: log requires " +
+        log.baseline_fingerprint +
+        ", embedded mutable-parent baseline is " +
+        actual_baseline,
+      )
+      decoded
+    }
   }
+  match store.branches.get(branch) {
+    Some(current) => state.rpc_lock = current.rpc_lock
+    None => ()
+  }
+  store.branches[branch] = state
 }
 
 ///|
@@ -803,8 +1151,10 @@ async fn DocumentStore::replay_main_baseline_log(
 }
 
 ///|
-/// Replay a branch operation log from the immutable main baseline. The replayed
-/// outcomes are returned and become the branch's new in-memory operation log.
+/// Replay a branch operation log from its recorded baseline. Main-baseline logs
+/// use the current frozen main state after fingerprint validation; mutable-parent
+/// logs use the exact creation/reset-time snapshot embedded in the log. The
+/// replayed outcomes become the branch's new in-memory operation log.
 pub async fn DocumentStore::replay_operation_log(
   self : DocumentStore,
   log : OperationLog,
@@ -814,15 +1164,7 @@ pub async fn DocumentStore::replay_operation_log(
     "operation log initial clock does not match this emulator",
   )
   require_argument(log.seed > 0L, "operation log seed must be positive")
-  let actual_baseline = self.main_baseline_fingerprint()
-  require_argument(
-    actual_baseline == log.baseline_fingerprint,
-    "operation log baseline mismatch: log requires " +
-    log.baseline_fingerprint +
-    ", current main baseline is " +
-    actual_baseline,
-  )
-  reset_branch_for_replay(self, log.branch, log.seed)
+  reset_branch_for_replay(self, log.branch, log.seed, log)
   let replay_state = self.branch(log.branch)
   replay_state.replaying_operation_log = true
   defer clear_operation_log_replay(replay_state)
@@ -889,7 +1231,9 @@ async fn execute_simulation_payload(
         branch: log.branch,
         seed: log.seed,
         initial_clock_millis: log.initial_clock_millis,
+        baseline_kind: log.baseline_kind,
         baseline_fingerprint: log.baseline_fingerprint,
+        baseline_snapshot: log.baseline_snapshot,
         entries: replayed,
       }),
     ]
