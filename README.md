@@ -85,8 +85,9 @@ later `main` writes fail with FAILED_PRECONDITION. While seeding, the router
 replicates `main` RPCs to every worker so each worker has the baseline. A
 lazily created branch shares that immutable baseline until its first write
 (coarse-grained copy-on-write), after which it is independently mutable.
-Listen and aggregation RPCs remain UNIMPLEMENTED until their respective CORE
-issues. Branch-control RPCs are implemented by BRANCH-002.
+Listen and Write streaming RPCs are implemented by LISTEN-001. Aggregation
+RPCs remain UNIMPLEMENTED until their respective CORE issues. Branch-control
+RPCs are implemented by BRANCH-002.
 
 ## Branch control API
 
@@ -137,6 +138,32 @@ binary payloads.
 with the replayed outcomes. Replaying `main` itself is intentionally out of
 SIM-001 scope; portable seed/log replay across process restarts is tracked in
 IMPORT-001 and SIM-001-followup #39.
+
+## Listen and Write streams
+
+`Listen` is proxied as a long-lived bidirectional stream through the router and
+owned by the worker for the selected branch. Document and structured-query
+targets send an initial snapshot followed by live `DocumentChange`,
+`DocumentDelete`, or `DocumentRemove` messages after committed mutations.
+Delivery is branch-local: listener registrations live only in the worker that
+owns the branch, and mutation publication uses that branch's document revision
+history. `removeTarget` unregisters the target and acknowledges it with a
+`REMOVE` target change while keeping the stream open for other targets.
+
+Listen resume tokens are emulator-local big-endian branch revisions. A resumed
+target receives document mutations newer than that revision; `read_time` resume
+is mapped to the latest branch revision at or before the timestamp. Query
+targets are re-evaluated after each atomic mutation batch, which favors simple
+branch-local correctness over scan efficiency. `expected_count` /
+`ExistenceFilter` reconciliation is tracked as LISTEN-001-followup #46.
+
+`Write` implements the bidirectional stream handshake and ordered atomic write
+batches. The first request creates or resumes a stream ID and returns an opaque
+stream token; subsequent requests must acknowledge the latest token. Tokens are
+deterministic branch revision positions and therefore also reproduce under
+SIM-001 operation-log replay. Listen control messages themselves are stream
+lifecycle operations and are not operation-log entries; each Write request is
+executed through the normal simulation path.
 
 ## Fault injection
 

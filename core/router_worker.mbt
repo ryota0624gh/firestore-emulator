@@ -1108,10 +1108,41 @@ fn debug_echo_response(
 }
 
 ///|
+async fn publish_after_firestore_rpc(
+  registry : ListenRegistry,
+  store : DocumentStore,
+  branch : String,
+  path : String,
+) -> Unit {
+  if path.has_prefix("/google.firestore.v1.Firestore/") {
+    ignore(publish_listen_branch(registry, store, branch) catch { _ => () })
+  }
+}
+
+///|
+async fn write_stream_error_end(conn : UnixConn, error : Error) -> Unit {
+  match error {
+    @wire.StatusError(status, message) =>
+      write_end(conn, status.code(), message) catch {
+        _ => ()
+      }
+    _ =>
+      write_end(
+        conn,
+        status_internal(),
+        "internal Write stream error: \{error}",
+      ) catch {
+        _ => ()
+      }
+  }
+}
+
+///|
 async fn worker_connection(
   conn : UnixConn,
   worker_id : Int32,
   store : DocumentStore,
+  listen_registry : ListenRegistry,
 ) -> Unit {
   defer conn.close()
   let first = read_frame(conn) catch { _ => return }
@@ -1119,6 +1150,20 @@ async fn worker_connection(
     Open(path~, branch~, deadline_millis~, ..) => {
       let started = @async.now()
       let request_payloads : Array[Bytes] = []
+      let listen_client = if path == listen_stream_path {
+        Some(listen_registry.open_client(branch, conn))
+      } else {
+        None
+      }
+      defer (match listen_client {
+        Some(client) => listen_registry.close_client(client.id)
+        None => ()
+      })
+      let write_state = if path == write_stream_path {
+        Some(WriteStreamState::new())
+      } else {
+        None
+      }
       for ;; {
         if deadline_expired(deadline_millis, started) {
           write_end(conn, status_deadline_exceeded(), "deadline exceeded") catch {
@@ -1138,12 +1183,71 @@ async fn worker_connection(
                   ),
                 ),
               )
+            } else if path == listen_stream_path {
+              match listen_client {
+                Some(client) =>
+                  if !handle_listen_stream_message(
+                      listen_registry, store, client, payload,
+                    ) {
+                    return
+                  }
+                None => ()
+              }
+            } else if path == write_stream_path {
+              match write_state {
+                Some(state) => {
+                  let normalized = normalize_write_stream_request(
+                    state, worker_id, branch, payload,
+                  ) catch {
+                    error => {
+                      write_stream_error_end(conn, error)
+                      return
+                    }
+                  }
+                  let outcome = execute_simulation_rpc_async(
+                    store, branch, path, normalized,
+                  ) catch {
+                    error => {
+                      write_end(
+                        conn,
+                        status_internal(),
+                        "internal Write stream dispatch error: \{error}",
+                      ) catch {
+                        _ => ()
+                      }
+                      return
+                    }
+                  }
+                  if outcome.status != 0 {
+                    write_end(conn, outcome.status, outcome.message) catch {
+                      _ => ()
+                    }
+                    publish_after_firestore_rpc(
+                      listen_registry, store, branch, path,
+                    )
+                    return
+                  }
+                  for response in outcome.responses {
+                    write_frame(conn, ResponseMessage(response))
+                  }
+                  publish_after_firestore_rpc(
+                    listen_registry, store, branch, path,
+                  )
+                }
+                None => ()
+              }
             } else {
               request_payloads.push(payload)
             }
           HalfClose => {
             if path == debug_echo_path {
               write_end(conn, 0, "")
+              return
+            }
+            if path == listen_stream_path || path == write_stream_path {
+              write_end(conn, 0, "") catch {
+                _ => ()
+              }
               return
             }
             if request_payloads.length() != 1 {
@@ -1175,12 +1279,14 @@ async fn worker_connection(
               write_end(conn, outcome.status, outcome.message) catch {
                 _ => ()
               }
+              publish_after_firestore_rpc(listen_registry, store, branch, path)
               return
             }
             for response in outcome.responses {
               write_frame(conn, ResponseMessage(response))
             }
             write_end(conn, 0, "")
+            publish_after_firestore_rpc(listen_registry, store, branch, path)
             return
           }
           Cancel => return
@@ -1205,6 +1311,7 @@ pub async fn run_worker(
   }
   let listener = UnixListener::listen(socket_path)
   let store = DocumentStore::new_with_fault_rules(fault_rules)
+  let listen_registry = ListenRegistry::new()
   defer listener.close()
   println(
     "mode=worker worker-id=\{worker_id} status=serving socket=\{socket_path}",
@@ -1213,7 +1320,7 @@ pub async fn run_worker(
     for ;; {
       let conn = listener.accept()
       group.spawn_bg(allow_failure=true, () => {
-        worker_connection(conn, worker_id, store)
+        worker_connection(conn, worker_id, store, listen_registry)
       })
     }
   })

@@ -11,6 +11,7 @@ pub(all) enum Mode {
   Branch002Smoke
   Sim001Smoke
   Fault001Smoke
+  Listen001Smoke
 }
 
 ///|
@@ -233,6 +234,16 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         worker_socket_path: None,
         fault_scenario: "",
       }
+    ["listen001-smoke", listen_addr] =>
+      LaunchConfig::{
+        mode: Listen001Smoke,
+        worker_id: None,
+        listen_addr,
+        workers: 0,
+        socket_dir: "",
+        worker_socket_path: None,
+        fault_scenario: "",
+      }
     _ => raise Failure::Failure("expected 'router' or 'worker <worker-id>'")
   }
 }
@@ -253,5 +264,6 @@ pub fn LaunchConfig::describe(self : LaunchConfig) -> String {
     Branch002Smoke => "mode=branch002-smoke listen=\{self.listen_addr}"
     Sim001Smoke => "mode=sim001-smoke listen=\{self.listen_addr}"
     Fault001Smoke => "mode=fault001-smoke listen=\{self.listen_addr}"
+    Listen001Smoke => "mode=listen001-smoke listen=\{self.listen_addr}"
   }
 }
