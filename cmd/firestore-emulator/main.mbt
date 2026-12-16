@@ -47,6 +47,7 @@ async fn run_config(config : @core.LaunchConfig) -> Unit {
     @core.Mode::Core003Smoke => @core.run_core003_smoke(config.listen_addr)
     @core.Mode::Core004Smoke => @core.run_core004_smoke(config.listen_addr)
     @core.Mode::Core005Smoke => @core.run_core005_smoke(config.listen_addr)
+    @core.Mode::Core034Smoke => @core.run_core034_smoke(config.listen_addr)
     @core.Mode::Branch001Smoke => @core.run_branch001_smoke(config.listen_addr)
     @core.Mode::Branch002Smoke => @core.run_branch002_smoke(config.listen_addr)
     @core.Mode::Branch036Smoke =>

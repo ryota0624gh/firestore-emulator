@@ -405,6 +405,58 @@ fn clone_value(value : @firestore.Value) -> @firestore.Value {
 }
 
 ///|
+/// Firestore document timestamps are stored at microsecond precision. Query
+/// operands deliberately do not use this normalization: they keep the client's
+/// original nanosecond value.
+fn truncate_timestamp_to_micros(
+  timestamp : @wellknown.Timestamp,
+) -> @wellknown.Timestamp {
+  let truncated : @wellknown.Timestamp = Default::default()
+  truncated.seconds = timestamp.seconds
+  truncated.nanos = timestamp.nanos - timestamp.nanos % 1000
+  truncated
+}
+
+///|
+fn normalize_document_value(value : @firestore.Value) -> @firestore.Value {
+  match value.value_type {
+    @firestore.Value_ValueType::TimestampValue(timestamp) => {
+      let normalized : @firestore.Value = Default::default()
+      normalized.value_type = @firestore.Value_ValueType::TimestampValue(
+        truncate_timestamp_to_micros(timestamp),
+      )
+      normalized
+    }
+    @firestore.Value_ValueType::ArrayValue(array) => {
+      let values : Array[@firestore.Value] = []
+      for item in array.values {
+        values.push(normalize_document_value(item))
+      }
+      array_value(values)
+    }
+    @firestore.Value_ValueType::MapValue(map) => {
+      let fields : Map[String, @firestore.Value] = Map([])
+      for key, item in map.fields {
+        fields[key] = normalize_document_value(item)
+      }
+      map_value(fields)
+    }
+    _ => clone_value(value)
+  }
+}
+
+///|
+fn normalize_document_fields(
+  fields : Map[String, @firestore.Value],
+) -> Map[String, @firestore.Value] {
+  let normalized : Map[String, @firestore.Value] = Map([])
+  for key, value in fields {
+    normalized[key] = normalize_document_value(value)
+  }
+  normalized
+}
+
+///|
 pub fn clone_document(document : @firestore.Document) -> @firestore.Document {
   let cloned : @firestore.Document = Default::default()
   cloned.name = document.name
@@ -867,8 +919,9 @@ fn apply_field_transform(
       let values = current_array(current)
       let result : @firestore.Value = Default::default()
       for element in elements.values {
-        if !array_contains(values, element) {
-          values.push(clone_value(element))
+        let normalized_element = normalize_document_value(element)
+        if !array_contains(values, normalized_element) {
+          values.push(normalized_element)
         }
       }
       result.value_type = @firestore.Value_ValueType::ArrayValue({ values, })
@@ -883,10 +936,14 @@ fn apply_field_transform(
       elements,
     ) => {
       let existing = current_array(current)
+      let removals : Array[@firestore.Value] = []
+      for element in elements.values {
+        removals.push(normalize_document_value(element))
+      }
       let values : Array[@firestore.Value] = []
       for element in existing {
         let mut remove = false
-        for removal in elements.values {
+        for removal in removals {
           if value_equal(element, removal) {
             remove = true
             break
