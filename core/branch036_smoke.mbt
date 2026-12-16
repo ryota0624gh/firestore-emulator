@@ -149,6 +149,51 @@ async fn branch036_get_with_retry(
 }
 
 ///|
+async fn branch036_wait_invalidated(
+  channel : @net.MuxChannel,
+  branch : String,
+  document_id : String,
+) -> Unit {
+  for _ in 0..<100 {
+    let (status, _, message) = branch036_get(channel, branch, document_id)
+    if status == @moonrpc.Status::FailedPrecondition.code() &&
+      message.contains("worker restart") {
+      return
+    }
+    @async.sleep(30)
+  }
+  raise Failure::Failure(
+    "BRANCH-036 smoke: branch did not become explicitly invalidated after worker restart",
+  )
+}
+
+///|
+async fn branch036_reset_with_retry(
+  channel : @net.MuxChannel,
+  branch : String,
+) -> Unit {
+  for _ in 0..<100 {
+    let (status, _, message) = branch002_control_rpc(
+      channel,
+      reset_branch_path,
+      encode_control_message(branch002_key(branch)),
+    )
+    if status == 0 {
+      return
+    }
+    if status != @moonrpc.Status::Internal.code() {
+      raise Failure::Failure(
+        "BRANCH-036 smoke: ResetBranch failed with status \{status}: \{message}",
+      )
+    }
+    @async.sleep(30)
+  }
+  raise Failure::Failure(
+    "BRANCH-036 smoke: ResetBranch did not succeed after worker restart",
+  )
+}
+
+///|
 pub async fn run_branch036_smoke(
   listen_addr : String,
   socket_dir : String,
@@ -337,6 +382,78 @@ pub async fn run_branch036_smoke(
     )
     branch036_expect_replicas_consistent(socket_dir)
 
+    let explicit_create = branch002_create_request(
+      "branch036-explicit-restart", "main", 60L,
+    )
+    explicit_create.fault_rules = [branch002_get_fault_rule(1)]
+    ignore(
+      branch002_control_unary(
+        channel,
+        create_branch_path,
+        encode_control_message(explicit_create),
+      ),
+    )
+    let delete_create = branch002_create_request(
+      "branch036-explicit-delete", "main", 60L,
+    )
+    ignore(
+      branch002_control_unary(
+        channel,
+        create_branch_path,
+        encode_control_message(delete_create),
+      ),
+    )
+    let restart_parent_create = branch002_create_request(
+      "branch036-restart-parent", "main", 0L,
+    )
+    ignore(
+      branch002_control_unary(
+        channel,
+        create_branch_path,
+        encode_control_message(restart_parent_create),
+      ),
+    )
+    let restart_child_create = branch002_create_request(
+      "branch036-restart-child", "branch036-restart-parent", 0L,
+    )
+    ignore(
+      branch002_control_unary(
+        channel,
+        create_branch_path,
+        encode_control_message(restart_child_create),
+      ),
+    )
+    let restart_update = branch001_smoke_score_update("shared", 77L)
+    let (restart_update_status, _, restart_update_message) = branch036_rpc(
+      channel,
+      "branch036-explicit-restart",
+      update_document_path,
+      core003_smoke_encode(restart_update),
+    )
+    branch036_expect(
+      restart_update_status == 0,
+      "explicit branch pre-restart update failed with status \{restart_update_status}: \{restart_update_message}",
+    )
+    branch036_expect(
+      branch001_smoke_get_score(channel, "branch036-explicit-restart", "shared") ==
+      integer_value(77L),
+      "explicit branch pre-restart write was not visible",
+    )
+    let (pre_echo_status, pre_echo_body) = echo_debug(
+      channel, "branch036-explicit-restart", "before-restart",
+    )
+    branch036_expect(
+      pre_echo_status == 0,
+      "explicit branch pre-restart echo failed with status \{pre_echo_status}",
+    )
+    let explicit_worker_before = field_value(pre_echo_body, "worker").unwrap_or(
+      "",
+    )
+    branch036_expect(
+      explicit_worker_before != "",
+      "explicit branch pre-restart echo did not report a worker",
+    )
+
     let old_pid0 = read_worker_pid(socket_dir, 0)
     let old_pid1 = read_worker_pid(socket_dir, 1)
     kill_pid(old_pid0)
@@ -360,6 +477,161 @@ pub async fn run_branch036_smoke(
       restarted_document.create_time == clocked_before.create_time &&
       restarted_document.update_time == clocked_before.update_time,
       "worker restart changed virtual-clock-derived seed timestamps",
+    )
+
+    branch036_wait_invalidated(channel, "branch036-explicit-restart", "shared")
+    let invalid_update = branch001_smoke_score_update("shared", 88L)
+    let (invalid_write_status, _, invalid_write_message) = branch036_rpc(
+      channel,
+      "branch036-explicit-restart",
+      update_document_path,
+      core003_smoke_encode(invalid_update),
+    )
+    branch036_expect(
+      invalid_write_status == @moonrpc.Status::FailedPrecondition.code() &&
+      invalid_write_message.contains("worker restart"),
+      "invalidated explicit branch write returned status \{invalid_write_status}: \{invalid_write_message}",
+    )
+
+    let restart_listed = branch002_list(channel)
+    let restart_info = branch002_find(
+      restart_listed, "branch036-explicit-restart",
+    )
+    branch036_expect(
+      restart_info is Some(_),
+      "invalidated explicit branch missing from ListBranches",
+    )
+    match restart_info {
+      Some(info) => {
+        branch036_expect(info.seed == 42L, "restart-listed seed mismatch")
+        branch036_expect(
+          info.idle_ttl_seconds == 60L,
+          "restart-listed TTL mismatch",
+        )
+        branch036_expect(
+          info.fault_rules == [branch002_get_fault_rule(1)],
+          "restart-listed fault rules mismatch",
+        )
+      }
+      None => ()
+    }
+    branch036_expect(
+      branch002_find(restart_listed, "branch036-explicit-delete") is Some(_),
+      "delete candidate missing from ListBranches after restart",
+    )
+    let (duplicate_status, _, duplicate_message) = branch002_control_rpc(
+      channel,
+      create_branch_path,
+      encode_control_message(explicit_create),
+    )
+    branch036_expect(
+      duplicate_status == @moonrpc.Status::AlreadyExists.code(),
+      "recreating an invalidated branch without delete returned status \{duplicate_status}: \{duplicate_message}",
+    )
+
+    let (child_reset_status, _, child_reset_message) = branch002_control_rpc(
+      channel,
+      reset_branch_path,
+      encode_control_message(branch002_key("branch036-restart-child")),
+    )
+    branch036_expect(
+      child_reset_status == @moonrpc.Status::FailedPrecondition.code() &&
+      child_reset_message.contains("parent branch state was invalidated"),
+      "resetting a child before its invalidated parent returned status \{child_reset_status}: \{child_reset_message}",
+    )
+    branch036_reset_with_retry(channel, "branch036-restart-parent")
+    branch036_reset_with_retry(channel, "branch036-restart-child")
+    branch036_expect(
+      branch001_smoke_get_score(channel, "branch036-restart-child", "shared") ==
+      integer_value(7L),
+      "child reset after parent recovery did not restore the main baseline",
+    )
+
+    branch036_reset_with_retry(channel, "branch036-explicit-restart")
+    branch036_expect(
+      branch001_smoke_get_score(channel, "branch036-explicit-restart", "shared") ==
+      integer_value(7L),
+      "reset after worker restart did not restore the main baseline",
+    )
+    let missing_payload = core003_smoke_encode(
+      fault001_get_request("missing", "doc"),
+    )
+    let (restart_fault_status, _, restart_fault_message) = branch036_rpc(
+      channel, "branch036-explicit-restart", get_document_path, missing_payload,
+    )
+    branch036_expect(
+      restart_fault_status == @moonrpc.Status::Unavailable.code(),
+      "reset did not redistribute branch fault rules: status \{restart_fault_status}: \{restart_fault_message}",
+    )
+    let post_reset_update = branch001_smoke_score_update("shared", 99L)
+    let (post_reset_status, _, post_reset_message) = branch036_rpc(
+      channel,
+      "branch036-explicit-restart",
+      update_document_path,
+      core003_smoke_encode(post_reset_update),
+    )
+    branch036_expect(
+      post_reset_status == 0,
+      "post-reset write failed with status \{post_reset_status}: \{post_reset_message}",
+    )
+    branch036_expect(
+      branch001_smoke_get_score(channel, "branch036-explicit-restart", "shared") ==
+      integer_value(99L),
+      "post-reset write was not visible",
+    )
+    let (post_echo_status, post_echo_body) = echo_debug(
+      channel, "branch036-explicit-restart", "after-reset",
+    )
+    branch036_expect(
+      post_echo_status == 0,
+      "explicit branch post-reset echo failed with status \{post_echo_status}",
+    )
+    branch036_expect(
+      field_value(post_echo_body, "worker").unwrap_or("") ==
+      explicit_worker_before,
+      "explicit branch affinity moved after worker restart",
+    )
+
+    ignore(
+      branch002_control_unary(
+        channel,
+        delete_branch_path,
+        encode_control_message(branch002_key("branch036-explicit-delete")),
+      ),
+    )
+    branch036_expect(
+      branch002_find(branch002_list(channel), "branch036-explicit-delete")
+      is None,
+      "invalidated branch was not removed by DeleteBranch",
+    )
+    ignore(
+      branch002_control_unary(
+        channel,
+        create_branch_path,
+        encode_control_message(delete_create),
+      ),
+    )
+    branch036_expect(
+      branch001_smoke_get_score(channel, "branch036-explicit-delete", "shared") ==
+      integer_value(7L),
+      "recreated branch did not start from the main baseline",
+    )
+    let fresh_create = branch002_create_request(
+      "branch036-explicit-after-restart", "main", 0L,
+    )
+    ignore(
+      branch002_control_unary(
+        channel,
+        create_branch_path,
+        encode_control_message(fresh_create),
+      ),
+    )
+    branch036_expect(
+      branch001_smoke_get_score(
+        channel, "branch036-explicit-after-restart", "shared",
+      ) ==
+      integer_value(7L),
+      "new explicit branch was not usable after worker restart",
     )
     branch036_expect_replicas_consistent(socket_dir)
 
