@@ -63,9 +63,10 @@ priv struct TransactionState {
   branch : String
   mode : TransactionMode
   sequence : Int64
-  snapshot_revision : Int64
-  snapshot_time : @wellknown.Timestamp
-  snapshot_documents : Map[String, @firestore.Document]
+  mut snapshot_revision : Int64
+  mut snapshot_time : @wellknown.Timestamp
+  mut snapshot_documents : Map[String, @firestore.Document]
+  mut snapshot_initialized : Bool
   read_names : Map[String, Bool]
   write_names : Map[String, Bool]
   query_reads : Array[TransactionQueryRead]
@@ -1364,6 +1365,13 @@ fn DocumentStore::transaction_snapshot(
   transaction_bytes : Bytes,
 ) -> (Map[String, @firestore.Document], TransactionState) raise {
   let transaction = self.require_transaction(branch, transaction_bytes)
+  if !transaction.snapshot_initialized {
+    let state = self.branch(branch)
+    transaction.snapshot_revision = state.revision
+    transaction.snapshot_time = timestamp_from_unix_millis(state.clock_millis)
+    transaction.snapshot_documents = share_documents(state.documents)
+    transaction.snapshot_initialized = true
+  }
   (transaction.snapshot_documents, transaction)
 }
 
@@ -1819,13 +1827,13 @@ pub fn DocumentStore::batch_get_documents(
       begin_request.database = request.database
       begin_request.options = Some(begin_options)
       let begun = self.begin_transaction(branch, begin_request, now_millis)
-      let active_transaction = self.require_transaction(
+      let (snapshot, active_transaction) = self.transaction_snapshot(
         branch,
         begun.transaction,
       )
       transaction = Some(active_transaction)
       response_transaction = begun.transaction
-      active_transaction.snapshot_documents
+      snapshot
     }
   }
   let read_time = timestamp_from_unix_millis(now_millis)
@@ -2055,7 +2063,9 @@ pub fn DocumentStore::begin_transaction(
   observe_branch_time(state, now_millis)
   let mut mode = TransactionMode::ReadWrite
   let mut snapshot_time = timestamp_from_unix_millis(now_millis)
-  let mut snapshot_documents = share_documents(state.documents)
+  let snapshot_documents_empty : Map[String, @firestore.Document] = Map([])
+  let mut snapshot_documents = snapshot_documents_empty
+  let mut snapshot_initialized = false
   match request.options {
     None => ()
     Some(options) =>
@@ -2076,6 +2086,8 @@ pub fn DocumentStore::begin_transaction(
         }
         @firestore.TransactionOptions_Mode::ReadOnly(read_only) => {
           mode = TransactionMode::ReadOnly
+          snapshot_initialized = true
+          snapshot_documents = share_documents(state.documents)
           match read_only.consistency_selector {
             @firestore.TransactionOptions_ReadOnly_ConsistencySelector::NotSet =>
               ()
@@ -2100,6 +2112,7 @@ pub fn DocumentStore::begin_transaction(
     snapshot_revision: state.revision,
     snapshot_time,
     snapshot_documents,
+    snapshot_initialized,
     read_names: Map([]),
     write_names: Map([]),
     query_reads: [],
@@ -2285,7 +2298,9 @@ pub fn DocumentStore::rollback_transaction(
 ///|
 /// Apply a non-transactional Commit atomically. Transactional Commit uses
 /// optimistic conflict detection against every document read or written after
-/// BeginTransaction.
+/// the transaction snapshot. Read-write snapshots are materialized at the
+/// first transactional read; a transaction with no reads uses its Begin
+/// revision so blind write-write conflicts remain visible.
 pub fn DocumentStore::commit_documents(
   self : DocumentStore,
   branch : String,

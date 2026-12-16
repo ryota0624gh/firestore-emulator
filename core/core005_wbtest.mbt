@@ -128,7 +128,64 @@ test "read-write transaction conflict aborts loser instead of official emulator 
 }
 
 ///|
-test "transaction snapshot stays stable while an overlapping write causes abort" {
+test "read-write transaction snapshot starts at first read and then stays stable" {
+  let store = DocumentStore::new()
+  ignore(
+    store.create_document(
+      "branch-a",
+      core003_create_request("alice", core003_document("")),
+      1000L,
+    ),
+  )
+  let transaction = store.begin_transaction(
+    "branch-a",
+    core005_begin_read_write(),
+    2000L,
+  )
+
+  let before_first_read : @firestore.Document = Default::default()
+  before_first_read.name = core003_alice()
+  before_first_read.fields["score"] = integer_value(9)
+  let before_first_read_update : @firestore.UpdateDocumentRequest = Default::default()
+  before_first_read_update.document = Some(before_first_read)
+  ignore(store.update_document("branch-a", before_first_read_update, 2500L))
+
+  let first_read = store.get_document(
+    "branch-a",
+    core005_transactional_get(core003_alice(), transaction.transaction),
+  )
+  assert_eq(first_read.fields["score"], integer_value(9))
+
+  let after_first_read : @firestore.Document = Default::default()
+  after_first_read.name = core003_alice()
+  after_first_read.fields["score"] = integer_value(10)
+  let after_first_read_update : @firestore.UpdateDocumentRequest = Default::default()
+  after_first_read_update.document = Some(after_first_read)
+  ignore(store.update_document("branch-a", after_first_read_update, 2600L))
+
+  let second_read = store.get_document(
+    "branch-a",
+    core005_transactional_get(core003_alice(), transaction.transaction),
+  )
+  assert_eq(second_read.fields["score"], integer_value(9))
+  expect_status_error(
+    () => {
+      ignore(
+        store.commit_documents(
+          "branch-a",
+          core005_commit(transaction.transaction, [
+            core005_score_write(core003_alice(), 3L),
+          ]),
+          3000L,
+        ),
+      )
+    },
+    @moonrpc.Status::Aborted,
+  )
+}
+
+///|
+test "write after begin before first read joins the snapshot without conflict" {
   let store = DocumentStore::new()
   ignore(
     store.create_document(
@@ -154,21 +211,15 @@ test "transaction snapshot stays stable while an overlapping write causes abort"
     "branch-a",
     core005_transactional_get(core003_alice(), transaction.transaction),
   )
-  assert_eq(snapshot_read.fields["score"], integer_value(1))
-  expect_status_error(
-    () => {
-      ignore(
-        store.commit_documents(
-          "branch-a",
-          core005_commit(transaction.transaction, [
-            core005_score_write(core003_alice(), 3L),
-          ]),
-          3000L,
-        ),
-      )
-    },
-    @moonrpc.Status::Aborted,
+  assert_eq(snapshot_read.fields["score"], integer_value(9))
+  let committed = store.commit_documents(
+    "branch-a",
+    core005_commit(transaction.transaction, [
+      core005_score_write(core003_alice(), 3L),
+    ]),
+    3000L,
   )
+  assert_eq(committed.write_results.length(), 1)
 }
 
 ///|
