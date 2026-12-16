@@ -77,8 +77,10 @@ The router terminates plaintext gRPC with moonrpc, selects a fixed worker for
 each `x-emulator-branch` value, and forwards opaque protobuf message bytes over
 Unix domain sockets with length-prefixed framing. Workers are re-executions of
 the same binary and are restarted after abnormal exits. Firestore document
-dispatch is implemented by CORE-003 and later issues; until then non-debug
-Firestore RPCs terminate as UNIMPLEMENTED after exercising the same IPC path.
+dispatch for document CRUD, preconditions, update masks, transforms, BatchGet,
+ListDocuments, and non-transactional Commit is implemented in the worker.
+Query, transaction, Listen, and branch-control RPCs remain UNIMPLEMENTED until
+their respective CORE/BRANCH issues.
 
 ## Feasibility gates (before committing to the architecture)
 

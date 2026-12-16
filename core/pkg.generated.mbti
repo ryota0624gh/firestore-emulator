@@ -4,18 +4,42 @@ package "ryota0624gh/firestore-emulator/core"
 import {
   "moonbitlang/async/socket",
   "moonbitlang/core/debug",
+  "moonbitlang/protobuf/google/protobuf",
+  "ryota0624gh/firestore_v1_proto/google/firestore/v1",
 }
 
 // Values
+pub fn apply_field_transforms(@v1.Document, Array[@v1.DocumentTransform_FieldTransform], @protobuf.Timestamp) -> Array[@v1.Value] raise
+
+pub let batch_get_documents_path : String
+
+pub fn clone_document(@v1.Document) -> @v1.Document
+
+pub let commit_path : String
+
 pub fn cpu_count() -> Int32
+
+pub let create_document_path : String
 
 pub let debug_echo_path : String
 
 pub fn decode_frame_payload(Bytes) -> IpcFrame raise
 
+pub let delete_document_path : String
+
+pub fn dispatch_document_rpc(DocumentStore, String, String, Bytes, Int64) -> Array[Bytes] raise
+
+pub fn double_value(Double) -> @v1.Value
+
 pub fn encode_frame(IpcFrame) -> Bytes
 
+pub let get_document_path : String
+
+pub fn integer_value(Int64) -> @v1.Value
+
 pub fn kill_pid(Int32) -> Unit raise
+
+pub let list_documents_path : String
 
 pub let max_ipc_frame_len : Int32
 
@@ -27,11 +51,19 @@ pub async fn read_frame(UnixConn) -> IpcFrame
 
 pub async fn run_core002_smoke(String, String) -> Unit
 
+pub async fn run_core003_smoke(String) -> Unit
+
 pub async fn run_router(String, Int32, String) -> Unit
 
 pub async fn run_worker(Int32, String) -> Unit
 
+pub fn string_value(String) -> @v1.Value
+
+pub fn timestamp_from_unix_millis(Int64) -> @protobuf.Timestamp
+
 pub fn unlink_unix_socket(String) -> Unit
+
+pub let update_document_path : String
 
 pub fn usage() -> String
 
@@ -51,6 +83,19 @@ pub fn BranchAffinity::assignment(Self, String) -> Int32?
 pub fn BranchAffinity::load(Self, Int32) -> Int32
 pub fn BranchAffinity::new(Int32) -> Self raise
 pub fn BranchAffinity::worker_count(Self) -> Int32
+
+pub struct DocumentStore {
+  // private fields
+}
+pub fn DocumentStore::apply_write(Self, String, @v1.Write, Int64) -> @v1.WriteResult raise
+pub fn DocumentStore::batch_get_documents(Self, String, @v1.BatchGetDocumentsRequest, Int64) -> Array[@v1.BatchGetDocumentsResponse] raise
+pub fn DocumentStore::commit_documents(Self, String, @v1.CommitRequest, Int64) -> @v1.CommitResponse raise
+pub fn DocumentStore::create_document(Self, String, @v1.CreateDocumentRequest, Int64) -> @v1.Document raise
+pub fn DocumentStore::delete_document(Self, String, @v1.DeleteDocumentRequest) -> Unit raise
+pub fn DocumentStore::get_document(Self, String, @v1.GetDocumentRequest) -> @v1.Document raise
+pub fn DocumentStore::list_documents(Self, String, @v1.ListDocumentsRequest) -> @v1.ListDocumentsResponse raise
+pub fn DocumentStore::new() -> Self
+pub fn DocumentStore::update_document(Self, String, @v1.UpdateDocumentRequest, Int64) -> @v1.Document raise
 
 pub(all) enum IpcFrame {
   Open(path~ : String, branch~ : String, deadline_millis~ : Int32?, metadata~ : Array[(Bytes, Bytes)])
@@ -77,6 +122,7 @@ pub(all) enum Mode {
   Router
   Worker
   Core002Smoke
+  Core003Smoke
 }
 
 pub struct RouterServer {
