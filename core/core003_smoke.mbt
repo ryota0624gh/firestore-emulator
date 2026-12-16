@@ -51,6 +51,8 @@ fn core003_smoke_create_request() -> @firestore.CreateDocumentRequest {
   let document : @firestore.Document = Default::default()
   document.fields["displayName"] = string_value("Alice")
   document.fields["score"] = integer_value(1)
+  document.fields["highScore"] = integer_value(3)
+  document.fields["lowScore"] = integer_value(8)
   let request : @firestore.CreateDocumentRequest = Default::default()
   request.parent = core003_smoke_parent()
   request.collection_id = "users"
@@ -73,9 +75,21 @@ fn core003_smoke_transform_commit() -> @firestore.CommitRequest {
   increment.transform_type = @firestore.DocumentTransform_FieldTransform_TransformType::Increment(
     integer_value(2),
   )
+  let maximum : @firestore.DocumentTransform_FieldTransform = Default::default()
+  maximum.field_path = "highScore"
+  maximum.transform_type = @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(
+    integer_value(5),
+  )
+  let minimum : @firestore.DocumentTransform_FieldTransform = Default::default()
+  minimum.field_path = "lowScore"
+  minimum.transform_type = @firestore.DocumentTransform_FieldTransform_TransformType::Minimum(
+    integer_value(6),
+  )
   let transform : @firestore.DocumentTransform = Default::default()
   transform.document = core003_smoke_document_name()
   transform.field_transforms.push(increment)
+  transform.field_transforms.push(maximum)
+  transform.field_transforms.push(minimum)
   let write : @firestore.Write = Default::default()
   write.operation = @firestore.Write_Operation::Transform(transform)
   let request : @firestore.CommitRequest = Default::default()
@@ -191,6 +205,19 @@ pub async fn run_core003_smoke(listen_addr : String) -> Unit {
       commit_response.write_results.length() == 1,
       "Commit returned unexpected write result count",
     )
+    let transform_results = commit_response.write_results[0].transform_results
+    core003_smoke_expect(
+      transform_results.length() == 3,
+      "Commit returned unexpected transform result count",
+    )
+    core003_smoke_expect(
+      transform_results.get(1) == Some(integer_value(5)),
+      "maximum transform result was not highScore=5",
+    )
+    core003_smoke_expect(
+      transform_results.get(2) == Some(integer_value(6)),
+      "minimum transform result was not lowScore=6",
+    )
 
     let get_bytes = core003_smoke_encode(core003_smoke_get_request())
     let (get_status, get_messages, get_message) = core003_smoke_rpc(
@@ -204,6 +231,14 @@ pub async fn run_core003_smoke(listen_addr : String) -> Unit {
     core003_smoke_expect(
       fetched.fields.get("score") == Some(integer_value(3)),
       "increment transform did not produce score=3",
+    )
+    core003_smoke_expect(
+      fetched.fields.get("highScore") == Some(integer_value(5)),
+      "maximum transform did not produce highScore=5",
+    )
+    core003_smoke_expect(
+      fetched.fields.get("lowScore") == Some(integer_value(6)),
+      "minimum transform did not produce lowScore=6",
     )
 
     let batch_request : @firestore.BatchGetDocumentsRequest = Default::default()
