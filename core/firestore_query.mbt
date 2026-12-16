@@ -598,6 +598,114 @@ fn push_unique_string(values : Array[String], value : String) -> Unit {
 }
 
 ///|
+priv struct QueryCombinationTotals {
+  mut not_like_count : Int32
+  mut has_not_in : Bool
+  mut has_in : Bool
+  mut has_array_contains_any : Bool
+  mut has_or : Bool
+}
+
+///|
+fn collect_query_combination_constraints(
+  filter : @firestore.StructuredQuery_Filter,
+  totals : QueryCombinationTotals,
+) -> Int32 raise {
+  match filter.filter_type {
+    @firestore.StructuredQuery_Filter_FilterType::CompositeFilter(composite) =>
+      match composite.op {
+        @firestore.StructuredQuery_CompositeFilter_Operator::AND => {
+          let mut array_contains = 0
+          for child in composite.filters {
+            array_contains += collect_query_combination_constraints(
+              child, totals,
+            )
+          }
+          array_contains
+        }
+        @firestore.StructuredQuery_CompositeFilter_Operator::OR => {
+          totals.has_or = true
+          let mut array_contains = 0
+          for child in composite.filters {
+            let child_array_contains = collect_query_combination_constraints(
+              child, totals,
+            )
+            if child_array_contains > array_contains {
+              array_contains = child_array_contains
+            }
+          }
+          array_contains
+        }
+        _ => raise invalid_argument("composite filter operator is required")
+      }
+    @firestore.StructuredQuery_Filter_FilterType::FieldFilter(field_filter) =>
+      match field_filter.op {
+        @firestore.StructuredQuery_FieldFilter_Operator::ARRAY_CONTAINS => 1
+        @firestore.StructuredQuery_FieldFilter_Operator::ARRAY_CONTAINS_ANY => {
+          totals.has_array_contains_any = true
+          1
+        }
+        @firestore.StructuredQuery_FieldFilter_Operator::IN => {
+          totals.has_in = true
+          0
+        }
+        @firestore.StructuredQuery_FieldFilter_Operator::NOT_IN => {
+          totals.has_not_in = true
+          totals.not_like_count += 1
+          0
+        }
+        @firestore.StructuredQuery_FieldFilter_Operator::NOT_EQUAL => {
+          totals.not_like_count += 1
+          0
+        }
+        _ => 0
+      }
+    @firestore.StructuredQuery_Filter_FilterType::UnaryFilter(unary_filter) => {
+      match unary_filter.op {
+        @firestore.StructuredQuery_UnaryFilter_Operator::IS_NOT_NAN =>
+          totals.not_like_count += 1
+        @firestore.StructuredQuery_UnaryFilter_Operator::IS_NOT_NULL =>
+          totals.not_like_count += 1
+        _ => ()
+      }
+      0
+    }
+    @firestore.StructuredQuery_Filter_FilterType::NotSet =>
+      raise invalid_argument("query filter type is required")
+  }
+}
+
+///|
+fn validate_query_combination_constraints(
+  filter : @firestore.StructuredQuery_Filter,
+) -> Unit raise {
+  let totals = QueryCombinationTotals::{
+    not_like_count: 0,
+    has_not_in: false,
+    has_in: false,
+    has_array_contains_any: false,
+    has_or: false,
+  }
+  let max_array_contains = collect_query_combination_constraints(filter, totals)
+  if totals.not_like_count > 1 {
+    raise invalid_argument(
+      "Only a single 'NOT_EQUAL', 'NOT_IN', 'IS_NOT_NAN', or 'IS_NOT_NULL' filter allowed per query.",
+    )
+  }
+  if totals.has_not_in &&
+    (totals.has_in || totals.has_array_contains_any || totals.has_or) {
+    raise invalid_argument(
+      "'NOT_IN' cannot be used in the same query with 'IN', 'ARRAY_CONTAINS_ANY' or 'OR'.",
+    )
+  }
+  if max_array_contains > 1 {
+    raise failed_precondition(
+      "Only a single array-contains clause is allowed in a query",
+    )
+  }
+}
+
+///|
 fn validate_query_filter_and_collect_inequalities(
   filter : @firestore.StructuredQuery_Filter,
   inequality_fields : Array[String],
@@ -1220,10 +1328,12 @@ pub async fn DocumentStore::run_query(
   validate_collection_id(selector.collection_id)
   let inequality_fields : Array[String] = []
   match query.where_ {
-    Some(filter) =>
+    Some(filter) => {
       validate_query_filter_and_collect_inequalities(
         filter, inequality_fields, database_name,
       )
+      validate_query_combination_constraints(filter)
+    }
     None => ()
   }
   let orders = build_query_orders(query, inequality_fields)

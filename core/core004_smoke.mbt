@@ -68,14 +68,42 @@ fn core004_smoke_field_reference(
 }
 
 ///|
-fn core004_smoke_run_query() -> @firestore.RunQueryRequest {
+fn core004_smoke_field_filter(
+  path : String,
+  op : @firestore.StructuredQuery_FieldFilter_Operator,
+  value : @firestore.Value,
+) -> @firestore.StructuredQuery_Filter {
   let field_filter : @firestore.StructuredQuery_FieldFilter = Default::default()
-  field_filter.field = Some(core004_smoke_field_reference("age"))
-  field_filter.op = @firestore.StructuredQuery_FieldFilter_Operator::GREATER_THAN_OR_EQUAL
-  field_filter.value = Some(integer_value(20L))
+  field_filter.field = Some(core004_smoke_field_reference(path))
+  field_filter.op = op
+  field_filter.value = Some(value)
   let filter : @firestore.StructuredQuery_Filter = Default::default()
   filter.filter_type = @firestore.StructuredQuery_Filter_FilterType::FieldFilter(
     field_filter,
+  )
+  filter
+}
+
+///|
+fn core004_smoke_composite_filter(
+  filters : Array[@firestore.StructuredQuery_Filter],
+) -> @firestore.StructuredQuery_Filter {
+  let composite : @firestore.StructuredQuery_CompositeFilter = Default::default()
+  composite.op = @firestore.StructuredQuery_CompositeFilter_Operator::AND
+  composite.filters = filters
+  let filter : @firestore.StructuredQuery_Filter = Default::default()
+  filter.filter_type = @firestore.StructuredQuery_Filter_FilterType::CompositeFilter(
+    composite,
+  )
+  filter
+}
+
+///|
+fn core004_smoke_run_query() -> @firestore.RunQueryRequest {
+  let filter = core004_smoke_field_filter(
+    "age",
+    @firestore.StructuredQuery_FieldFilter_Operator::GREATER_THAN_OR_EQUAL,
+    integer_value(20L),
   )
   let order : @firestore.StructuredQuery_Order = Default::default()
   order.field = Some(core004_smoke_field_reference("age"))
@@ -94,6 +122,30 @@ fn core004_smoke_run_query() -> @firestore.RunQueryRequest {
   request.query_type = @firestore.RunQueryRequest_QueryType::StructuredQuery(
     query,
   )
+  request
+}
+
+///|
+fn core004_smoke_invalid_array_contains_query() -> @firestore.RunQueryRequest {
+  let request = core004_smoke_run_query()
+  match request.query_type {
+    @firestore.RunQueryRequest_QueryType::StructuredQuery(query) =>
+      query.where_ = Some(
+        core004_smoke_composite_filter([
+          core004_smoke_field_filter(
+            "tags",
+            @firestore.StructuredQuery_FieldFilter_Operator::ARRAY_CONTAINS,
+            string_value("x"),
+          ),
+          core004_smoke_field_filter(
+            "tags",
+            @firestore.StructuredQuery_FieldFilter_Operator::ARRAY_CONTAINS,
+            string_value("z"),
+          ),
+        ]),
+      )
+    _ => ()
+  }
   request
 }
 
@@ -167,6 +219,22 @@ pub async fn run_core004_smoke(listen_addr : String) -> Unit {
     core004_smoke_expect(
       first.read_time is Some(_),
       "RunQuery response did not include read_time",
+    )
+
+    let (invalid_status, _, invalid_message) = core004_smoke_rpc(
+      channel,
+      "core004-a",
+      run_query_path,
+      core004_smoke_encode(core004_smoke_invalid_array_contains_query()),
+    )
+    core004_smoke_expect(
+      invalid_status == @moonrpc.Status::FailedPrecondition.code(),
+      "invalid array-contains RunQuery returned status \{invalid_status}, expected FailedPrecondition",
+    )
+    core004_smoke_expect(
+      invalid_message ==
+      "Only a single array-contains clause is allowed in a query",
+      "invalid array-contains RunQuery message was \{invalid_message}",
     )
 
     channel.close()
