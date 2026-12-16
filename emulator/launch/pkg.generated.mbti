@@ -1,0 +1,52 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/firestore-emulator/emulator/launch"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn parse_launch_args(Array[String]) -> LaunchConfig raise
+
+pub fn usage() -> String
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct LaunchConfig {
+  mode : Mode
+  worker_id : Int32?
+  listen_addr : String
+  workers : Int32
+  socket_dir : String
+  worker_socket_path : String?
+  fault_scenario : String
+  production_profile : String
+  seed_import : String
+}
+pub fn LaunchConfig::describe(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Mode {
+  Router
+  Worker
+  RouterWorkerSmoke
+  DocumentCrudSmoke
+  StructuredQuerySmoke
+  TransactionIsolationSmoke
+  TimestampPrecisionSmoke
+  BranchSeedFreezeSmoke
+  BranchControlLifecycleSmoke
+  BranchRestartRecoverySmoke
+  DeterministicSimulationSmoke
+  FaultInjectionSmoke
+  ListenWriteStreamsSmoke
+  ProductionStrictProfileSmoke
+  SeedImportExportSmoke
+  DeterministicRestartReplaySmoke
+}
+
+// Type aliases
+
+// Traits

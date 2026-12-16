@@ -6,7 +6,7 @@ on:
     paths:
       - "moon.mod"
       - "moon.work"
-      - "core/**"
+      - "emulator/**"
       - "cmd/**"
       - "ipc_unix/**"
       - "proto/**"
@@ -206,6 +206,6 @@ jobs:
 
       - name: Generated interfaces and formatting are clean
         run: |
-          moon info core cmd/firestore-emulator
-          moon fmt core cmd/firestore-emulator
+          moon info emulator/store emulator/router emulator/ipc emulator/branch emulator/launch cmd/firestore-emulator
+          moon fmt emulator/store emulator/router emulator/ipc emulator/branch emulator/launch cmd/firestore-emulator
           git diff --exit-code

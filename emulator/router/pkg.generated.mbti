@@ -1,0 +1,36 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/firestore-emulator/emulator/router"
+
+import {
+  "moonbitlang/async/socket",
+  "ryota0624gh/firestore-emulator/emulator/branch",
+}
+
+// Values
+pub async fn run_router(String, Int32, String, String, String, String) -> Unit
+
+pub async fn run_worker(Int32, String, String, String) -> Unit
+
+pub async fn wait_unix_ready(String) -> Unit
+
+// Errors
+
+// Types and methods
+pub struct RouterServer {
+  worker_paths : Array[String]
+  affinity : @branch.BranchAffinity
+  // private fields
+}
+pub async fn RouterServer::bind(Self, host? : String, port? : Int32) -> @socket.Addr
+pub fn RouterServer::new(Array[String]) -> Self raise
+pub async fn RouterServer::serve(Self) -> Unit
+
+pub struct WorkerSupervisor {
+  restarts : Array[Int32]
+}
+pub fn WorkerSupervisor::new(Int32) -> Self
+pub fn WorkerSupervisor::restart_count(Self, Int32) -> Int32
+
+// Type aliases
+
+// Traits
