@@ -149,8 +149,9 @@ The emulator exposes an emulator-local unary gRPC service,
 It supports explicit create (parent branch, fixed seed, pre-registered
 fault-rule metadata, idle TTL), delete, reset (re-fork from the recorded
 parent), list, runtime branch strict-mode configuration, production-profile
-configuration, and branch-scoped composite-index administration. In branch
-strict mode, non-main branches that were not explicitly created are rejected
+configuration, database-wide PITR configuration, and branch-scoped
+composite-index administration. In branch strict mode, non-main branches that
+were not explicitly created are rejected
 with NOT_FOUND, which makes branch ID typos fail immediately. Idle branches
 with a positive TTL are discarded automatically.
 
@@ -327,14 +328,14 @@ are 20-character alphanumeric IDs drawn from that seeded generator.
 
 Mutating Firestore RPCs, branch-scoped index-admin RPCs, and virtual-clock
 advances are recorded per branch in a length-prefixed `FSELOG03` operation
-log. BranchControl lifecycle and profile operations are control-plane
-operations and are not recorded in that per-branch log. Branch RPC execution
-is serialized so the log order is the state mutation order even when query
-encoding yields inside the worker event loop; independent branches can still
-interleave. Internal debug
-unary paths `GetOperationLog`, `ReplayOperationLog`, and `GetBranchState`
-expose recording, replay, and a deterministic state fingerprint as opaque
-binary payloads.
+log. BranchControl lifecycle, production-profile, and PITR operations are
+control-plane operations and are not recorded in that per-branch log;
+replay/restart fidelity for PITR transitions is follow-up issue #72. Branch
+RPC execution is serialized so the log order is the state mutation order even
+when query encoding yields inside the worker event loop; independent branches
+can still interleave. Internal debug unary paths `GetOperationLog`,
+`ReplayOperationLog`, and `GetBranchState` expose recording, replay, and a
+deterministic state fingerprint as opaque binary payloads.
 
 `FSELOG03` binds the operation sequence to a baseline kind and a versioned
 baseline fingerprint. A `main` baseline uses the canonical `FSEBASE01`
@@ -369,18 +370,26 @@ timestamps and revision metadata. The official export format likewise cannot
 carry emulator-local composite-index definitions created on mutable main;
 preserving those across export/import is follow-up issue #63.
 
-`read_time` validation follows the Firestore disabled-PITR behavior because the
-emulator does not expose database PITR configuration yet: timestamps must be
-microsecond-aligned, not in the branch virtual clock's future, and within the
-past hour. Whole-minute timestamps older than one hour are rejected rather than
-using the optional seven-day PITR window; PITR configuration is follow-up
-issue #54. MVCC history is compacted to that retention window while preserving
-the boundary snapshot needed at the oldest valid read time. Stored document
-values are immutable, so branch, MVCC, and
-transaction snapshots share them structurally instead of deep-copying document
-contents. Closed transaction metadata is removed immediately, and at most 128
-abandoned active transactions are retained per branch; the oldest excess
-transaction is invalidated deterministically.
+`read_time` validation is controlled by the database-wide BranchControl
+`SetPitrConfig` / `GetPitrConfig` runtime configuration. PITR is disabled by
+default. With PITR disabled, timestamps must be microsecond-aligned, not in
+the branch virtual clock's future, and within the past hour. With PITR
+enabled, timestamps must additionally be whole-minute timestamps, must not
+precede the earliest-version-time equivalent, and are accepted up to seven
+days in the past. The emulator records that earliest version on each branch's
+virtual clock when the enabled configuration reaches the worker because
+branch virtual clocks are the deterministic time base; branches created or
+reset while PITR is already enabled use their initial branch clock as the
+earliest version. Runtime switches are broadcast to workers before the
+control RPC succeeds, and worker IPC also carries the current value so
+restarted workers apply it before replay or serving. MVCC history is
+compacted to the currently selected one-hour or seven-day retention window
+while preserving the boundary snapshot needed at the oldest valid read time.
+Stored document values are immutable, so branch, MVCC, and transaction
+snapshots share them structurally instead of deep-copying document contents.
+Closed transaction metadata is removed immediately, and at most 128 abandoned
+active transactions are retained per branch; the oldest excess transaction is
+invalidated deterministically.
 
 ## Production strict profile
 

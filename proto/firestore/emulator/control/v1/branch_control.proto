@@ -15,6 +15,8 @@ service BranchControl {
   rpc GetStrictMode(GetStrictModeRequest) returns (StrictMode);
   rpc SetProductionProfile(SetProductionProfileRequest) returns (ProductionProfile);
   rpc GetProductionProfile(GetProductionProfileRequest) returns (ProductionProfile);
+  rpc SetPitrConfig(SetPitrConfigRequest) returns (PitrConfig);
+  rpc GetPitrConfig(GetPitrConfigRequest) returns (PitrConfig);
   // Index administration is branch-scoped. Unlike the lifecycle RPCs above,
   // these RPCs use the x-emulator-branch metadata header as their target.
   rpc CreateIndex(CreateIndexRequest) returns (Index);
@@ -100,6 +102,18 @@ message GetProductionProfileRequest {}
 
 message ProductionProfile {
   string profile = 1;
+}
+
+message SetPitrConfigRequest {
+  bool enabled = 1;
+}
+
+message GetPitrConfigRequest {}
+
+// PitrConfig is database-wide emulator runtime configuration. When enabled,
+// read_time validation uses the Firestore PITR whole-minute/seven-day shape.
+message PitrConfig {
+  bool enabled = 1;
 }
 
 // IndexField is the emulator-local equivalent of one indexed field. When

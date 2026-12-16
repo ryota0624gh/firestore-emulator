@@ -14,8 +14,8 @@ let firestore_rpc_paths : Array[String] = [
   advance_virtual_clock_path, get_operation_log_path, replay_operation_log_path,
   get_branch_state_path, export_main_path, debug_echo_path, create_branch_path, delete_branch_path,
   reset_branch_path, list_branches_path, set_strict_mode_path, get_strict_mode_path,
-  set_production_profile_path, get_production_profile_path, create_index_path, delete_index_path,
-  list_indexes_path,
+  set_production_profile_path, get_production_profile_path, set_pitr_config_path,
+  get_pitr_config_path, create_index_path, delete_index_path, list_indexes_path,
 ]
 
 ///|
@@ -294,6 +294,7 @@ async fn write_worker_unary(
   conn : UnixConn,
   st : ProxyStream,
   production_strict : Bool,
+  pitr_enabled : Bool,
   payload : Bytes,
 ) -> Unit {
   write_frame(
@@ -302,7 +303,11 @@ async fn write_worker_unary(
       path=st.path,
       branch=st.branch,
       deadline_millis=st.deadline_millis,
-      metadata=metadata_with_production_profile(st.metadata, production_strict),
+      metadata=metadata_with_router_runtime(
+        st.metadata,
+        production_strict,
+        pitr_enabled,
+      ),
     ),
   )
   write_frame(conn, Message(payload))
@@ -324,7 +329,13 @@ async fn execute_replicated_main_rpc(
   let opened = try {
     for worker_id in worker_ids {
       let conn = UnixConn::connect(server.worker_paths[worker_id.to_int()])
-      write_worker_unary(conn, st, server.production_strict, payload)
+      write_worker_unary(
+        conn,
+        st,
+        server.production_strict,
+        server.pitr_enabled,
+        payload,
+      )
       conns.push(conn)
     }
     true
@@ -696,9 +707,10 @@ async fn proxy_stream(server : RouterServer, st : ProxyStream) -> Unit {
           path=st.path,
           branch=st.branch,
           deadline_millis=st.deadline_millis,
-          metadata=metadata_with_production_profile(
+          metadata=metadata_with_router_runtime(
             st.metadata,
             server.production_strict,
+            server.pitr_enabled,
           ),
         ),
       )
@@ -806,6 +818,51 @@ fn production_strict_from_metadata(metadata : Array[(Bytes, Bytes)]) -> Bool {
 }
 
 ///|
+let pitr_config_metadata_key : String = "x-emulator-pitr-enabled"
+
+///|
+fn metadata_with_pitr_config(
+  metadata : Array[(Bytes, Bytes)],
+  enabled : Bool,
+) -> Array[(Bytes, Bytes)] {
+  let result : Array[(Bytes, Bytes)] = []
+  for pair in metadata {
+    if metadata_bytes_text(pair.0) != pitr_config_metadata_key {
+      result.push(pair)
+    }
+  }
+  result.push(
+    (
+      @utf8.encode(pitr_config_metadata_key),
+      @utf8.encode(if enabled { "true" } else { "false" }),
+    ),
+  )
+  result
+}
+
+///|
+fn pitr_enabled_from_metadata(metadata : Array[(Bytes, Bytes)]) -> Bool {
+  for pair in metadata {
+    if metadata_bytes_text(pair.0) == pitr_config_metadata_key {
+      return metadata_bytes_text(pair.1) == "true"
+    }
+  }
+  false
+}
+
+///|
+fn metadata_with_router_runtime(
+  metadata : Array[(Bytes, Bytes)],
+  production_strict : Bool,
+  pitr_enabled : Bool,
+) -> Array[(Bytes, Bytes)] {
+  metadata_with_pitr_config(
+    metadata_with_production_profile(metadata, production_strict),
+    pitr_enabled,
+  )
+}
+
+///|
 fn branch_from_metadata(ctx : @moonrpc.RpcContext) -> String {
   match ctx.metadata_get(b"x-emulator-branch") {
     Some(value) => {
@@ -855,7 +912,11 @@ async fn worker_control_rpc(
       path~,
       branch~,
       deadline_millis=None,
-      metadata=metadata_with_production_profile([], server.production_strict),
+      metadata=metadata_with_router_runtime(
+        [],
+        server.production_strict,
+        server.pitr_enabled,
+      ),
     ),
   )
   write_frame(conn, Message(payload))
@@ -1095,6 +1156,25 @@ async fn broadcast_production_profile(
 }
 
 ///|
+async fn broadcast_pitr_config(server : RouterServer, enabled : Bool) -> Unit {
+  let request = PitrConfig::{ enabled, }
+  let payload = encode_control_message(request)
+  for worker_id in 0..<server.worker_paths.length() {
+    let (status, _response, message) = worker_control_rpc(
+      server, worker_id, set_pitr_config_path, "main", payload,
+    )
+    if status != 0 {
+      raise failed_precondition(
+        "worker " +
+        worker_id.to_string() +
+        " rejected SetPitrConfig: " +
+        message,
+      )
+    }
+  }
+}
+
+///|
 async fn dispatch_router_control_rpc(
   server : RouterServer,
   path : String,
@@ -1130,6 +1210,15 @@ async fn dispatch_router_control_rpc(
     let response = ProductionProfile::{
       profile: production_profile_name(server.production_strict),
     }
+    encode_control_message(response)
+  } else if path == set_pitr_config_path {
+    let request : PitrConfig = decode_control_message(payload)
+    broadcast_pitr_config(server, request.enabled)
+    server.pitr_enabled = request.enabled
+    let response = PitrConfig::{ enabled: server.pitr_enabled, }
+    encode_control_message(response)
+  } else if path == get_pitr_config_path {
+    let response = PitrConfig::{ enabled: server.pitr_enabled, }
     encode_control_message(response)
   } else {
     raise @wire.StatusError(
@@ -1455,6 +1544,7 @@ pub struct RouterServer {
   priv control_lock : @async.Mutex
   priv mut strict_mode : Bool
   priv mut production_strict : Bool
+  priv mut pitr_enabled : Bool
   priv baseline_lock : @async.Mutex
   priv main_seed_journal : Array[OperationLogEntry]
   priv mut main_replication_pending : Int32
@@ -1481,6 +1571,7 @@ fn router_server(
     control_lock: @async.Mutex::Mutex(),
     strict_mode: false,
     production_strict: false,
+    pitr_enabled: false,
     baseline_lock: @async.Mutex::Mutex(),
     main_seed_journal: [],
     main_replication_pending: 0,
@@ -1789,6 +1880,7 @@ async fn worker_connection(
   match first {
     Open(path~, branch~, deadline_millis~, metadata~) => {
       store.set_production_strict(production_strict_from_metadata(metadata))
+      store.set_pitr_enabled(pitr_enabled_from_metadata(metadata))
       let started = @async.now()
       let request_payloads : Array[Bytes] = []
       for ;; {
