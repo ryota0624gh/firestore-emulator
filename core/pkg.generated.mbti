@@ -66,6 +66,8 @@ pub let get_document_path : String
 
 pub let get_operation_log_path : String
 
+pub let get_production_profile_path : String
+
 pub let get_strict_mode_path : String
 
 pub fn integer_value(Int64) -> @v1.Value
@@ -110,11 +112,15 @@ pub async fn run_fault001_smoke(String) -> Unit
 
 pub let run_query_path : String
 
-pub async fn run_router(String, Int32, String, String) -> Unit
+pub async fn run_router(String, Int32, String, String, String) -> Unit
 
 pub async fn run_sim001_smoke(String) -> Unit
 
+pub async fn run_strict001_smoke(String) -> Unit
+
 pub async fn run_worker(Int32, String, String) -> Unit
+
+pub let set_production_profile_path : String
 
 pub let set_strict_mode_path : String
 
@@ -199,6 +205,7 @@ pub fn DocumentStore::delete_branch(Self, String) -> Unit raise
 pub fn DocumentStore::delete_document(Self, String, @v1.DeleteDocumentRequest, Int64) -> Unit raise
 pub fn DocumentStore::encode_branch_state(Self, String) -> Bytes raise
 pub fn DocumentStore::get_document(Self, String, @v1.GetDocumentRequest) -> @v1.Document raise
+pub fn DocumentStore::is_production_strict(Self) -> Bool
 pub fn DocumentStore::list_documents(Self, String, @v1.ListDocumentsRequest) -> @v1.ListDocumentsResponse raise
 pub fn DocumentStore::new() -> Self
 pub fn DocumentStore::new_with_fault_rules(Array[FaultRule]) -> Self
@@ -207,6 +214,7 @@ pub async fn DocumentStore::replay_operation_log(Self, OperationLog) -> Array[Op
 pub fn DocumentStore::reset_branch(Self, String, String, Int64) -> Unit raise
 pub fn DocumentStore::rollback_transaction(Self, String, @v1.RollbackRequest) -> Unit raise
 pub async fn DocumentStore::run_query(Self, String, @v1.RunQueryRequest, Int64) -> Array[@v1.RunQueryResponse]
+pub fn DocumentStore::set_production_strict(Self, Bool) -> Unit
 pub fn DocumentStore::update_document(Self, String, @v1.UpdateDocumentRequest, Int64) -> @v1.Document raise
 
 #derive(Eq, @debug.Debug)
@@ -252,6 +260,7 @@ pub(all) struct LaunchConfig {
   socket_dir : String
   worker_socket_path : String?
   fault_scenario : String
+  production_profile : String
 }
 pub fn LaunchConfig::describe(Self) -> String
 
@@ -267,6 +276,7 @@ pub(all) enum Mode {
   Branch002Smoke
   Sim001Smoke
   Fault001Smoke
+  Strict001Smoke
 }
 
 #derive(Eq, @debug.Debug)
@@ -285,6 +295,14 @@ pub(all) struct OperationLogEntry {
   message : String
   responses : Array[Bytes]
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ProductionProfile {
+  mut profile : String
+}
+pub impl Default for ProductionProfile
+pub impl @moonbitlang/protobuf.Read for ProductionProfile
+pub impl @moonbitlang/protobuf.Write for ProductionProfile
 
 pub struct RouterServer {
   worker_paths : Array[String]

@@ -119,6 +119,7 @@ jobs:
           "$exe" core005-smoke "127.0.0.1:$port"
           "$exe" sim001-smoke "127.0.0.1:$port"
           "$exe" fault001-smoke "127.0.0.1:$port"
+          "$exe" strict001-smoke "127.0.0.1:$port"
           "$exe" --help | grep -F "router [--listen host:port]"
           if "$exe" invalid >/tmp/firestore-emulator-out 2>/tmp/firestore-emulator-err; then
             echo "invalid mode unexpectedly succeeded"
