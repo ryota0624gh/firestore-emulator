@@ -58,6 +58,13 @@ priv struct TransactionQueryRead {
 }
 
 ///|
+priv struct TransactionListRead {
+  parent : String
+  collection_id : String
+  show_missing : Bool
+}
+
+///|
 priv struct TransactionState {
   database : String
   branch : String
@@ -70,6 +77,7 @@ priv struct TransactionState {
   read_names : Map[String, Bool]
   write_names : Map[String, Bool]
   query_reads : Array[TransactionQueryRead]
+  list_reads : Array[TransactionListRead]
   mut active : Bool
 }
 
@@ -1777,6 +1785,15 @@ pub fn DocumentStore::list_documents(
   if end < names.length() {
     response.next_page_token = end.to_string()
   }
+  match transaction {
+    Some(active_transaction) =>
+      active_transaction.list_reads.push(TransactionListRead::{
+        parent: request.parent,
+        collection_id: request.collection_id,
+        show_missing: request.show_missing,
+      })
+    None => ()
+  }
   response
 }
 
@@ -2116,6 +2133,7 @@ pub fn DocumentStore::begin_transaction(
     read_names: Map([]),
     write_names: Map([]),
     query_reads: [],
+    list_reads: [],
     active: true,
   }
   self.transactions[transaction_key(token)] = transaction
@@ -2158,6 +2176,50 @@ fn transaction_query_document_matches(
     return false
   }
   make_query_entry(document, query_read.orders) is Some(_)
+}
+
+///|
+fn transaction_list_document_matches(
+  list_read : TransactionListRead,
+  name : String,
+) -> Bool {
+  let parent_prefix = list_read.parent + "/"
+  if !name.has_prefix(parent_prefix) || name.length() <= parent_prefix.length() {
+    return false
+  }
+  if list_read.collection_id == "" {
+    return true
+  }
+  let collection_prefix = parent_prefix + list_read.collection_id + "/"
+  if !name.has_prefix(collection_prefix) {
+    return false
+  }
+  let rest = name[collection_prefix.length():].to_owned()
+  if rest.length() == 0 {
+    return false
+  }
+  if !rest.contains_char('/') {
+    return true
+  }
+  list_read.show_missing
+}
+
+///|
+fn transaction_list_revision_conflicts(
+  state : BranchDocuments,
+  transaction : TransactionState,
+) -> Bool {
+  for name, revision in state.document_revisions {
+    if revision <= transaction.snapshot_revision {
+      continue
+    }
+    for list_read in transaction.list_reads {
+      if transaction_list_document_matches(list_read, name) {
+        return true
+      }
+    }
+  }
+  false
 }
 
 ///|
@@ -2211,6 +2273,7 @@ fn transaction_has_conflict(
       return true
     }
   }
+  transaction_list_revision_conflicts(state, transaction) ||
   transaction_query_revision_conflicts(state, transaction)
 }
 

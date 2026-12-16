@@ -130,3 +130,39 @@ test "list documents transaction snapshot starts at first read" {
   assert_eq(second.documents[0].fields["score"], integer_value(9))
   core057_expect_aborted_commit(store, transaction.transaction)
 }
+
+///|
+test "list documents transaction detects a post-first-read phantom" {
+  let store = DocumentStore::new()
+  ignore(
+    store.create_document(
+      "branch-a",
+      core003_create_request("alice", core003_document("")),
+      1000L,
+    ),
+  )
+  let transaction = store.begin_transaction(
+    "branch-a",
+    core005_begin_read_write(),
+    2000L,
+  )
+  let first = store.list_documents(
+    "branch-a",
+    core057_list_read(transaction.transaction),
+  )
+  assert_eq(first.documents.length(), 1)
+
+  ignore(
+    store.create_document(
+      "branch-a",
+      core003_create_request("bob", core003_document("")),
+      2500L,
+    ),
+  )
+  let second = store.list_documents(
+    "branch-a",
+    core057_list_read(transaction.transaction),
+  )
+  assert_eq(second.documents.length(), 1)
+  core057_expect_aborted_commit(store, transaction.transaction)
+}

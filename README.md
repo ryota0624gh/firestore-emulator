@@ -158,7 +158,12 @@ time. The first-read snapshot is the emulator's implementation of that rule
 for raw transactions: optimistic validation rejects changes to read documents
 and query shapes before Commit, so a successful transaction's first-read
 contents are the versions still current at its logical commit position; it is
-not a BeginTransaction snapshot.
+not a BeginTransaction snapshot. Transactional ListDocuments treats the scanned
+collection shape as read and conservatively ignores page boundaries and ordering
+for phantom conflict detection: a post-snapshot create, update, or delete that
+could affect that scanned shape aborts Commit. BatchGetDocuments and
+GetDocument track their explicitly requested document names, including missing
+reads.
 
 ## Branch control API
 
