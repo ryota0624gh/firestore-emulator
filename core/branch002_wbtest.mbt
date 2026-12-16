@@ -39,7 +39,7 @@ test "explicit branch create reset and delete snapshot parent state" {
       1000L,
     ),
   )
-  store.create_branch("child", "main")
+  store.create_branch("child", "main", 0L)
   let inherited = store.get_document(
     "child",
     core003_get_request(core003_alice()),
@@ -57,7 +57,7 @@ test "explicit branch create reset and delete snapshot parent state" {
     integer_value(9L),
   )
 
-  store.reset_branch("child", "main")
+  store.reset_branch("child", "main", 0L)
   assert_eq(
     store.get_document("child", core003_get_request(core003_alice())).fields["score"],
     integer_value(1L),
@@ -81,7 +81,7 @@ test "non-main explicit parent is snapshotted independently" {
       1000L,
     ),
   )
-  store.create_branch("parent", "main")
+  store.create_branch("parent", "main", 0L)
 
   let parent_update_input : @firestore.Document = Default::default()
   parent_update_input.name = core003_alice()
@@ -90,7 +90,7 @@ test "non-main explicit parent is snapshotted independently" {
   parent_update.document = Some(parent_update_input)
   ignore(store.update_document("parent", parent_update, 2000L))
 
-  store.create_branch("child", "parent")
+  store.create_branch("child", "parent", 0L)
   assert_eq(
     store.get_document("child", core003_get_request(core003_alice())).fields["score"],
     integer_value(5L),
@@ -103,4 +103,30 @@ test "non-main explicit parent is snapshotted independently" {
     store.get_document("child", core003_get_request(core003_alice())).fields["score"],
     integer_value(5L),
   )
+}
+
+///|
+test "explicit seed controls the branch random sequence across reset" {
+  let store = DocumentStore::new()
+  store.create_branch("seeded-a", "main", 77L)
+  store.create_branch("seeded-b", "main", 77L)
+  let first = store.create_document(
+    "seeded-a",
+    sim001_create_request(""),
+    1000L,
+  )
+  let second = store.create_document(
+    "seeded-b",
+    sim001_create_request(""),
+    1000L,
+  )
+  assert_eq(first.name, second.name)
+
+  store.reset_branch("seeded-a", "main", 77L)
+  let replayed = store.create_document(
+    "seeded-a",
+    sim001_create_request(""),
+    1000L,
+  )
+  assert_eq(replayed.name, first.name)
 }

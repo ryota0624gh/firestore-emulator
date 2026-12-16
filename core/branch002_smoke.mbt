@@ -101,12 +101,20 @@ pub async fn run_branch002_smoke(listen_addr : String) -> Unit {
     // The shared CI router may already have run BRANCH-001 and frozen main.
     // Reuse that baseline when present; seed it only on a fresh standalone run.
     let shared_get = branch001_smoke_get_request("shared")
-    let (existing_status, _, _) = core003_smoke_rpc(
-      channel,
-      "main",
-      get_document_path,
-      core003_smoke_encode(shared_get),
-    )
+    let mut existing_status = @moonrpc.Status::Unavailable.code()
+    for _ in 0..<100 {
+      let (status, _, _) = core003_smoke_rpc(
+        channel,
+        "main",
+        get_document_path,
+        core003_smoke_encode(shared_get),
+      )
+      existing_status = status
+      if status != @moonrpc.Status::Unavailable.code() {
+        break
+      }
+      @async.sleep(20)
+    }
     if existing_status == @moonrpc.Status::NotFound.code() {
       let seed = branch001_smoke_create_request("shared", 7L)
       let (seed_status, _, seed_message) = core003_smoke_rpc(

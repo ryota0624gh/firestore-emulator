@@ -8,6 +8,8 @@ import {
 }
 
 // Values
+pub let advance_virtual_clock_path : String
+
 pub fn apply_field_transforms(@v1.Document, Array[@v1.DocumentTransform_FieldTransform], @moonbitlang/protobuf/google/protobuf.Timestamp) -> Array[@v1.Value] raise
 
 pub let batch_get_documents_path : String
@@ -34,6 +36,8 @@ pub fn[T : @moonbitlang/protobuf.Read] decode_control_message(Bytes) -> T raise
 
 pub fn decode_frame_payload(Bytes) -> IpcFrame raise
 
+pub fn decode_operation_log(Bytes) -> OperationLog raise
+
 pub let delete_branch_path : String
 
 pub let delete_document_path : String
@@ -50,7 +54,15 @@ pub fn[T : @moonbitlang/protobuf.Write] encode_control_message(T) -> Bytes raise
 
 pub fn encode_frame(IpcFrame) -> Bytes
 
+pub fn encode_operation_log(OperationLog) -> Bytes
+
+pub async fn execute_simulation_rpc_async(DocumentStore, String, String, Bytes) -> OperationLogEntry
+
+pub let get_branch_state_path : String
+
 pub let get_document_path : String
+
+pub let get_operation_log_path : String
 
 pub let get_strict_mode_path : String
 
@@ -69,6 +81,8 @@ pub fn now_ns() -> Int64
 pub fn parse_launch_args(Array[String]) -> LaunchConfig raise
 
 pub async fn read_frame(UnixConn) -> IpcFrame
+
+pub let replay_operation_log_path : String
 
 pub let reset_branch_path : String
 
@@ -90,9 +104,15 @@ pub let run_query_path : String
 
 pub async fn run_router(String, Int32, String) -> Unit
 
+pub async fn run_sim001_smoke(String) -> Unit
+
 pub async fn run_worker(Int32, String) -> Unit
 
 pub let set_strict_mode_path : String
+
+pub fn simulation_initial_clock_millis() -> Int64
+
+pub fn simulation_seed_for_branch(String) -> Int64
 
 pub fn string_value(String) -> @v1.Value
 
@@ -158,18 +178,23 @@ pub impl @moonbitlang/protobuf.Write for BranchList
 pub struct DocumentStore {
   // private fields
 }
+pub fn DocumentStore::advance_branch_clock(Self, String, Int64) -> Int64 raise
 pub fn DocumentStore::apply_write(Self, String, @v1.Write, Int64) -> @v1.WriteResult raise
 pub fn DocumentStore::batch_get_documents(Self, String, @v1.BatchGetDocumentsRequest, Int64) -> Array[@v1.BatchGetDocumentsResponse] raise
 pub fn DocumentStore::begin_transaction(Self, String, @v1.BeginTransactionRequest, Int64) -> @v1.BeginTransactionResponse raise
+pub fn DocumentStore::branch_clock_millis(Self, String) -> Int64
 pub fn DocumentStore::commit_documents(Self, String, @v1.CommitRequest, Int64) -> @v1.CommitResponse raise
-pub fn DocumentStore::create_branch(Self, String, String) -> Unit raise
+pub fn DocumentStore::create_branch(Self, String, String, Int64) -> Unit raise
 pub fn DocumentStore::create_document(Self, String, @v1.CreateDocumentRequest, Int64) -> @v1.Document raise
 pub fn DocumentStore::delete_branch(Self, String) -> Unit raise
 pub fn DocumentStore::delete_document(Self, String, @v1.DeleteDocumentRequest, Int64) -> Unit raise
+pub fn DocumentStore::encode_branch_state(Self, String) -> Bytes raise
 pub fn DocumentStore::get_document(Self, String, @v1.GetDocumentRequest) -> @v1.Document raise
 pub fn DocumentStore::list_documents(Self, String, @v1.ListDocumentsRequest) -> @v1.ListDocumentsResponse raise
 pub fn DocumentStore::new() -> Self
-pub fn DocumentStore::reset_branch(Self, String, String) -> Unit raise
+pub fn DocumentStore::operation_log(Self, String) -> OperationLog
+pub async fn DocumentStore::replay_operation_log(Self, OperationLog) -> Array[OperationLogEntry]
+pub fn DocumentStore::reset_branch(Self, String, String, Int64) -> Unit raise
 pub fn DocumentStore::rollback_transaction(Self, String, @v1.RollbackRequest) -> Unit raise
 pub async fn DocumentStore::run_query(Self, String, @v1.RunQueryRequest, Int64) -> Array[@v1.RunQueryResponse]
 pub fn DocumentStore::update_document(Self, String, @v1.UpdateDocumentRequest, Int64) -> @v1.Document raise
@@ -204,6 +229,24 @@ pub(all) enum Mode {
   Core005Smoke
   Branch001Smoke
   Branch002Smoke
+  Sim001Smoke
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct OperationLog {
+  branch : String
+  seed : Int64
+  initial_clock_millis : Int64
+  entries : Array[OperationLogEntry]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct OperationLogEntry {
+  path : String
+  payload : Bytes
+  status : Int32
+  message : String
+  responses : Array[Bytes]
 }
 
 pub struct RouterServer {

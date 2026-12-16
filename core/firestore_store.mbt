@@ -17,6 +17,13 @@ priv struct BranchDocuments {
   mut document_revisions : Map[String, Int64]
   mut history : Map[String, Array[DocumentRevision]]
   mut copy_on_write : Bool
+  mut rng_state : Int64
+  mut initial_seed : Int64
+  mut clock_millis : Int64
+  mut next_transaction_id : Int64
+  mut operation_log : Array[OperationLogEntry]
+  mut replaying_operation_log : Bool
+  rpc_lock : @async.Mutex
 }
 
 ///|
@@ -41,7 +48,6 @@ priv struct TransactionState {
 pub struct DocumentStore {
   priv branches : Map[String, BranchDocuments]
   priv transactions : Map[String, TransactionState]
-  priv mut next_transaction_id : Int64
   priv mut main_frozen : Bool
 }
 
@@ -50,7 +56,6 @@ pub fn DocumentStore::new() -> DocumentStore {
   DocumentStore::{
     branches: Map([]),
     transactions: Map([]),
-    next_transaction_id: 0L,
     main_frozen: false,
   }
 }
@@ -71,6 +76,13 @@ fn DocumentStore::branch(
           document_revisions: Map([]),
           history: Map([]),
           copy_on_write: false,
+          rng_state: simulation_seed_for_branch(branch),
+          initial_seed: simulation_seed_for_branch(branch),
+          clock_millis: simulation_initial_clock_millis(),
+          next_transaction_id: 0L,
+          operation_log: [],
+          replaying_operation_log: false,
+          rpc_lock: @async.Mutex::Mutex(),
         }
       } else {
         // The first non-main access is the seed boundary: main becomes frozen
@@ -84,6 +96,13 @@ fn DocumentStore::branch(
           document_revisions: main_state.document_revisions,
           history: main_state.history,
           copy_on_write: true,
+          rng_state: simulation_seed_for_branch(branch),
+          initial_seed: simulation_seed_for_branch(branch),
+          clock_millis: simulation_initial_clock_millis(),
+          next_transaction_id: 0L,
+          operation_log: [],
+          replaying_operation_log: false,
+          rpc_lock: @async.Mutex::Mutex(),
         }
       }
       self.branches[branch] = state
@@ -138,6 +157,13 @@ fn clone_branch(state : BranchDocuments) -> BranchDocuments {
     document_revisions: clone_document_revisions(state.document_revisions),
     history: clone_history(state.history),
     copy_on_write: false,
+    rng_state: state.rng_state,
+    initial_seed: state.initial_seed,
+    clock_millis: state.clock_millis,
+    next_transaction_id: state.next_transaction_id,
+    operation_log: state.operation_log,
+    replaying_operation_log: false,
+    rpc_lock: @async.Mutex::Mutex(),
   }
 }
 
@@ -181,10 +207,23 @@ fn validate_branch_id(branch : String) -> Unit raise {
 }
 
 ///|
+fn control_branch_seed(branch : String, seed : Int64) -> Int64 raise {
+  require_argument(seed >= 0L, "seed must not be negative")
+  if seed == 0L {
+    simulation_seed_for_branch(branch)
+  } else {
+    seed
+  }
+}
+
+///|
 fn copy_baseline_from_parent(
+  branch : String,
   parent_branch : String,
   parent_state : BranchDocuments,
-) -> BranchDocuments {
+  seed : Int64,
+) -> BranchDocuments raise {
+  let initial_seed = control_branch_seed(branch, seed)
   if parent_branch == "main" {
     BranchDocuments::{
       documents: parent_state.documents,
@@ -193,9 +232,22 @@ fn copy_baseline_from_parent(
       document_revisions: parent_state.document_revisions,
       history: parent_state.history,
       copy_on_write: true,
+      rng_state: initial_seed,
+      initial_seed,
+      clock_millis: simulation_initial_clock_millis(),
+      next_transaction_id: 0L,
+      operation_log: [],
+      replaying_operation_log: false,
+      rpc_lock: @async.Mutex::Mutex(),
     }
   } else {
-    clone_branch(parent_state)
+    let snapshot = clone_branch(parent_state)
+    snapshot.rng_state = initial_seed
+    snapshot.initial_seed = initial_seed
+    snapshot.clock_millis = simulation_initial_clock_millis()
+    snapshot.next_transaction_id = 0L
+    snapshot.operation_log = []
+    snapshot
   }
 }
 
@@ -234,6 +286,7 @@ pub fn DocumentStore::create_branch(
   self : DocumentStore,
   branch : String,
   parent_branch : String,
+  seed : Int64,
 ) -> Unit raise {
   validate_branch_id(branch)
   validate_branch_id(parent_branch)
@@ -241,9 +294,11 @@ pub fn DocumentStore::create_branch(
   if self.branches.get(branch) is Some(_) {
     raise already_exists("branch already exists: " + branch)
   }
-  let parent_state = self.existing_branch(parent_branch)
+  let parent_state = self.branch(parent_branch)
   self.main_frozen = true
-  self.branches[branch] = copy_baseline_from_parent(parent_branch, parent_state)
+  self.branches[branch] = copy_baseline_from_parent(
+    branch, parent_branch, parent_state, seed,
+  )
 }
 
 ///|
@@ -265,24 +320,23 @@ pub fn DocumentStore::reset_branch(
   self : DocumentStore,
   branch : String,
   parent_branch : String,
+  seed : Int64,
 ) -> Unit raise {
   validate_branch_id(branch)
   validate_branch_id(parent_branch)
   require_argument(branch != "main", "main is reserved and cannot be reset")
   ignore(self.existing_branch(branch))
-  let parent_state = self.existing_branch(parent_branch)
-  self.branches[branch] = copy_baseline_from_parent(parent_branch, parent_state)
+  let parent_state = self.branch(parent_branch)
+  self.branches[branch] = copy_baseline_from_parent(
+    branch, parent_branch, parent_state, seed,
+  )
   self.remove_branch_transactions(branch)
 }
 
 ///|
 fn next_auto_document_id(state : BranchDocuments) -> String {
   state.next_auto_id = state.next_auto_id + 1
-  let mut id = state.next_auto_id.to_string()
-  while id.length() < 20 {
-    id = "0" + id
-  }
-  id
+  next_seeded_document_id(state)
 }
 
 ///|
@@ -1136,8 +1190,8 @@ pub fn DocumentStore::begin_transaction(
         }
       }
   }
-  self.next_transaction_id = self.next_transaction_id + 1
-  let token = new_transaction_token(self.next_transaction_id, branch)
+  state.next_transaction_id = state.next_transaction_id + 1
+  let token = new_transaction_token(state.next_transaction_id, branch)
   let transaction = TransactionState::{
     database: request.database,
     branch,
@@ -1194,6 +1248,9 @@ fn adopt_working_branch(
   state.revision = working_state.revision
   state.document_revisions = working_state.document_revisions
   state.history = working_state.history
+  state.rng_state = working_state.rng_state
+  state.clock_millis = working_state.clock_millis
+  state.next_transaction_id = working_state.next_transaction_id
 }
 
 ///|

@@ -11,8 +11,9 @@ let firestore_rpc_paths : Array[String] = [
   "/google.firestore.v1.Firestore/PartitionQuery", "/google.firestore.v1.Firestore/Write",
   "/google.firestore.v1.Firestore/Listen", "/google.firestore.v1.Firestore/ListDocuments",
   "/google.firestore.v1.Firestore/ListCollectionIds", "/google.firestore.v1.Firestore/BatchWrite",
-  debug_echo_path, create_branch_path, delete_branch_path, reset_branch_path, list_branches_path,
-  set_strict_mode_path, get_strict_mode_path,
+  advance_virtual_clock_path, get_operation_log_path, replay_operation_log_path,
+  get_branch_state_path, debug_echo_path, create_branch_path, delete_branch_path,
+  reset_branch_path, list_branches_path, set_strict_mode_path, get_strict_mode_path,
 ]
 
 ///|
@@ -200,7 +201,7 @@ async fn forward_responses(
 
 ///|
 fn replicate_main_rpc(branch : String, path : String) -> Bool {
-  branch == "main" && path != debug_echo_path
+  branch == "main" && path.has_prefix("/google.firestore.v1.Firestore/")
 }
 
 ///|
@@ -442,11 +443,17 @@ async fn router_create_branch(server : RouterServer, payload : Bytes) -> Bytes {
   if parent != "main" {
     ignore(require_registered_branch(server, parent))
   }
+  require_argument(request.seed >= 0L, "seed must not be negative")
+  let effective_seed = if request.seed == 0L {
+    simulation_seed_for_branch(request.branch_id)
+  } else {
+    request.seed
+  }
   let now = @async.now()
   let info = BranchInfo::{
     branch_id: request.branch_id,
     parent_branch: parent,
-    seed: request.seed,
+    seed: effective_seed,
     fault_rules: copy_strings(request.fault_rules),
     idle_ttl_seconds: request.idle_ttl_seconds,
     created_at_unix_ms: now,
@@ -1132,19 +1139,12 @@ async fn worker_connection(
               )
               return
             }
-            let responses = dispatch_document_rpc_async(
+            let outcome = execute_simulation_rpc_async(
               store,
               branch,
               path,
               request_payloads[0],
-              @async.now(),
             ) catch {
-              @wire.StatusError(status, message) => {
-                write_end(conn, status.code(), message) catch {
-                  _ => ()
-                }
-                return
-              }
               error => {
                 write_end(
                   conn,
@@ -1156,7 +1156,13 @@ async fn worker_connection(
                 return
               }
             }
-            for response in responses {
+            if outcome.status != 0 {
+              write_end(conn, outcome.status, outcome.message) catch {
+                _ => ()
+              }
+              return
+            }
+            for response in outcome.responses {
               write_frame(conn, ResponseMessage(response))
             }
             write_end(conn, 0, "")

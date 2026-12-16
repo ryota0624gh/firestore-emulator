@@ -338,7 +338,7 @@ pub fn dispatch_branch_control_rpc(
     } else {
       request.parent_branch
     }
-    store.create_branch(branch, parent)
+    store.create_branch(branch, parent, request.seed)
     [b""]
   } else if path == delete_branch_path {
     let request : BranchKey = decode_control_message(payload)
@@ -362,7 +362,7 @@ pub fn dispatch_branch_control_rpc(
       internal.branch_id == branch,
       "control RPC branch target does not match the reset branch_id",
     )
-    store.reset_branch(branch, internal.parent_branch)
+    store.reset_branch(branch, internal.parent_branch, internal.seed)
     [b""]
   } else {
     raise @wire.StatusError(
