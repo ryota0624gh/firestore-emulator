@@ -44,8 +44,13 @@ pub let fault_disconnect_status : Int32 = -1
 pub suberror FaultDisconnect
 
 ///|
+fn fault_rng_state_from_seed(seed : Int64) -> Int64 {
+  (seed * 1103515245L + 12345L) % 2147483648L
+}
+
+///|
 fn fault_initial_rng_state(branch : String) -> Int64 {
-  simulation_seed_for_branch(branch + "#fault")
+  fault_rng_state_from_seed(simulation_seed_for_branch(branch))
 }
 
 ///|

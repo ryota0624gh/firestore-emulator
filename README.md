@@ -104,8 +104,8 @@ A branch created from a mutable parent inherits the parent's worker affinity so
 the snapshot is consistent within the process-pool architecture. A positive
 seed initializes that branch's deterministic random generator; the proto3 zero
 default means derivation from the branch ID. Positive seeds must fit the
-current 31-bit generator. Fault rules are persisted as
-branch metadata, and their evaluation is implemented by FAULT-001.
+current 31-bit generator. Fault rules accepted by BranchControl are persisted
+as branch metadata; wiring them into FAULT-001 evaluation is follow-up work.
 
 ## Deterministic simulation
 
@@ -127,8 +127,8 @@ Mutating Firestore RPCs and virtual-clock advances are recorded per branch in a
 length-prefixed `FSELOG01` operation log. BranchControl lifecycle operations
 are control-plane operations and are not recorded in that per-branch log.
 Branch RPC execution is serialized so the log order is the state mutation order
-even when query encoding yields inside
-the worker event loop; independent branches can still interleave. Internal debug
+even when query encoding yields inside the worker event loop; independent
+branches can still interleave. Internal debug
 unary paths `GetOperationLog`, `ReplayOperationLog`, and `GetBranchState`
 expose recording, replay, and a deterministic state fingerprint as opaque
 binary payloads.

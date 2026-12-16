@@ -437,7 +437,7 @@ fn reset_branch_for_replay(
     next_transaction_id: 0L,
     operation_log: [],
     replaying_operation_log: false,
-    fault_rng_state: fault_initial_rng_state(branch),
+    fault_rng_state: fault_rng_state_from_seed(seed),
     fault_hits: fault_initial_hits(store.fault_rules.length()),
     rpc_lock: @async.Mutex::Mutex(),
   }

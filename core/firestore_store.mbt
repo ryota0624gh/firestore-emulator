@@ -240,6 +240,7 @@ fn copy_baseline_from_parent(
   parent_branch : String,
   parent_state : BranchDocuments,
   seed : Int64,
+  fault_rule_count : Int32,
 ) -> BranchDocuments raise {
   let initial_seed = control_branch_seed(branch, seed)
   if parent_branch == "main" {
@@ -256,6 +257,8 @@ fn copy_baseline_from_parent(
       next_transaction_id: 0L,
       operation_log: [],
       replaying_operation_log: false,
+      fault_rng_state: fault_rng_state_from_seed(initial_seed),
+      fault_hits: fault_initial_hits(fault_rule_count),
       rpc_lock: @async.Mutex::Mutex(),
     }
   } else {
@@ -265,6 +268,8 @@ fn copy_baseline_from_parent(
     snapshot.clock_millis = simulation_initial_clock_millis()
     snapshot.next_transaction_id = 0L
     snapshot.operation_log = []
+    snapshot.fault_rng_state = fault_rng_state_from_seed(initial_seed)
+    snapshot.fault_hits = fault_initial_hits(fault_rule_count)
     snapshot
   }
 }
@@ -315,7 +320,11 @@ pub fn DocumentStore::create_branch(
   let parent_state = self.branch(parent_branch)
   self.main_frozen = true
   self.branches[branch] = copy_baseline_from_parent(
-    branch, parent_branch, parent_state, seed,
+    branch,
+    parent_branch,
+    parent_state,
+    seed,
+    self.fault_rules.length(),
   )
 }
 
@@ -346,7 +355,11 @@ pub fn DocumentStore::reset_branch(
   ignore(self.existing_branch(branch))
   let parent_state = self.branch(parent_branch)
   self.branches[branch] = copy_baseline_from_parent(
-    branch, parent_branch, parent_state, seed,
+    branch,
+    parent_branch,
+    parent_state,
+    seed,
+    self.fault_rules.length(),
   )
   self.remove_branch_transactions(branch)
 }

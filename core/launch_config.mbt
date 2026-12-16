@@ -211,6 +211,7 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         workers: 0,
         socket_dir: "",
         worker_socket_path: None,
+        fault_scenario: "",
       }
     ["sim001-smoke", listen_addr] =>
       LaunchConfig::{
