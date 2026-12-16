@@ -1499,7 +1499,37 @@ async fn broadcast_production_profile(
 }
 
 ///|
+fn pitr_config_journal_entry(enabled : Bool) -> OperationLogEntry {
+  let payload = if enabled { b"\x08\x01" } else { b"" }
+  OperationLogEntry::{
+    path: set_pitr_config_path,
+    payload,
+    status: 0,
+    message: "",
+    responses: [payload],
+  }
+}
+
+///|
+/// Broadcast a PITR transition as a data-plane barrier. Branch locks order it
+/// with non-main branch RPCs, and the baseline lock orders it with replicated
+/// main seed RPCs. The same transition is then visible at the matching journal
+/// position in worker logs, branch shadow logs, and the main seed journal.
 async fn broadcast_pitr_config(server : RouterServer, enabled : Bool) -> Unit {
+  server.lifecycle_lock.acquire()
+  defer server.lifecycle_lock.release()
+  let branch_locks : Array[@async.Mutex] = []
+  for branch, _info in server.branches {
+    branch_locks.push(router_branch_lock(server, branch))
+  }
+  for lock in branch_locks {
+    lock.acquire()
+  }
+  defer (for lock in branch_locks {
+    lock.release()
+  })
+  server.baseline_lock.acquire()
+  defer server.baseline_lock.release()
   let request = PitrConfig::{ enabled, }
   let payload = encode_control_message(request)
   for worker_id in 0..<server.worker_paths.length() {
@@ -1513,6 +1543,13 @@ async fn broadcast_pitr_config(server : RouterServer, enabled : Bool) -> Unit {
         " rejected SetPitrConfig: " +
         message,
       )
+    }
+  }
+  if server.pitr_enabled != enabled {
+    let entry = pitr_config_journal_entry(enabled)
+    server.main_seed_journal.push(entry)
+    for _branch, log in server.branch_shadow_logs {
+      log.entries.push(entry)
     }
   }
 }
@@ -1713,6 +1750,7 @@ async fn scan_proxy_streams(
           if branch == "main" {
             worker_id = server.affinity.assign(branch)
           } else {
+            server.lifecycle_lock.acquire()
             match server.branches.get(branch) {
               Some(info) =>
                 if server.strict_mode && !info.explicit {
@@ -1742,6 +1780,7 @@ async fn scan_proxy_streams(
                   }
                 }
             }
+            server.lifecycle_lock.release()
           }
           if !allowed {
             send_end(
@@ -2395,7 +2434,9 @@ async fn worker_connection(
   match first {
     Open(path~, branch~, deadline_millis~, metadata~) => {
       store.set_production_strict(production_strict_from_metadata(metadata))
-      store.set_pitr_enabled(pitr_enabled_from_metadata(metadata))
+      if !store.has_non_main_branch() {
+        store.apply_pitr_runtime_config(pitr_enabled_from_metadata(metadata))
+      }
       let started = @async.now()
       let request_payloads : Array[Bytes] = []
       let listen_client = if path == listen_stream_path {

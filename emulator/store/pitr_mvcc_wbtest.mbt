@@ -397,3 +397,141 @@ test "branch reset and delete release transaction metadata and MVCC history" {
   assert_eq(store.transactions.length(), 0)
   assert_true(store.branches.get("branch-a") is None)
 }
+
+///|
+async test "pitr enable disable transitions replay compaction and earliest version gate" {
+  let store = DocumentStore::new()
+  let branch = "pitr-transition-replay"
+  let base = simulation_initial_clock_millis()
+  let created = execute_simulation_rpc_async(
+    store,
+    branch,
+    create_document_path,
+    document_crud_smoke_encode(deterministic_simulation_create_fixed_request()),
+  )
+  assert_eq(created.status, 0)
+  ignore(
+    execute_simulation_rpc_async(
+      store,
+      branch,
+      advance_virtual_clock_path,
+      deterministic_simulation_clock_payload(7200000L),
+    ),
+  )
+  store.set_pitr_enabled(true)
+  let enabled_first_update = execute_simulation_rpc_async(
+    store,
+    branch,
+    update_document_path,
+    document_crud_smoke_encode(
+      deterministic_simulation_update_score_request(2L),
+    ),
+  )
+  assert_eq(enabled_first_update.status, 0)
+  ignore(
+    execute_simulation_rpc_async(
+      store,
+      branch,
+      advance_virtual_clock_path,
+      deterministic_simulation_clock_payload(7200000L),
+    ),
+  )
+  store.set_pitr_enabled(false)
+  let disabled_update = execute_simulation_rpc_async(
+    store,
+    branch,
+    update_document_path,
+    document_crud_smoke_encode(
+      deterministic_simulation_update_score_request(3L),
+    ),
+  )
+  assert_eq(disabled_update.status, 0)
+  ignore(
+    execute_simulation_rpc_async(
+      store,
+      branch,
+      advance_virtual_clock_path,
+      deterministic_simulation_clock_payload(60000L),
+    ),
+  )
+  store.set_pitr_enabled(true)
+  ignore(
+    execute_simulation_rpc_async(
+      store,
+      branch,
+      advance_virtual_clock_path,
+      deterministic_simulation_clock_payload(59997L),
+    ),
+  )
+
+  let enabled_at = match store.branch(branch).pitr_enabled_at_millis {
+    Some(value) => value
+    None =>
+      fail("final PITR enable transition did not set earliest version time")
+  }
+  assert_eq(enabled_at, base + 14460003L)
+  let state_before = store.encode_branch_state(branch)
+  let log = store.operation_log(branch)
+  let mut transition_count = 0
+  for entry in log.entries {
+    if entry.path == set_pitr_config_path {
+      transition_count += 1
+    }
+  }
+  assert_eq(transition_count, 3)
+
+  let replay_store = DocumentStore::new()
+  let replayed = replay_store.replay_operation_log(log)
+  assert_eq(replayed, log.entries)
+  assert_eq(replay_store.encode_branch_state(branch), state_before)
+  assert_eq(
+    replay_store.branch(branch).pitr_enabled_at_millis,
+    Some(enabled_at),
+  )
+
+  let before_earliest = pitr_mvcc_get_at(
+    deterministic_simulation_fixed_document_name(),
+    timestamp_from_unix_millis(base + 14460000L),
+  )
+  expect_status_error(
+    () => ignore(replay_store.get_document(branch, before_earliest)),
+    @moonrpc.Status::InvalidArgument,
+  )
+  let at_first_whole_minute = pitr_mvcc_get_at(
+    deterministic_simulation_fixed_document_name(),
+    timestamp_from_unix_millis(base + 14520000L),
+  )
+  assert_eq(
+    replay_store.get_document(branch, at_first_whole_minute).fields["score"],
+    integer_value(3L),
+  )
+}
+
+///|
+async test "branch created while pitr is enabled replays its initial transition" {
+  let store = DocumentStore::new()
+  store.set_pitr_enabled(true)
+  let branch = "pitr-enabled-at-creation-replay"
+  let created = execute_simulation_rpc_async(
+    store,
+    branch,
+    create_document_path,
+    document_crud_smoke_encode(deterministic_simulation_create_fixed_request()),
+  )
+  assert_eq(created.status, 0)
+
+  let log = store.operation_log(branch)
+  assert_true(log.entries.length() >= 2)
+  assert_eq(log.entries[0].path, set_pitr_config_path)
+  assert_eq(log.entries[0].payload, b"\x08\x01")
+  let state_before = store.encode_branch_state(branch)
+
+  let replay_store = DocumentStore::new()
+  let replayed = replay_store.replay_operation_log(log)
+  assert_eq(replayed, log.entries)
+  assert_eq(replay_store.encode_branch_state(branch), state_before)
+  assert_eq(
+    replay_store.branch(branch).pitr_enabled_at_millis,
+    Some(simulation_initial_clock_millis()),
+  )
+}

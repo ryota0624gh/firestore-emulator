@@ -112,6 +112,7 @@ async fn deterministic_restart_replay_record(
       "AdvanceVirtualClock",
     ),
   )
+  production_strict_profile_set_pitr(channel, true)
   ignore(
     deterministic_restart_replay_single_response(
       deterministic_restart_replay_rpc(
@@ -125,6 +126,7 @@ async fn deterministic_restart_replay_record(
       "Commit server timestamp",
     ),
   )
+  production_strict_profile_set_pitr(channel, false)
   let auto_create = deterministic_simulation_create_request("")
   ignore(
     deterministic_restart_replay_single_response(
@@ -137,6 +139,7 @@ async fn deterministic_restart_replay_record(
       "CreateDocument auto ID",
     ),
   )
+  production_strict_profile_set_pitr(channel, true)
 
   ignore(
     deterministic_restart_replay_single_response(
