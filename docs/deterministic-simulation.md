@@ -1,0 +1,92 @@
+# Deterministic simulation
+
+[README overview](../README.md) | [Seed import and frozen-main export](seed-import-export.md) | [Fault injection](fault-injection.md) | [Production strict profile](production-strict-profile.md)
+
+## Virtual clock and seeded randomness
+
+Each branch owns a virtual clock starting at a fixed epoch. Every Firestore RPC
+executed through the worker consumes exactly 1 ms of that clock, so document
+`create_time` / `update_time`, server-timestamp transforms, commit times, query
+and BatchGet `read_time` values are reproducible rather than wall-clock based.
+Internal unary debug path `/firestore.emulator.Debug/AdvanceVirtualClock`
+accepts an 8-byte big-endian millisecond delta and advances the branch clock;
+it is an emulator control surface, not a Firestore protobuf API. Real time is
+still used for client deadlines and process supervision.
+
+Branch randomness is derived from the branch ID by default, so using the test
+name as the branch ID is the reproduction key. An explicitly created branch can
+override that initial seed through BranchControl. Auto-generated document IDs
+are 20-character alphanumeric IDs drawn from that seeded generator.
+
+## Operation log recording
+
+Mutating Firestore RPCs, branch-scoped index-admin RPCs, and virtual-clock
+advances are recorded per branch in a length-prefixed `FSELOG03` operation
+log. BranchControl lifecycle, production-profile, and PITR operations are
+control-plane operations and are not recorded in that per-branch log;
+replay/restart fidelity for PITR transitions is follow-up issue #72. Branch
+RPC execution is serialized so the log order is the state mutation order even
+when query encoding yields inside the worker event loop; independent branches
+can still interleave. Internal debug unary paths `GetOperationLog`,
+`ReplayOperationLog`, and `GetBranchState` expose recording, replay, and a
+deterministic state fingerprint as opaque binary payloads.
+
+## Baseline binding and fingerprints
+
+`FSELOG03` binds the operation sequence to a baseline kind and a versioned
+baseline fingerprint. A `main` baseline uses the canonical `FSEBASE01`
+fingerprint: document names, Firestore field values, server timestamps,
+revision history, auto-ID state, and composite-index state in sorted order. It
+is validated against the current frozen `main` state and is not embedded in
+the log. A mutable-parent baseline embeds the exact explicit-create/reset-time
+parent snapshot as `FSEBRB02`; its `v1e` fingerprint is a digest of those exact
+snapshot bytes. Replay decodes that snapshot, validates its fingerprint, and
+therefore does not observe later parent writes. The snapshot preserves protobuf
+map insertion order so replayed read responses remain byte-identical, while
+state fingerprints continue to compare logical map contents canonically.
+`ReplayOperationLog` rejects a log with `INVALID_ARGUMENT` when the required
+and actual baseline fingerprints do not match, when a mutable-parent snapshot
+is missing, or when an invalid main baseline embeds a snapshot. Legacy
+`FSELOG02` bytes are still decodable as main-baseline logs; legacy `FSELOG01`
+bytes are rejected explicitly because they have no baseline binding.
+
+## Portable replay
+
+Portable replay across process restarts for a main-baseline branch is: seed
+every worker from the original seed file (or from a frozen-`main` export whose
+re-imported baseline fingerprint matches), send the saved `FSELOG03` bytes to
+`ReplayOperationLog` on the same non-main branch, then compare `GetBranchState`.
+State fingerprints canonicalize document map ordering recursively, so seed
+export/import does not make fingerprints depend on protobuf map insertion
+order. Mutable-parent logs carry the worker-state snapshot needed for replay,
+but restoring BranchControl registry metadata across a router restart remains
+control-plane follow-up work. Replaying `main` itself remains out of scope.
+Exact restart fingerprint equality is specified for file/imported seed
+baselines; arbitrary pre-freeze SDK writes may have equivalent logical document
+contents after export/import, but export cannot preserve their server
+timestamps and revision metadata. The official export format likewise cannot
+carry emulator-local composite-index definitions created on mutable main;
+preserving those across export/import is follow-up issue #63.
+
+## PITR, MVCC retention, and transaction metadata
+
+`read_time` validation is controlled by the database-wide BranchControl
+`SetPitrConfig` / `GetPitrConfig` runtime configuration. PITR is disabled by
+default. With PITR disabled, timestamps must be microsecond-aligned, not in
+the branch virtual clock's future, and within the past hour. With PITR
+enabled, timestamps must additionally be whole-minute timestamps, must not
+precede the earliest-version-time equivalent, and are accepted up to seven
+days in the past. The emulator records that earliest version on each branch's
+virtual clock when the enabled configuration reaches the worker because
+branch virtual clocks are the deterministic time base; branches created or
+reset while PITR is already enabled use their initial branch clock as the
+earliest version. Runtime switches are broadcast to workers before the
+control RPC succeeds, and worker IPC also carries the current value so
+restarted workers apply it before replay or serving. MVCC history is
+compacted to the currently selected one-hour or seven-day retention window
+while preserving the boundary snapshot needed at the oldest valid read time.
+Stored document values are immutable, so branch, MVCC, and transaction
+snapshots share them structurally instead of deep-copying document contents.
+Closed transaction metadata is removed immediately, and at most 128 abandoned
+active transactions are retained per branch; the oldest excess transaction is
+invalidated deterministically.

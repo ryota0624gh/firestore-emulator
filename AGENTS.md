@@ -2,8 +2,8 @@
 
 Operating rules for agents working in this repository.
 
-- Read README.md (concept and decisions) and the issue you are working on
-  before starting.
+- Read README.md (concept and usage), docs/decisions.md, and the issue you
+  are working on before starting.
 - Implementation language is MoonBit only. The emulator is a single binary
   with router and worker modes; parallelism comes from the worker process
   pool, not threads.
