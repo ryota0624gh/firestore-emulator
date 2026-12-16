@@ -58,6 +58,8 @@ pub fn encode_operation_log(OperationLog) -> Bytes
 
 pub async fn execute_simulation_rpc_async(DocumentStore, String, String, Bytes) -> OperationLogEntry
 
+pub let export_main_path : String
+
 pub let fault_disconnect_status : Int32
 
 pub let get_branch_state_path : String
@@ -80,6 +82,8 @@ pub let list_documents_path : String
 
 pub async fn load_fault_scenario_file(String) -> Array[FaultRule]
 
+pub async fn load_seed_import_file(DocumentStore, String) -> Int32
+
 pub let max_ipc_frame_len : Int32
 
 pub fn now_ns() -> Int64
@@ -88,7 +92,11 @@ pub fn parse_fault_scenario(String) -> Array[FaultRule] raise
 
 pub fn parse_launch_args(Array[String]) -> LaunchConfig raise
 
+pub fn parse_seed_fixture(String) -> Array[@v1.Document] raise
+
 pub async fn read_frame(UnixConn) -> IpcFrame
+
+pub async fn read_official_seed_export(String) -> Array[@v1.Document]
 
 pub let replay_operation_log_path : String
 
@@ -110,15 +118,17 @@ pub async fn run_core005_smoke(String) -> Unit
 
 pub async fn run_fault001_smoke(String) -> Unit
 
+pub async fn run_import001_smoke(String, String, String) -> Unit
+
 pub let run_query_path : String
 
-pub async fn run_router(String, Int32, String, String, String) -> Unit
+pub async fn run_router(String, Int32, String, String, String, String) -> Unit
 
 pub async fn run_sim001_smoke(String) -> Unit
 
 pub async fn run_strict001_smoke(String) -> Unit
 
-pub async fn run_worker(Int32, String, String) -> Unit
+pub async fn run_worker(Int32, String, String, String) -> Unit
 
 pub let set_production_profile_path : String
 
@@ -141,6 +151,8 @@ pub fn usage() -> String
 pub async fn wait_unix_ready(String) -> Unit
 
 pub async fn write_frame(UnixConn, IpcFrame) -> Unit
+
+pub async fn write_official_seed_export(Array[@v1.Document], String, Int64) -> Int32
 
 // Errors
 pub suberror FaultDisconnect
@@ -204,7 +216,9 @@ pub fn DocumentStore::create_document(Self, String, @v1.CreateDocumentRequest, I
 pub fn DocumentStore::delete_branch(Self, String) -> Unit raise
 pub fn DocumentStore::delete_document(Self, String, @v1.DeleteDocumentRequest, Int64) -> Unit raise
 pub fn DocumentStore::encode_branch_state(Self, String) -> Bytes raise
+pub async fn DocumentStore::export_frozen_main(Self, String) -> Int32
 pub fn DocumentStore::get_document(Self, String, @v1.GetDocumentRequest) -> @v1.Document raise
+pub fn DocumentStore::import_seed_documents(Self, Array[@v1.Document]) -> Int32 raise
 pub fn DocumentStore::is_production_strict(Self) -> Bool
 pub fn DocumentStore::list_documents(Self, String, @v1.ListDocumentsRequest) -> @v1.ListDocumentsResponse raise
 pub fn DocumentStore::new() -> Self
@@ -261,6 +275,7 @@ pub(all) struct LaunchConfig {
   worker_socket_path : String?
   fault_scenario : String
   production_profile : String
+  seed_import : String
 }
 pub fn LaunchConfig::describe(Self) -> String
 
@@ -277,6 +292,7 @@ pub(all) enum Mode {
   Sim001Smoke
   Fault001Smoke
   Strict001Smoke
+  Import001Smoke
 }
 
 #derive(Eq, @debug.Debug)
