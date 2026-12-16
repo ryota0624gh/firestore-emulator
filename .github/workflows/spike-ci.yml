@@ -110,6 +110,7 @@ jobs:
           "$exe" router --listen "127.0.0.1:$port" --workers 2 --socket-dir "$dir" >"$dir/router.log" 2>&1 &
           router_pid=$!
           "$exe" core002-smoke "127.0.0.1:$port" "$dir"
+          "$exe" branch001-smoke "127.0.0.1:$port"
           "$exe" core003-smoke "127.0.0.1:$port"
           "$exe" core005-smoke "127.0.0.1:$port"
           "$exe" --help | grep -F "router [--listen host:port]"

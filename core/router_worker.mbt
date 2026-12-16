@@ -111,23 +111,35 @@ fn status_invalid_argument() -> Int32 {
 }
 
 ///|
+fn status_failed_precondition() -> Int32 {
+  @moonrpc.Status::code(FailedPrecondition)
+}
+
+///|
 fn status_internal() -> Int32 {
   @moonrpc.Status::code(Internal)
 }
 
 ///|
-async fn forward_inbound(st : ProxyStream, conn : UnixConn) -> Unit {
+async fn forward_inbound(st : ProxyStream, conns : Array[UnixConn]) -> Unit {
   for ;; {
     let event = st.inbound.get() catch { _ => return }
     match event {
-      InboundMessage(payload) => write_frame(conn, Message(payload))
+      InboundMessage(payload) =>
+        for conn in conns {
+          write_frame(conn, Message(payload))
+        }
       InboundHalfClose => {
-        write_frame(conn, HalfClose)
+        for conn in conns {
+          write_frame(conn, HalfClose)
+        }
         return
       }
       InboundCancel => {
-        write_frame(conn, Cancel) catch {
-          _ => ()
+        for conn in conns {
+          write_frame(conn, Cancel) catch {
+            _ => ()
+          }
         }
         return
       }
@@ -136,29 +148,42 @@ async fn forward_inbound(st : ProxyStream, conn : UnixConn) -> Unit {
 }
 
 ///|
-async fn forward_responses(st : ProxyStream, conn : UnixConn) -> Unit {
+async fn forward_responses(
+  st : ProxyStream,
+  conn : UnixConn,
+  forward_to_client : Bool,
+) -> Unit {
   for ;; {
     let frame = read_frame(conn) catch {
       _ => {
-        if !st.finished {
+        if forward_to_client && !st.finished {
           send_end(
             st.live,
             st.stream_id,
             status_unavailable(),
             "worker connection closed before the response completed",
           )
+          return
         }
-        return
+        raise Failure::Failure(
+          "worker connection closed before the response completed",
+        )
       }
     }
     match frame {
       ResponseMessage(payload) =>
-        send_frames(st.live, st.live.engine.push(st.stream_id, [payload])) catch {
-          _ => return
+        if forward_to_client {
+          send_frames(st.live, st.live.engine.push(st.stream_id, [payload])) catch {
+            _ => return
+          }
         }
       ResponseEnd(status~, message~) => {
-        st.finished = true
-        send_end(st.live, st.stream_id, status, message)
+        if forward_to_client {
+          st.finished = true
+          send_end(st.live, st.stream_id, status, message)
+        } else if status != 0 {
+          raise Failure::Failure("replicated worker failed: \{message}")
+        }
         return
       }
       _ => ()
@@ -167,37 +192,95 @@ async fn forward_responses(st : ProxyStream, conn : UnixConn) -> Unit {
 }
 
 ///|
+fn replicate_main_rpc(branch : String, path : String) -> Bool {
+  branch == "main" && path != debug_echo_path
+}
+
+///|
+fn replication_worker_ids(
+  server : RouterServer,
+  primary_worker : Int32,
+  replicate : Bool,
+) -> Array[Int32] {
+  let ids = [primary_worker]
+  if replicate {
+    for i in 0..<server.worker_paths.length() {
+      if i != primary_worker {
+        ids.push(i)
+      }
+    }
+  }
+  ids
+}
+
+///|
+async fn try_connect_worker(path : String) -> UnixConn? {
+  Some(UnixConn::connect(path)) catch {
+    _ => None
+  }
+}
+
+///|
+fn close_worker_connections(conns : Array[UnixConn]) -> Unit {
+  for conn in conns {
+    conn.close()
+  }
+}
+
+///|
 async fn proxy_stream(server : RouterServer, st : ProxyStream) -> Unit {
   defer st.live.proxies.remove(st.stream_id)
   defer st.inbound.close()
-  let worker_path = server.worker_paths[st.worker_id.to_int()]
-  let conn = UnixConn::connect(worker_path) catch {
-    _ => {
-      st.finished = true
-      send_end(
-        st.live,
-        st.stream_id,
-        status_unavailable(),
-        "worker is unavailable",
-      )
-      return
+  let replicate = replicate_main_rpc(st.branch, st.path)
+  let worker_ids = replication_worker_ids(server, st.worker_id, replicate)
+  let conns : Array[UnixConn] = []
+  let mut connected = true
+  for worker_id in worker_ids {
+    match try_connect_worker(server.worker_paths[worker_id.to_int()]) {
+      Some(conn) => conns.push(conn)
+      None => {
+        connected = false
+        break
+      }
     }
   }
-  defer conn.close()
-  let failed = try {
-    write_frame(
-      conn,
-      Open(
-        path=st.path,
-        branch=st.branch,
-        deadline_millis=st.deadline_millis,
-        metadata=st.metadata,
-      ),
+  if !connected {
+    close_worker_connections(conns)
+    st.finished = true
+    send_end(
+      st.live,
+      st.stream_id,
+      status_unavailable(),
+      "worker is unavailable",
     )
+    return
+  }
+  defer close_worker_connections(conns)
+  let failed = try {
+    for conn in conns {
+      write_frame(
+        conn,
+        Open(
+          path=st.path,
+          branch=st.branch,
+          deadline_millis=st.deadline_millis,
+          metadata=st.metadata,
+        ),
+      )
+    }
     @async.with_task_group(group => {
-      let reader = group.spawn(() => forward_responses(st, conn))
-      let forward = group.spawn(() => forward_inbound(st, conn))
-      reader.wait()
+      let primary_reader = group.spawn(() => {
+        forward_responses(st, conns[0], true)
+      })
+      let readers = [primary_reader]
+      for i in 1..<conns.length() {
+        let conn = conns[i.to_int()]
+        readers.push(group.spawn(() => forward_responses(st, conn, false)))
+      }
+      let forward = group.spawn(() => forward_inbound(st, conns))
+      for reader in readers {
+        reader.wait()
+      }
       forward.cancel()
     })
     false
@@ -252,6 +335,16 @@ fn register_proxy_paths(engine : @moonrpc.H2Server) -> Unit {
 }
 
 ///|
+fn main_write_path(path : String) -> Bool {
+  path == create_document_path ||
+  path == update_document_path ||
+  path == delete_document_path ||
+  path == commit_path ||
+  path == "/google.firestore.v1.Firestore/BatchWrite" ||
+  path == "/google.firestore.v1.Firestore/Write"
+}
+
+///|
 async fn scan_proxy_streams(
   server : RouterServer,
   live : Live,
@@ -269,27 +362,41 @@ async fn scan_proxy_streams(
           !stream.response_ended &&
           !(stream.state is @stream.Closed) {
           let branch = branch_from_metadata(stream.ctx)
-          let worker_id = server.affinity.assign(branch)
-          let metadata : Array[(Bytes, Bytes)] = []
-          for header in stream.ctx.metadata {
-            metadata.push((header.name, header.value))
+          if branch != "main" && stream.path != debug_echo_path {
+            server.main_frozen = true
           }
-          let st = ProxyStream::{
-            stream_id,
-            live,
-            path: stream.path,
-            branch,
-            worker_id,
-            deadline_millis: stream.ctx.deadline_millis,
-            metadata,
-            inbound: @async.Queue(kind=Unbounded),
-            next_req_index: 0,
-            halfclose_sent: false,
-            cancel_sent: false,
-            finished: false,
+          if branch == "main" &&
+            server.main_frozen &&
+            main_write_path(stream.path) {
+            send_end(
+              live,
+              stream_id,
+              status_failed_precondition(),
+              "main is frozen and accepts no writes",
+            )
+          } else {
+            let worker_id = server.affinity.assign(branch)
+            let metadata : Array[(Bytes, Bytes)] = []
+            for header in stream.ctx.metadata {
+              metadata.push((header.name, header.value))
+            }
+            let st = ProxyStream::{
+              stream_id,
+              live,
+              path: stream.path,
+              branch,
+              worker_id,
+              deadline_millis: stream.ctx.deadline_millis,
+              metadata,
+              inbound: @async.Queue(kind=Unbounded),
+              next_req_index: 0,
+              halfclose_sent: false,
+              cancel_sent: false,
+              finished: false,
+            }
+            live.proxies[stream_id] = st
+            group.spawn_bg(allow_failure=true, () => proxy_stream(server, st))
           }
-          live.proxies[stream_id] = st
-          group.spawn_bg(allow_failure=true, () => proxy_stream(server, st))
         }
         match live.proxies.get(stream_id) {
           Some(st) => {
@@ -371,6 +478,7 @@ pub struct RouterServer {
   affinity : BranchAffinity
   priv mut listener : @tcp.Listener?
   priv mut next_conn : Int32
+  priv mut main_frozen : Bool
 }
 
 ///|
@@ -383,6 +491,7 @@ pub fn RouterServer::new(worker_paths : Array[String]) -> RouterServer raise {
     affinity: BranchAffinity::new(worker_paths.length()),
     listener: None,
     next_conn: 0,
+    main_frozen: false,
   }
 }
 
