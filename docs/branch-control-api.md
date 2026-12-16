@@ -98,11 +98,16 @@ operation replay flow.
 Control operations keep the following meanings after a worker restart.
 Router-owned control operations are serialized with each other and with
 in-flight data operations for the affected branch, so registry and journal
-updates do not interleave. Worker-side create/reset/delete operations are
-idempotent and retried across transient worker IPC loss. If reset or delete
-still cannot be confirmed, the router marks the worker-local branch state
-untrusted and a later data operation rolls it back from the pre-control shadow
-journal; an unconfirmed create is not registered at all:
+updates do not interleave. `SetPitrConfig` is additionally serialized with
+branch registration, every non-main branch data lock, and the replicated-main
+baseline lock. A successful enable/disable transition is therefore a barrier:
+it is journaled after already accepted operations and before later operations
+in branch shadow journals and in the main seed journal. Worker-side
+create/reset/delete operations are idempotent and retried across transient
+worker IPC loss. If reset or delete still cannot be confirmed, the router marks
+the worker-local branch state untrusted and a later data operation rolls it
+back from the pre-control shadow journal; an unconfirmed create is not
+registered at all:
 
 - `ListBranches` is router-registry state and continues to return branch
   metadata independent of worker-local replay progress.

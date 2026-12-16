@@ -371,6 +371,8 @@ pub(all) struct DocumentStore {
   mut production_strict : Bool
   mut pitr_enabled : Bool
 }
+pub fn DocumentStore::apply_pitr_runtime_config(Self, Bool) -> Unit
+pub fn DocumentStore::apply_replayed_pitr_transition(Self, String, Bool) -> Unit
 pub fn DocumentStore::apply_write(Self, String, @v1.Write, Int64) -> @v1.WriteResult raise
 pub fn DocumentStore::batch_get_documents(Self, String, @v1.BatchGetDocumentsRequest, Int64) -> Array[@v1.BatchGetDocumentsResponse] raise
 pub fn DocumentStore::begin_transaction(Self, String, @v1.BeginTransactionRequest, Int64) -> @v1.BeginTransactionResponse raise
@@ -386,6 +388,7 @@ pub fn DocumentStore::delete_branch_allow_missing(Self, String) -> Unit raise
 pub fn DocumentStore::delete_document(Self, String, @v1.DeleteDocumentRequest, Int64) -> Unit raise
 pub fn DocumentStore::delete_index(Self, String, @control_wire.DeleteIndexRequest) -> Unit raise
 pub fn DocumentStore::get_document(Self, String, @v1.GetDocumentRequest) -> @v1.Document raise
+pub fn DocumentStore::has_non_main_branch(Self) -> Bool
 pub fn DocumentStore::is_pitr_enabled(Self) -> Bool
 pub fn DocumentStore::is_production_strict(Self) -> Bool
 pub fn DocumentStore::list_documents(Self, String, @v1.ListDocumentsRequest) -> @v1.ListDocumentsResponse raise

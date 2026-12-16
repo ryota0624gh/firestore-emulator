@@ -82,7 +82,7 @@ pub fn encode_branch_state(
 ) -> Bytes raise {
   let state = self.branch(branch)
   let buf = @buffer.Buffer()
-  buf.write_bytesview(b"FSESTATE05"[:])
+  buf.write_bytesview(b"FSESTATE06"[:])
   sim_write_len_string(buf, branch)
   buf.write_int64_be(state.clock_millis)
   buf.write_int64_be(state.rng_state)
@@ -90,6 +90,13 @@ pub fn encode_branch_state(
   buf.write_int64_be(state.next_transaction_id)
   buf.write_int64_be(state.revision)
   buf.write_byte(if state.copy_on_write { b'\x01' } else { b'\x00' })
+  match state.pitr_enabled_at_millis {
+    Some(enabled_at) => {
+      buf.write_byte(b'\x01')
+      buf.write_int64_be(enabled_at)
+    }
+    None => buf.write_byte(b'\x00')
+  }
   buf.write_int64_be(state.fault_rng_state)
   buf.write_int_be(state.fault_hits.length())
   for hits in state.fault_hits {
@@ -349,10 +356,7 @@ fn reset_branch_for_replay(
       decoded
     }
   }
-  state.pitr_enabled_at_millis = initial_pitr_enabled_at(
-    store.pitr_enabled,
-    simulation_initial_clock_millis(),
-  )
+  state.pitr_enabled_at_millis = None
   match store.branches.get(branch) {
     Some(current) => state.rpc_lock = current.rpc_lock
     None => ()
@@ -387,11 +391,16 @@ async fn replay_main_baseline_log(
   let was_frozen = self.main_frozen
   self.reset_main_to_seed_baseline()
   defer self.set_main_frozen(was_frozen)
+  let replay_state = self.branch("main")
+  replay_state.replaying_operation_log = true
+  defer clear_operation_log_replay(replay_state)
+  let replayed : Array[OperationLogEntry] = []
   for entry in log.entries {
-    ignore(
+    replayed.push(
       execute_simulation_rpc_unlocked(self, "main", entry.path, entry.payload),
     )
   }
+  replay_state.operation_log = copy_entries(replayed)
 }
 
 ///|
@@ -435,6 +444,13 @@ async fn execute_simulation_payload(
   payload : Bytes,
 ) -> Array[Bytes] {
   if branch_control_path(path) {
+    if path == set_pitr_config_path &&
+      store.branch(branch).replaying_operation_log {
+      let request : PitrConfig = decode_control_message(payload)
+      store.apply_replayed_pitr_transition(branch, request.enabled)
+      let response = PitrConfig::{ enabled: request.enabled, }
+      return [encode_control_message(response)]
+    }
     return dispatch_branch_control_rpc(store, branch, path, payload)
   }
   if path == get_main_replication_state_path {

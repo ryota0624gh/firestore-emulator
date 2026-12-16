@@ -277,6 +277,7 @@ pub async fn run_branch_restart_recovery_smoke(
       clock_status == 0,
       "main AdvanceVirtualClock failed with status \{clock_status}: \{clock_message}",
     )
+    production_strict_profile_set_pitr(channel, true)
     let create_clocked = branch_seed_freeze_smoke_create_request("clocked", 9L)
     let (clocked_status, _, clocked_message) = branch_restart_recovery_rpc(
       channel,
@@ -288,6 +289,7 @@ pub async fn run_branch_restart_recovery_smoke(
       clocked_status == 0,
       "clocked seed create failed with status \{clocked_status}: \{clocked_message}",
     )
+    production_strict_profile_set_pitr(channel, false)
 
     // Make one replica diverge before an accepted seed write. The write's
     // byte-level outcomes must mismatch, causing the router to rebuild every
@@ -497,6 +499,7 @@ pub async fn run_branch_restart_recovery_smoke(
         encode_control_message(crash_create),
       ),
     )
+    production_strict_profile_set_pitr(channel, true)
     let restart_update = branch_seed_freeze_smoke_score_update("shared", 77L)
     let (restart_update_status, _, restart_update_message) = branch_restart_recovery_rpc(
       channel,
@@ -515,6 +518,7 @@ pub async fn run_branch_restart_recovery_smoke(
       integer_value(77L),
       "explicit branch pre-restart write was not visible",
     )
+    production_strict_profile_set_pitr(channel, false)
     // Write-stream messages are journaled in normalized form. Replaying them
     // must reproduce the same revisions and document state after restart.
     listen_write_streams_write_stream_check(
@@ -522,6 +526,7 @@ pub async fn run_branch_restart_recovery_smoke(
       "branch-restart-recovery-explicit-restart",
       branch_seed_freeze_smoke_document_name("shared"),
     )
+    production_strict_profile_set_pitr(channel, true)
     let parent_update = branch_seed_freeze_smoke_score_update("shared", 55L)
     let (parent_update_status, _, parent_update_message) = branch_restart_recovery_rpc(
       channel,

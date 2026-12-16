@@ -36,7 +36,6 @@ using @store {
   type DocumentStore,
   type TransactionMode,
   inherit_composite_indexes,
-  initial_pitr_enabled_at,
   invalid_argument,
   require_argument,
 }
@@ -66,9 +65,12 @@ using @fault {
 ///|
 using @control_wire {
   type BranchInfo,
+  type PitrConfig,
   branch_control_path,
   create_branch_path,
   decode_control_message,
+  encode_control_message,
   index_control_path,
   reset_branch_path,
+  set_pitr_config_path,
 }

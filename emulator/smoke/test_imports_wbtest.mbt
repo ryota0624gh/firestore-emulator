@@ -14,6 +14,7 @@ using @simulation {
   execute_simulation_rpc_async,
   operation_log,
   replay_operation_log,
+  replay_main_baseline_path,
   encode_branch_state,
   advance_branch_clock,
   main_baseline_fingerprint,

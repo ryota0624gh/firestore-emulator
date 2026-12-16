@@ -47,9 +47,42 @@ pub fn DocumentStore::is_production_strict(self : DocumentStore) -> Bool {
 }
 
 ///|
+fn set_branch_pitr_enabled(state : BranchDocuments, enabled : Bool) -> Unit {
+  state.pitr_enabled_at_millis = if enabled {
+    Some(state.clock_millis)
+  } else {
+    None
+  }
+}
+
+///|
+fn encode_pitr_config_transition(enabled : Bool) -> Bytes {
+  if enabled {
+    b"\x08\x01"
+  } else {
+    b""
+  }
+}
+
+///|
+fn pitr_transition_operation_entry(enabled : Bool) -> OperationLogEntry {
+  let payload = encode_pitr_config_transition(enabled)
+  OperationLogEntry::{
+    path: set_pitr_config_path,
+    payload,
+    status: 0,
+    message: "",
+    responses: [payload],
+  }
+}
+
+///|
 /// Enable or disable database-wide PITR behavior. Activation is recorded on
 /// each existing branch's virtual clock because branch clocks are the only
-/// deterministic time base used by Firestore reads.
+/// deterministic time base used by Firestore reads. Every accepted transition
+/// is also journaled into each existing branch log as a branch-local replay
+/// barrier; branches created while PITR is already enabled receive the same
+/// transition as their initial log entry.
 pub fn DocumentStore::set_pitr_enabled(
   self : DocumentStore,
   enabled : Bool,
@@ -58,18 +91,55 @@ pub fn DocumentStore::set_pitr_enabled(
     return
   }
   self.pitr_enabled = enabled
+  ignore(self.branch("main"))
+  let entry = pitr_transition_operation_entry(enabled)
   for _branch, state in self.branches {
-    state.pitr_enabled_at_millis = if enabled {
-      Some(state.clock_millis)
-    } else {
-      None
+    set_branch_pitr_enabled(state, enabled)
+    if !state.replaying_operation_log {
+      state.operation_log.push(entry)
     }
   }
 }
 
 ///|
+/// Apply runtime metadata carried on worker IPC as the initial database-wide
+/// default for later branch creation. Existing branch state is not rewritten:
+/// explicit SetPitrConfig RPCs and their replayed journal entries are the only
+/// branch-state transitions.
+pub fn DocumentStore::apply_pitr_runtime_config(
+  self : DocumentStore,
+  enabled : Bool,
+) -> Unit {
+  self.pitr_enabled = enabled
+}
+
+///|
 pub fn DocumentStore::is_pitr_enabled(self : DocumentStore) -> Bool {
   self.pitr_enabled
+}
+
+///|
+/// Apply a journaled PITR transition while replaying one branch. The transition
+/// is branch-local for replay fidelity; the database-wide default still tracks
+/// the replayed value so subsequently created branches use the same final
+/// configuration.
+pub fn DocumentStore::apply_replayed_pitr_transition(
+  self : DocumentStore,
+  branch : String,
+  enabled : Bool,
+) -> Unit {
+  set_branch_pitr_enabled(self.branch(branch), enabled)
+  self.pitr_enabled = enabled
+}
+
+///|
+pub fn DocumentStore::has_non_main_branch(self : DocumentStore) -> Bool {
+  for branch, _state in self.branches {
+    if branch != "main" {
+      return true
+    }
+  }
+  false
 }
 
 ///|
@@ -155,6 +225,9 @@ pub fn DocumentStore::branch(
       }
       if branch != "main" {
         capture_main_replay_baseline(state)
+        if self.pitr_enabled {
+          state.operation_log.push(pitr_transition_operation_entry(true))
+        }
       }
       self.branches[branch] = state
       state
@@ -191,10 +264,7 @@ pub fn DocumentStore::reset_main_to_seed_baseline(self : DocumentStore) -> Unit 
       clone_branch(self.branch("main"))
     }
   }
-  baseline.pitr_enabled_at_millis = initial_pitr_enabled_at(
-    self.pitr_enabled,
-    simulation_initial_clock_millis(),
-  )
+  baseline.pitr_enabled_at_millis = None
   match self.branches.get("main") {
     Some(current) => baseline.rpc_lock = current.rpc_lock
     None => ()
@@ -324,6 +394,9 @@ fn copy_baseline_from_parent(
     capture_main_replay_baseline(baseline)
   } else {
     capture_mutable_parent_replay_baseline(baseline)
+  }
+  if pitr_enabled {
+    baseline.operation_log.push(pitr_transition_operation_entry(true))
   }
   baseline
 }

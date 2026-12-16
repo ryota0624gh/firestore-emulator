@@ -24,14 +24,27 @@ Unary Firestore RPCs (including reads, because they advance virtual time and
 fault randomness), normalized Write-stream messages, branch-scoped index-admin
 RPCs, and virtual-clock advances are recorded per branch in a length-prefixed
 `FSELOG03` operation log. Listen streams are worker-local notification
-subscriptions and are not journaled. BranchControl lifecycle, production-profile, and
-PITR operations are control-plane operations and are not recorded in that
-per-branch log; replay/restart fidelity for PITR transitions is follow-up
-issue #72. Branch RPC execution is serialized so the log order is the state
-mutation order even when query encoding yields inside the worker event loop;
-independent branches can still interleave. Internal debug unary paths
-`GetOperationLog`, `ReplayOperationLog`, and `GetBranchState` expose recording,
-replay, and a deterministic state fingerprint as opaque binary payloads.
+subscriptions and are not journaled. BranchControl lifecycle and
+production-profile operations are control-plane operations and are not recorded
+in that per-branch log. `SetPitrConfig` is also database-wide control-plane
+state, but every accepted enable/disable transition is journaled as a
+`SetPitrConfig` entry in every existing branch operation log. The entry does
+not consume virtual time; it is a branch-local replay barrier. The ordering
+specification is linearizability at execution boundaries: when a data-plane
+operation finishes before `SetPitrConfig` starts, the transition is journaled
+after it; when `SetPitrConfig` succeeds before a data-plane operation starts,
+the transition is journaled before it. Overlapping control and data operations
+have no additional client-visible ordering, but the router serializes their
+actual execution and journals that same order. A branch created or reset while
+PITR is already enabled starts its
+journal with the same enable transition, so the log is self-contained even when
+no client-visible transition happens after that branch is created. Branch RPC
+execution is serialized so the log order is the state mutation order even when
+query encoding yields inside the worker event loop; independent branches can
+still interleave. Internal debug unary paths `GetOperationLog`,
+`ReplayOperationLog`, and `GetBranchState` expose recording, replay, and a
+deterministic state fingerprint as opaque binary payloads. The fingerprint
+includes the branch's current earliest-version-time equivalent.
 
 While the router lives it also shadows each non-main branch journal. Worker
 IPC emits the executed operation entry before the corresponding response, and
@@ -72,7 +85,10 @@ order. Mutable-parent logs carry the worker-state snapshot needed for replay.
 Router-owned shadow journals use those snapshots to recover children after a
 worker restart without depending on later parent writes, but restoring
 BranchControl registry metadata across a router restart remains control-plane
-follow-up work. Replaying `main` itself remains out of scope.
+follow-up work. PITR transition entries are part of both portable branch logs
+and router-owned shadow journals, so replay reconstructs the same retention
+compaction and earliest-version-time gate without relying on the process-wide
+current configuration. Replaying `main` itself remains out of scope.
 Exact restart fingerprint equality is specified for file/imported seed
 baselines; arbitrary pre-freeze SDK writes may have equivalent logical document
 contents after export/import, but export cannot preserve their server
@@ -93,10 +109,16 @@ virtual clock when the enabled configuration reaches the worker because
 branch virtual clocks are the deterministic time base; branches created or
 reset while PITR is already enabled use their initial branch clock as the
 earliest version. Runtime switches are broadcast to workers before the
-control RPC succeeds, and worker IPC also carries the current value so
-restarted workers apply it before replay or serving. MVCC history is
-compacted to the currently selected one-hour or seven-day retention window
-while preserving the boundary snapshot needed at the oldest valid read time.
+control RPC succeeds. The router holds the affected branch registry locks and
+the main baseline lock while broadcasting, making each transition a barrier at
+data-plane execution boundaries; the same serialized entry is appended to
+branch shadow journals and to the main seed journal used for replication
+recovery. Worker IPC carries the current value only to initialize a fresh
+worker before branch state exists. Once a branch exists, explicit transition
+journal entries are authoritative and runtime metadata does not rewrite them.
+MVCC history is compacted to the one-hour or seven-day retention window
+selected at each write, preserving the boundary snapshot needed at the oldest
+valid read time.
 Stored document values are immutable, so branch, MVCC, and transaction
 snapshots share them structurally instead of deep-copying document contents.
 Closed transaction metadata is removed immediately, and at most 128 abandoned
