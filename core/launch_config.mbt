@@ -5,6 +5,7 @@ pub(all) enum Mode {
   Worker
   Core002Smoke
   Core003Smoke
+  Core004Smoke
   Core005Smoke
   Branch001Smoke
 }
@@ -146,6 +147,15 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         socket_dir: "",
         worker_socket_path: None,
       }
+    ["core004-smoke", listen_addr] =>
+      LaunchConfig::{
+        mode: Core004Smoke,
+        worker_id: None,
+        listen_addr,
+        workers: 0,
+        socket_dir: "",
+        worker_socket_path: None,
+      }
     ["core005-smoke", listen_addr] =>
       LaunchConfig::{
         mode: Core005Smoke,
@@ -178,6 +188,7 @@ pub fn LaunchConfig::describe(self : LaunchConfig) -> String {
     Core002Smoke =>
       "mode=core002-smoke listen=\{self.listen_addr} socket-dir=\{self.socket_dir}"
     Core003Smoke => "mode=core003-smoke listen=\{self.listen_addr}"
+    Core004Smoke => "mode=core004-smoke listen=\{self.listen_addr}"
     Core005Smoke => "mode=core005-smoke listen=\{self.listen_addr}"
     Branch001Smoke => "mode=branch001-smoke listen=\{self.listen_addr}"
   }

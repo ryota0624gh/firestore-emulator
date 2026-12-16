@@ -755,7 +755,7 @@ async fn worker_connection(
               )
               return
             }
-            let responses = dispatch_document_rpc(
+            let responses = dispatch_document_rpc_async(
               store,
               branch,
               path,
