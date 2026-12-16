@@ -87,6 +87,27 @@ fn strict001_smoke_composite_query() -> @firestore.RunQueryRequest {
 }
 
 ///|
+fn strict001_smoke_index_field(
+  field_path : String,
+  descending : Bool,
+  array_contains : Bool,
+) -> CompositeIndexField {
+  CompositeIndexField::{ field_path, descending, array_contains, }
+}
+
+///|
+fn strict001_smoke_index_request() -> CreateIndexRequest {
+  CreateIndexRequest::{
+    collection_id: "users",
+    all_descendants: false,
+    fields: [
+      strict001_smoke_index_field("tags", false, true),
+      strict001_smoke_index_field("age", false, false),
+    ],
+  }
+}
+
+///|
 fn strict001_smoke_update(score : Int64) -> @firestore.UpdateDocumentRequest {
   let document : @firestore.Document = Default::default()
   document.name = core003_smoke_document_name()
@@ -139,8 +160,8 @@ fn strict001_smoke_ttl_create() -> @firestore.CreateDocumentRequest {
 ///|
 /// End-to-end STRICT-001 smoke check through the real router/worker path. It
 /// verifies runtime compat/strict switching, document-size rejection,
-/// composite-index failure and build delay, hot-document throttling, and
-/// delayed TTL deletion.
+/// explicit composite-index management, build delay, hot-document
+/// throttling, and delayed TTL deletion.
 pub async fn run_strict001_smoke(listen_addr : String) -> Unit {
   let (host, port) = parse_host_port(listen_addr)
   @async.with_task_group(group => {
@@ -192,8 +213,38 @@ pub async fn run_strict001_smoke(listen_addr : String) -> Unit {
     )
     strict001_smoke_expect(
       first_query_status == @moonrpc.Status::FailedPrecondition.code() &&
-      first_query_message.contains("composite index"),
-      "first strict composite query returned status \{first_query_status}: \{first_query_message}",
+      first_query_message.contains("explicit composite index"),
+      "missing strict composite query returned status \{first_query_status}: \{first_query_message}",
+    )
+    let index_payload = encode_control_message(strict001_smoke_index_request())
+    let (create_index_status, create_index_messages, create_index_message) = strict001_smoke_rpc(
+      channel, "strict001-index", create_index_path, index_payload,
+    )
+    strict001_smoke_expect(
+      create_index_status == 0 && create_index_messages.length() == 1,
+      "CreateIndex failed with status \{create_index_status}: \{create_index_message}",
+    )
+    let created_index : CompositeIndex = decode_control_message(
+      create_index_messages[0],
+    )
+    strict001_smoke_expect(
+      created_index.state == "BUILDING",
+      "CreateIndex returned state \{created_index.state}, expected BUILDING",
+    )
+    let (list_building_status, list_building_messages, list_building_message) = strict001_smoke_rpc(
+      channel, "strict001-index", list_indexes_path, b"",
+    )
+    strict001_smoke_expect(
+      list_building_status == 0 && list_building_messages.length() == 1,
+      "ListIndexes while building failed with status \{list_building_status}: \{list_building_message}",
+    )
+    let building_indexes : CompositeIndexList = decode_control_message(
+      list_building_messages[0],
+    )
+    strict001_smoke_expect(
+      building_indexes.indexes.length() == 1 &&
+      building_indexes.indexes[0].state == "BUILDING",
+      "ListIndexes did not return the building explicit index",
     )
     let (building_query_status, _, building_query_message) = strict001_smoke_rpc(
       channel, "strict001-index", run_query_path, query_payload,
@@ -207,7 +258,7 @@ pub async fn run_strict001_smoke(listen_addr : String) -> Unit {
       channel,
       "strict001-index",
       advance_virtual_clock_path,
-      sim001_clock_payload(5000L),
+      sim001_clock_payload(strict_composite_index_build_millis),
     )
     strict001_smoke_expect(
       clock_status == 0,
@@ -219,6 +270,38 @@ pub async fn run_strict001_smoke(listen_addr : String) -> Unit {
     strict001_smoke_expect(
       ready_query_status == 0,
       "strict composite query after index build failed with status \{ready_query_status}: \{ready_query_message}",
+    )
+    let (list_ready_status, list_ready_messages, list_ready_message) = strict001_smoke_rpc(
+      channel, "strict001-index", list_indexes_path, b"",
+    )
+    strict001_smoke_expect(
+      list_ready_status == 0 && list_ready_messages.length() == 1,
+      "ListIndexes when ready failed with status \{list_ready_status}: \{list_ready_message}",
+    )
+    let ready_indexes : CompositeIndexList = decode_control_message(
+      list_ready_messages[0],
+    )
+    strict001_smoke_expect(
+      ready_indexes.indexes.length() == 1 &&
+      ready_indexes.indexes[0].state == "READY",
+      "ListIndexes did not return the ready explicit index",
+    )
+    let delete_payload = encode_control_message(DeleteIndexRequest::{
+      name: created_index.name,
+    })
+    let (delete_index_status, _, delete_index_message) = strict001_smoke_rpc(
+      channel, "strict001-index", delete_index_path, delete_payload,
+    )
+    strict001_smoke_expect(
+      delete_index_status == 0,
+      "DeleteIndex failed with status \{delete_index_status}: \{delete_index_message}",
+    )
+    let (deleted_query_status, _, deleted_query_message) = strict001_smoke_rpc(
+      channel, "strict001-index", run_query_path, query_payload,
+    )
+    strict001_smoke_expect(
+      deleted_query_status == @moonrpc.Status::FailedPrecondition.code(),
+      "strict composite query after DeleteIndex returned status \{deleted_query_status}: \{deleted_query_message}",
     )
 
     let create_payload = core003_smoke_encode(core003_smoke_create_request())
@@ -302,6 +385,8 @@ pub async fn run_strict001_smoke(listen_addr : String) -> Unit {
     }
     channel.close()
     pump.cancel()
-    println("strict001-smoke status=ok profile-switch=verified ttl=verified")
+    println(
+      "strict001-smoke status=ok profile-switch=verified index-admin=verified ttl=verified",
+    )
   })
 }

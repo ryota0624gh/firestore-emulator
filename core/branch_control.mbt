@@ -28,6 +28,22 @@ pub let set_production_profile_path : String = "/firestore.emulator.control.v1.B
 pub let get_production_profile_path : String = "/firestore.emulator.control.v1.BranchControl/GetProductionProfile"
 
 ///|
+pub let create_index_path : String = "/firestore.emulator.control.v1.BranchControl/CreateIndex"
+
+///|
+pub let delete_index_path : String = "/firestore.emulator.control.v1.BranchControl/DeleteIndex"
+
+///|
+pub let list_indexes_path : String = "/firestore.emulator.control.v1.BranchControl/ListIndexes"
+
+///|
+pub fn index_control_path(path : String) -> Bool {
+  path == create_index_path ||
+  path == delete_index_path ||
+  path == list_indexes_path
+}
+
+///|
 pub fn branch_control_path(path : String) -> Bool {
   path == create_branch_path ||
   path == delete_branch_path ||
@@ -36,7 +52,15 @@ pub fn branch_control_path(path : String) -> Bool {
   path == set_strict_mode_path ||
   path == get_strict_mode_path ||
   path == set_production_profile_path ||
-  path == get_production_profile_path
+  path == get_production_profile_path ||
+  index_control_path(path)
+}
+
+///|
+/// Branch lifecycle/profile RPCs are router-owned. Index administration is
+/// branch-scoped worker state and is proxied like a Firestore RPC.
+pub fn router_control_path(path : String) -> Bool {
+  branch_control_path(path) && !index_control_path(path)
 }
 
 ///|
@@ -353,6 +377,392 @@ pub impl @protobuf.Write for ProductionProfile with fn write(
 }
 
 ///|
+#derive(Eq, Debug)
+pub(all) struct CompositeIndexField {
+  mut field_path : String
+  mut descending : Bool
+  mut array_contains : Bool
+}
+
+///|
+pub impl Default for CompositeIndexField with fn default() -> CompositeIndexField {
+  CompositeIndexField::{
+    field_path: "",
+    descending: false,
+    array_contains: false,
+  }
+}
+
+///|
+fn clone_index_field(field : CompositeIndexField) -> CompositeIndexField {
+  CompositeIndexField::{
+    field_path: field.field_path,
+    descending: field.descending,
+    array_contains: field.array_contains,
+  }
+}
+
+///|
+fn clone_index_fields(
+  fields : Array[CompositeIndexField],
+) -> Array[CompositeIndexField] {
+  let cloned : Array[CompositeIndexField] = []
+  for field in fields {
+    cloned.push(clone_index_field(field))
+  }
+  cloned
+}
+
+///|
+fn composite_index_field_size(field : CompositeIndexField) -> UInt32 {
+  let mut size = 0U
+  if field.field_path != "" {
+    size += @protobuf.size_of_length_delimited_field(
+      1U,
+      @protobuf.size_of(field.field_path),
+    )
+  }
+  if field.descending {
+    size += @protobuf.size_of_field(2U, @protobuf.size_of(field.descending))
+  }
+  if field.array_contains {
+    size += @protobuf.size_of_field(3U, @protobuf.size_of(field.array_contains))
+  }
+  size
+}
+
+///|
+pub impl @protobuf.Sized for CompositeIndexField with fn size_of(
+  self : CompositeIndexField,
+) {
+  composite_index_field_size(self)
+}
+
+///|
+pub impl @protobuf.Read for CompositeIndexField with fn read_with_limit(
+  reader : @protobuf.LimitedReader[&@protobuf.Reader],
+) -> CompositeIndexField raise {
+  let msg : CompositeIndexField = Default::default()
+  while (reader |> @protobuf.read_next_message_field())
+        is Some((field_number, wire)) {
+    match (field_number, wire) {
+      (1, _) => msg.field_path = reader |> @protobuf.read_string()
+      (2, _) => msg.descending = reader |> @protobuf.read_bool()
+      (3, _) => msg.array_contains = reader |> @protobuf.read_bool()
+      _ => reader |> @protobuf.skip_message_field_by_number(field_number, wire)
+    }
+  }
+  msg
+}
+
+///|
+pub impl @protobuf.Write for CompositeIndexField with fn write(
+  self : CompositeIndexField,
+  writer : &@protobuf.Writer,
+) -> Unit raise {
+  if self.field_path != "" {
+    writer |> @protobuf.write_varint(10UL)
+    writer |> @protobuf.write_string(self.field_path)
+  }
+  if self.descending {
+    writer |> @protobuf.write_varint(16UL)
+    writer |> @protobuf.write_bool(self.descending)
+  }
+  if self.array_contains {
+    writer |> @protobuf.write_varint(24UL)
+    writer |> @protobuf.write_bool(self.array_contains)
+  }
+}
+
+///|
+fn composite_index_fields_size(fields : Array[CompositeIndexField]) -> UInt32 {
+  let mut size = 0U
+  for field in fields {
+    size += @protobuf.size_of_length_delimited_field(
+      3U,
+      @protobuf.size_of(field),
+    )
+  }
+  size
+}
+
+///|
+fn write_composite_index_fields(
+  fields : Array[CompositeIndexField],
+  field_number_tag : UInt64,
+  writer : &@protobuf.Writer,
+) -> Unit raise {
+  for field in fields {
+    writer |> @protobuf.write_varint(field_number_tag)
+    writer |> @protobuf.write_message(field)
+  }
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) struct CreateIndexRequest {
+  mut collection_id : String
+  mut all_descendants : Bool
+  mut fields : Array[CompositeIndexField]
+}
+
+///|
+pub impl Default for CreateIndexRequest with fn default() -> CreateIndexRequest {
+  CreateIndexRequest::{ collection_id: "", all_descendants: false, fields: [], }
+}
+
+///|
+pub impl @protobuf.Sized for CreateIndexRequest with fn size_of(
+  self : CreateIndexRequest,
+) {
+  let mut size = 0U
+  if self.collection_id != "" {
+    size += @protobuf.size_of_length_delimited_field(
+      1U,
+      @protobuf.size_of(self.collection_id),
+    )
+  }
+  if self.all_descendants {
+    size += @protobuf.size_of_field(2U, @protobuf.size_of(self.all_descendants))
+  }
+  size + composite_index_fields_size(self.fields)
+}
+
+///|
+pub impl @protobuf.Read for CreateIndexRequest with fn read_with_limit(
+  reader : @protobuf.LimitedReader[&@protobuf.Reader],
+) -> CreateIndexRequest raise {
+  let msg : CreateIndexRequest = Default::default()
+  while (reader |> @protobuf.read_next_message_field())
+        is Some((field_number, wire)) {
+    match (field_number, wire) {
+      (1, _) => msg.collection_id = reader |> @protobuf.read_string()
+      (2, _) => msg.all_descendants = reader |> @protobuf.read_bool()
+      (3, @protobuf.WIRE_TYPE_LENGTH_DELIMITED) =>
+        msg.fields.push(
+          (reader |> @protobuf.read_message() : CompositeIndexField),
+        )
+      _ => reader |> @protobuf.skip_message_field_by_number(field_number, wire)
+    }
+  }
+  msg
+}
+
+///|
+pub impl @protobuf.Write for CreateIndexRequest with fn write(
+  self : CreateIndexRequest,
+  writer : &@protobuf.Writer,
+) -> Unit raise {
+  if self.collection_id != "" {
+    writer |> @protobuf.write_varint(10UL)
+    writer |> @protobuf.write_string(self.collection_id)
+  }
+  if self.all_descendants {
+    writer |> @protobuf.write_varint(16UL)
+    writer |> @protobuf.write_bool(self.all_descendants)
+  }
+  write_composite_index_fields(self.fields, 26UL, writer)
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) struct CompositeIndex {
+  mut name : String
+  mut collection_id : String
+  mut all_descendants : Bool
+  mut fields : Array[CompositeIndexField]
+  mut state : String
+  mut ready_at_virtual_millis : Int64
+}
+
+///|
+pub impl Default for CompositeIndex with fn default() -> CompositeIndex {
+  CompositeIndex::{
+    name: "",
+    collection_id: "",
+    all_descendants: false,
+    fields: [],
+    state: "",
+    ready_at_virtual_millis: 0L,
+  }
+}
+
+///|
+fn composite_index_size(index : CompositeIndex) -> UInt32 {
+  let mut size = 0U
+  if index.name != "" {
+    size += @protobuf.size_of_length_delimited_field(
+      1U,
+      @protobuf.size_of(index.name),
+    )
+  }
+  if index.collection_id != "" {
+    size += @protobuf.size_of_length_delimited_field(
+      2U,
+      @protobuf.size_of(index.collection_id),
+    )
+  }
+  if index.all_descendants {
+    size += @protobuf.size_of_field(
+      3U,
+      @protobuf.size_of(index.all_descendants),
+    )
+  }
+  for field in index.fields {
+    size += @protobuf.size_of_length_delimited_field(
+      4U,
+      @protobuf.size_of(field),
+    )
+  }
+  if index.state != "" {
+    size += @protobuf.size_of_length_delimited_field(
+      5U,
+      @protobuf.size_of(index.state),
+    )
+  }
+  if index.ready_at_virtual_millis != 0L {
+    size += @protobuf.size_of_field(
+      6U,
+      @protobuf.size_of(index.ready_at_virtual_millis),
+    )
+  }
+  size
+}
+
+///|
+pub impl @protobuf.Sized for CompositeIndex with fn size_of(
+  self : CompositeIndex,
+) {
+  composite_index_size(self)
+}
+
+///|
+pub impl @protobuf.Read for CompositeIndex with fn read_with_limit(
+  reader : @protobuf.LimitedReader[&@protobuf.Reader],
+) -> CompositeIndex raise {
+  let msg : CompositeIndex = Default::default()
+  while (reader |> @protobuf.read_next_message_field())
+        is Some((field_number, wire)) {
+    match (field_number, wire) {
+      (1, _) => msg.name = reader |> @protobuf.read_string()
+      (2, _) => msg.collection_id = reader |> @protobuf.read_string()
+      (3, _) => msg.all_descendants = reader |> @protobuf.read_bool()
+      (4, @protobuf.WIRE_TYPE_LENGTH_DELIMITED) =>
+        msg.fields.push(
+          (reader |> @protobuf.read_message() : CompositeIndexField),
+        )
+      (5, _) => msg.state = reader |> @protobuf.read_string()
+      (6, _) => msg.ready_at_virtual_millis = reader |> @protobuf.read_int64()
+      _ => reader |> @protobuf.skip_message_field_by_number(field_number, wire)
+    }
+  }
+  msg
+}
+
+///|
+pub impl @protobuf.Write for CompositeIndex with fn write(
+  self : CompositeIndex,
+  writer : &@protobuf.Writer,
+) -> Unit raise {
+  if self.name != "" {
+    writer |> @protobuf.write_varint(10UL)
+    writer |> @protobuf.write_string(self.name)
+  }
+  if self.collection_id != "" {
+    writer |> @protobuf.write_varint(18UL)
+    writer |> @protobuf.write_string(self.collection_id)
+  }
+  if self.all_descendants {
+    writer |> @protobuf.write_varint(24UL)
+    writer |> @protobuf.write_bool(self.all_descendants)
+  }
+  write_composite_index_fields(self.fields, 34UL, writer)
+  if self.state != "" {
+    writer |> @protobuf.write_varint(42UL)
+    writer |> @protobuf.write_string(self.state)
+  }
+  if self.ready_at_virtual_millis != 0L {
+    writer |> @protobuf.write_varint(48UL)
+    writer |> @protobuf.write_int64(self.ready_at_virtual_millis)
+  }
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) struct DeleteIndexRequest {
+  mut name : String
+}
+
+///|
+pub impl Default for DeleteIndexRequest with fn default() -> DeleteIndexRequest {
+  DeleteIndexRequest::{ name: "", }
+}
+
+///|
+pub impl @protobuf.Read for DeleteIndexRequest with fn read_with_limit(
+  reader : @protobuf.LimitedReader[&@protobuf.Reader],
+) -> DeleteIndexRequest raise {
+  let msg : DeleteIndexRequest = Default::default()
+  while (reader |> @protobuf.read_next_message_field())
+        is Some((field_number, wire)) {
+    match (field_number, wire) {
+      (1, _) => msg.name = reader |> @protobuf.read_string()
+      _ => reader |> @protobuf.skip_message_field_by_number(field_number, wire)
+    }
+  }
+  msg
+}
+
+///|
+pub impl @protobuf.Write for DeleteIndexRequest with fn write(
+  self : DeleteIndexRequest,
+  writer : &@protobuf.Writer,
+) -> Unit raise {
+  if self.name != "" {
+    writer |> @protobuf.write_varint(10UL)
+    writer |> @protobuf.write_string(self.name)
+  }
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) struct CompositeIndexList {
+  mut indexes : Array[CompositeIndex]
+}
+
+///|
+pub impl Default for CompositeIndexList with fn default() -> CompositeIndexList {
+  CompositeIndexList::{ indexes: [], }
+}
+
+///|
+pub impl @protobuf.Read for CompositeIndexList with fn read_with_limit(
+  reader : @protobuf.LimitedReader[&@protobuf.Reader],
+) -> CompositeIndexList raise {
+  let msg : CompositeIndexList = Default::default()
+  while (reader |> @protobuf.read_next_message_field())
+        is Some((field_number, wire)) {
+    match (field_number, wire) {
+      (1, @protobuf.WIRE_TYPE_LENGTH_DELIMITED) =>
+        msg.indexes.push((reader |> @protobuf.read_message() : CompositeIndex))
+      _ => reader |> @protobuf.skip_message_field_by_number(field_number, wire)
+    }
+  }
+  msg
+}
+
+///|
+pub impl @protobuf.Write for CompositeIndexList with fn write(
+  self : CompositeIndexList,
+  writer : &@protobuf.Writer,
+) -> Unit raise {
+  for index in self.indexes {
+    writer |> @protobuf.write_varint(10UL)
+    writer |> @protobuf.write_message(index)
+  }
+}
+
+///|
 pub fn[T : @protobuf.Write] encode_control_message(message : T) -> Bytes raise {
   let writer = @buffer.Buffer()
   @protobuf.Write::write(message, writer)
@@ -411,6 +821,17 @@ pub fn dispatch_branch_control_rpc(
     )
     store.reset_branch(branch, internal.parent_branch, internal.seed)
     [b""]
+  } else if path == create_index_path {
+    let request : CreateIndexRequest = decode_control_message(payload)
+    let response = store.create_index(branch, request)
+    [encode_control_message(response)]
+  } else if path == delete_index_path {
+    let request : DeleteIndexRequest = decode_control_message(payload)
+    store.delete_index(branch, request)
+    [b""]
+  } else if path == list_indexes_path {
+    let response = store.list_indexes(branch)
+    [encode_control_message(response)]
   } else if path == set_production_profile_path {
     let request : ProductionProfile = decode_control_message(payload)
     store.set_production_strict(parse_production_profile(request.profile))

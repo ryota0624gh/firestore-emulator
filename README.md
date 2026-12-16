@@ -148,11 +148,32 @@ The emulator exposes an emulator-local unary gRPC service,
 [proto/firestore/emulator/control/v1/branch_control.proto](proto/firestore/emulator/control/v1/branch_control.proto).
 It supports explicit create (parent branch, fixed seed, pre-registered
 fault-rule metadata, idle TTL), delete, reset (re-fork from the recorded
-parent), list, runtime branch strict-mode configuration, and production-profile
-configuration. In branch strict mode, non-main branches that were not
-explicitly created are rejected with NOT_FOUND, which makes branch ID typos
-fail immediately. Idle branches with a positive TTL are discarded
-automatically.
+parent), list, runtime branch strict-mode configuration, production-profile
+configuration, and branch-scoped composite-index administration. In branch
+strict mode, non-main branches that were not explicitly created are rejected
+with NOT_FOUND, which makes branch ID typos fail immediately. Idle branches
+with a positive TTL are discarded automatically.
+
+`CreateIndex`, `DeleteIndex`, and `ListIndexes` differ from the lifecycle
+RPCs: they are proxied to the branch selected by the `x-emulator-branch`
+metadata header. An index definition contains a collection ID, collection or
+collection-group scope, and ordered fields (`ascending`, `descending`, or
+`array_contains`). The emulator assigns a canonical opaque name from that
+exact definition. Creating the same definition again is idempotent and does
+not restart its build. Index creation and deletion consume one millisecond of
+the branch virtual clock so their ordering is reproducible; new indexes become
+ready after five virtual seconds. Index definitions and build readiness are
+copied with branch baselines, restored by branch reset, encoded in canonical
+state fingerprints, and replayed because index-admin operations are recorded
+in branch operation logs. Main accepts index writes only before it is frozen;
+those writes are replicated to every worker like main seed writes.
+
+For strict-query matching, the normalized field order is equality-like fields
+(`==`, `IN`, `IS_NAN`, and `IS_NULL`) in lexical order, then the
+array-contains field, then the effective non-`__name__` ordering including
+implicit inequality ordering. A missing-index error embeds the canonical shape
+so tests can pass the same fields to `CreateIndex`; matching is exact and does
+not yet model broader production index coverage.
 
 A branch created from a mutable parent inherits the parent's worker affinity so
 the snapshot is consistent within the process-pool architecture. A positive
@@ -252,12 +273,13 @@ name as the branch ID is the reproduction key. An explicitly created branch can
 override that initial seed through BranchControl. Auto-generated document IDs
 are 20-character alphanumeric IDs drawn from that seeded generator.
 
-Mutating Firestore RPCs and virtual-clock advances are recorded per branch in a
-length-prefixed `FSELOG02` operation log. BranchControl lifecycle operations
-are control-plane operations and are not recorded in that per-branch log.
-Branch RPC execution is serialized so the log order is the state mutation order
-even when query encoding yields inside the worker event loop; independent
-branches can still interleave. Internal debug
+Mutating Firestore RPCs, branch-scoped index-admin RPCs, and virtual-clock
+advances are recorded per branch in a length-prefixed `FSELOG02` operation
+log. BranchControl lifecycle and profile operations are control-plane
+operations and are not recorded in that per-branch log. Branch RPC execution
+is serialized so the log order is the state mutation order even when query
+encoding yields inside the worker event loop; independent branches can still
+interleave. Internal debug
 unary paths `GetOperationLog`, `ReplayOperationLog`, and `GetBranchState`
 expose recording, replay, and a deterministic state fingerprint as opaque
 binary payloads.
@@ -281,8 +303,11 @@ export/import does not make fingerprints depend on protobuf map insertion
 order. Replaying `main` itself remains out of scope. Exact restart fingerprint
 equality is specified for file/imported seed baselines; arbitrary pre-freeze
 SDK writes may have equivalent logical document contents after export/import,
-but export cannot preserve their server timestamps and revision metadata.
-Mutable non-main parent snapshots are tracked separately in issue #43.
+but export cannot preserve their server timestamps and revision metadata. The
+official export format likewise cannot carry emulator-local composite-index
+definitions created on mutable main; preserving those across export/import is
+follow-up issue #63. Mutable non-main parent snapshots are tracked separately
+in issue #43.
 
 `read_time` validation follows the Firestore disabled-PITR behavior because the
 emulator does not expose database PITR configuration yet: timestamps must be
@@ -316,12 +341,21 @@ In `strict` profile:
   rejected with `RESOURCE_EXHAUSTED`. The exact production burst allowance is
   not public, so this is a deterministic emulator-local approximation of the
   documented hot-document sustained-write limit;
-- queries touching multiple distinct filter/order fields are treated as
-  requiring a composite index. Because the emulator does not expose the
-  Firestore index-admin API, the first matching query shape fails with
-  `FAILED_PRECONDITION` and starts an on-demand deterministic index build.
-  The same query shape fails while the virtual-time build is pending and
-  succeeds after five virtual seconds;
+- queries whose shape cannot be served by the emulator-local automatic
+  single-field index model require an explicit branch-scoped index. Equality
+  on multiple fields without array-contains, range, or ordering uses the
+  modeled single-field index merge and does not require one. A range on one
+  field, one array-contains clause, or one order-by field also does not
+  require one. Combining array-contains/range/ordering components with other
+  indexed fields, ordering by multiple fields, or applying any field
+  constraint/ordering in a collection-group query does require one. OR
+  branches are conservatively combined into one required shape rather than
+  planned as independent production query alternatives. Strict queries never
+  create indexes on demand: a missing exact normalized shape fails with
+  `FAILED_PRECONDITION`, a created index fails while BUILDING, and the query
+  succeeds once five virtual seconds have elapsed. The exact-shape rule is an
+  intentional emulator-local simplification, not a complete reproduction of
+  Firestore index-plan coverage;
 - TTL deletion is delayed instead of immediate. The emulator-local convention
   is a top-level `ttl` timestamp field; expired documents are removed only
   after the documented 24 hour production upper bound has elapsed on the

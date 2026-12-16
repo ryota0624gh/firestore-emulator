@@ -10,6 +10,14 @@ priv struct DocumentRevision {
 }
 
 ///|
+priv struct CompositeIndexState {
+  collection_id : String
+  all_descendants : Bool
+  fields : Array[CompositeIndexField]
+  ready_millis : Int64
+}
+
+///|
 priv struct BranchDocuments {
   mut documents : Map[String, @firestore.Document]
   mut next_auto_id : Int64
@@ -26,7 +34,7 @@ priv struct BranchDocuments {
   mut fault_rng_state : Int64
   mut fault_hits : Array[Int64]
   mut hot_write_times : Map[String, Array[Int64]]
-  mut composite_index_ready : Map[String, Int64]
+  mut composite_indexes : Map[String, CompositeIndexState]
   mut rpc_lock : @async.Mutex
 }
 
@@ -126,7 +134,7 @@ fn DocumentStore::branch(
           fault_rng_state: fault_initial_rng_state(branch),
           fault_hits: fault_initial_hits(self.fault_rules.length()),
           hot_write_times: Map([]),
-          composite_index_ready: Map([]),
+          composite_indexes: Map([]),
           rpc_lock: @async.Mutex::Mutex(),
         }
       } else {
@@ -150,8 +158,8 @@ fn DocumentStore::branch(
           fault_rng_state: fault_initial_rng_state(branch),
           fault_hits: fault_initial_hits(self.fault_rules.length()),
           hot_write_times: Map([]),
-          composite_index_ready: clone_document_revisions(
-            main_state.composite_index_ready,
+          composite_indexes: clone_composite_indexes(
+            main_state.composite_indexes,
           ),
           rpc_lock: @async.Mutex::Mutex(),
         }
@@ -215,6 +223,29 @@ fn clone_hot_write_times(
 }
 
 ///|
+fn clone_composite_index_state(
+  state : CompositeIndexState,
+) -> CompositeIndexState {
+  CompositeIndexState::{
+    collection_id: state.collection_id,
+    all_descendants: state.all_descendants,
+    fields: clone_index_fields(state.fields),
+    ready_millis: state.ready_millis,
+  }
+}
+
+///|
+fn clone_composite_indexes(
+  indexes : Map[String, CompositeIndexState],
+) -> Map[String, CompositeIndexState] {
+  let cloned : Map[String, CompositeIndexState] = Map([])
+  for name, index in indexes {
+    cloned[name] = clone_composite_index_state(index)
+  }
+  cloned
+}
+
+///|
 fn clone_branch(state : BranchDocuments) -> BranchDocuments {
   BranchDocuments::{
     documents: share_documents(state.documents),
@@ -232,7 +263,7 @@ fn clone_branch(state : BranchDocuments) -> BranchDocuments {
     fault_rng_state: state.fault_rng_state,
     fault_hits: state.fault_hits.copy(),
     hot_write_times: clone_hot_write_times(state.hot_write_times),
-    composite_index_ready: clone_document_revisions(state.composite_index_ready),
+    composite_indexes: clone_composite_indexes(state.composite_indexes),
     rpc_lock: @async.Mutex::Mutex(),
   }
 }
@@ -280,9 +311,7 @@ fn materialize_copy_on_write(state : BranchDocuments) -> Unit {
     )
     state.history = clone_history(state.history)
     state.hot_write_times = clone_hot_write_times(state.hot_write_times)
-    state.composite_index_ready = clone_document_revisions(
-      state.composite_index_ready,
-    )
+    state.composite_indexes = clone_composite_indexes(state.composite_indexes)
     state.copy_on_write = false
   }
 }
@@ -570,9 +599,7 @@ fn copy_baseline_from_parent(
       fault_rng_state: fault_rng_state_from_seed(initial_seed),
       fault_hits: fault_initial_hits(fault_rule_count),
       hot_write_times: Map([]),
-      composite_index_ready: clone_document_revisions(
-        parent_state.composite_index_ready,
-      ),
+      composite_indexes: clone_composite_indexes(parent_state.composite_indexes),
       rpc_lock: @async.Mutex::Mutex(),
     }
   } else {
@@ -677,6 +704,174 @@ pub fn DocumentStore::reset_branch(
     self.fault_rules.length(),
   )
   self.remove_branch_transactions(branch)
+}
+
+///|
+fn composite_index_key_part(text : String) -> String {
+  text.length().to_string() + ":" + text
+}
+
+///|
+fn composite_index_key(
+  collection_id : String,
+  all_descendants : Bool,
+  fields : Array[CompositeIndexField],
+) -> String {
+  let mut key = "indexes/collection=" +
+    composite_index_key_part(collection_id) +
+    "|scope=" +
+    (if all_descendants { "collection-group" } else { "collection" }) +
+    "|fields="
+  for field in fields {
+    let kind = if field.array_contains {
+      "array_contains"
+    } else if field.descending {
+      "descending"
+    } else {
+      "ascending"
+    }
+    key = key + composite_index_key_part(field.field_path) + "=" + kind + ";"
+  }
+  key
+}
+
+///|
+fn validate_composite_index_definition(
+  collection_id : String,
+  fields : Array[CompositeIndexField],
+) -> Unit raise {
+  validate_collection_id(collection_id)
+  require_argument(fields.length() > 0, "index must contain at least one field")
+  let seen : Map[String, Bool] = Map([])
+  let mut array_contains_count = 0
+  for field in fields {
+    validate_query_field_path(field.field_path)
+    require_argument(
+      field.field_path != "__name__",
+      "__name__ is implicit and cannot be indexed explicitly",
+    )
+    if seen.get(field.field_path) is Some(_) {
+      raise invalid_argument(
+        "index contains a duplicate field: " + field.field_path,
+      )
+    }
+    seen[field.field_path] = true
+    if field.array_contains {
+      array_contains_count += 1
+      require_argument(
+        !field.descending,
+        "array_contains index fields cannot also be descending",
+      )
+    }
+  }
+  require_argument(
+    array_contains_count <= 1,
+    "index can contain at most one array_contains field",
+  )
+}
+
+///|
+fn composite_index_wire(
+  name : String,
+  index : CompositeIndexState,
+  now_millis : Int64,
+) -> CompositeIndex {
+  CompositeIndex::{
+    name,
+    collection_id: index.collection_id,
+    all_descendants: index.all_descendants,
+    fields: clone_index_fields(index.fields),
+    state: if index.ready_millis <= now_millis {
+      "READY"
+    } else {
+      "BUILDING"
+    },
+    ready_at_virtual_millis: index.ready_millis,
+  }
+}
+
+///|
+fn DocumentStore::check_index_write_allowed(
+  self : DocumentStore,
+  branch : String,
+) -> Unit raise {
+  if branch == "main" && self.main_frozen {
+    raise @wire.StatusError(
+      @moonrpc.Status::FailedPrecondition,
+      "main is frozen and accepts no index writes",
+    )
+  }
+}
+
+///|
+/// Create an explicit branch-scoped index. Creation is idempotent for an
+/// already-present identical canonical definition because the definition fully
+/// determines its emulator-local name. New indexes become ready after the
+/// deterministic strict-profile build delay on the branch virtual clock.
+pub fn DocumentStore::create_index(
+  self : DocumentStore,
+  branch : String,
+  request : CreateIndexRequest,
+) -> CompositeIndex raise {
+  validate_composite_index_definition(request.collection_id, request.fields)
+  self.check_index_write_allowed(branch)
+  let state = self.branch(branch)
+  let name = composite_index_key(
+    request.collection_id,
+    request.all_descendants,
+    request.fields,
+  )
+  match state.composite_indexes.get(name) {
+    Some(existing) =>
+      return composite_index_wire(name, existing, state.clock_millis)
+    None => ()
+  }
+  materialize_copy_on_write(state)
+  let now = self.tick_branch_clock(branch)
+  let index = CompositeIndexState::{
+    collection_id: request.collection_id,
+    all_descendants: request.all_descendants,
+    fields: clone_index_fields(request.fields),
+    ready_millis: now + strict_composite_index_build_millis,
+  }
+  state.composite_indexes[name] = index
+  composite_index_wire(name, index, now)
+}
+
+///|
+pub fn DocumentStore::delete_index(
+  self : DocumentStore,
+  branch : String,
+  request : DeleteIndexRequest,
+) -> Unit raise {
+  require_argument(request.name != "", "index name must not be empty")
+  self.check_index_write_allowed(branch)
+  let state = self.branch(branch)
+  materialize_copy_on_write(state)
+  ignore(self.tick_branch_clock(branch))
+  if state.composite_indexes.get(request.name) is None {
+    raise not_found("index not found: " + request.name)
+  }
+  state.composite_indexes.remove(request.name)
+}
+
+///|
+pub fn DocumentStore::list_indexes(
+  self : DocumentStore,
+  branch : String,
+) -> CompositeIndexList {
+  let state = self.branch(branch)
+  let response : CompositeIndexList = Default::default()
+  for name in sorted_string_keys(state.composite_indexes) {
+    response.indexes.push(
+      composite_index_wire(
+        name,
+        state.composite_indexes[name],
+        state.clock_millis,
+      ),
+    )
+  }
+  response
 }
 
 ///|
@@ -1819,7 +2014,7 @@ fn adopt_working_branch(
   state.fault_rng_state = working_state.fault_rng_state
   state.fault_hits = working_state.fault_hits
   state.hot_write_times = working_state.hot_write_times
-  state.composite_index_ready = working_state.composite_index_ready
+  state.composite_indexes = working_state.composite_indexes
 }
 
 ///|
