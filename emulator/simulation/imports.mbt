@@ -73,4 +73,5 @@ using @control_wire {
   index_control_path,
   reset_branch_path,
   set_pitr_config_path,
+  ttl_control_path,
 }

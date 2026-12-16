@@ -189,12 +189,13 @@ pub fn encode_composite_index_state(
 ///|
 /// Canonical fingerprint of the frozen main seed baseline state inherited by
 /// non-main branches. It covers document contents and server timestamps,
-/// baseline revision history, auto-ID state, and composite-index state in
-/// sorted order. Differences in any replay-relevant baseline metadata therefore
-/// fail explicitly instead of replaying against a silently different baseline.
+/// baseline revision history, auto-ID state, composite-index state, and TTL
+/// policies in sorted order. Differences in any replay-relevant baseline
+/// metadata therefore fail explicitly instead of replaying against a silently
+/// different baseline.
 pub fn branch_baseline_fingerprint(state : BranchDocuments) -> String {
   let buf = @buffer.Buffer()
-  buf.write_bytesview(b"FSEBASE01"[:])
+  buf.write_bytesview(b"FSEBASE02"[:])
   buf.write_int64_be(state.next_auto_id)
   buf.write_int64_be(state.revision)
 
@@ -233,6 +234,13 @@ pub fn branch_baseline_fingerprint(state : BranchDocuments) -> String {
   buf.write_int_be(index_names.length())
   for name in index_names {
     encode_composite_index_state(buf, name, inherited_indexes[name])
+  }
+
+  let ttl_collections = sorted_string_keys(state.ttl_policies)
+  buf.write_int_be(ttl_collections.length())
+  for collection_id in ttl_collections {
+    sim_write_len_string(buf, collection_id)
+    sim_write_len_string(buf, state.ttl_policies[collection_id])
   }
 
   let encoded = buf.to_bytes()
@@ -294,7 +302,7 @@ fn write_replay_baseline_document(
 /// because branch creation/reset reinitializes it.
 pub fn encode_replay_baseline_snapshot(state : BranchDocuments) -> Bytes raise {
   let buf = @buffer.Buffer()
-  buf.write_bytesview(b"FSEBRB02"[:])
+  buf.write_bytesview(b"FSEBRB03"[:])
   buf.write_int64_be(state.next_auto_id)
   buf.write_int64_be(state.revision)
 
@@ -333,6 +341,12 @@ pub fn encode_replay_baseline_snapshot(state : BranchDocuments) -> Bytes raise {
   buf.write_int_be(state.composite_indexes.length())
   for name, index in state.composite_indexes {
     encode_composite_index_state(buf, name, index)
+  }
+
+  buf.write_int_be(state.ttl_policies.length())
+  for collection_id, field_path in state.ttl_policies {
+    sim_write_len_string(buf, collection_id)
+    sim_write_len_string(buf, field_path)
   }
   buf.to_bytes()
 }
@@ -500,8 +514,9 @@ pub fn decode_replay_baseline_state(
   fingerprint : String,
 ) -> BranchDocuments raise {
   let reader = OperationLogReader::{ data, offset: 0, }
+  let magic = reader.read_exact(8)
   require_argument(
-    reader.read_exact(8) == b"FSEBRB02",
+    magic == b"FSEBRB02" || magic == b"FSEBRB03",
     "invalid replay baseline snapshot magic",
   )
   let next_auto_id = reader.read_int64()
@@ -584,6 +599,21 @@ pub fn decode_replay_baseline_state(
       ready_millis: reader.read_int64(),
     }
   }
+  let ttl_policies : Map[String, String] = Map([])
+  if magic == b"FSEBRB03" {
+    let ttl_count = read_replay_baseline_count(reader, "TTL policy")
+    for _ in 0..<ttl_count {
+      let collection_id = reader.read_len_string()
+      let field_path = reader.read_len_string()
+      validate_collection_id(collection_id)
+      ignore(parse_field_path(field_path))
+      require_argument(
+        field_path != "__name__",
+        "__name__ cannot be a TTL policy field",
+      )
+      ttl_policies[collection_id] = field_path
+    }
+  }
   require_argument(
     reader.offset == data.length(),
     "trailing bytes in replay baseline snapshot",
@@ -609,6 +639,7 @@ pub fn decode_replay_baseline_state(
     ),
     hot_write_times: Map([]),
     composite_indexes,
+    ttl_policies,
     rpc_lock: @async.Mutex::Mutex(),
     replay_baseline_kind: OperationLogBaselineKind::MutableParent,
     replay_baseline_fingerprint: fingerprint,

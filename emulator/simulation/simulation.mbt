@@ -91,7 +91,7 @@ pub fn encode_branch_state(
 ) -> Bytes raise {
   let state = self.branch(branch)
   let buf = @buffer.Buffer()
-  buf.write_bytesview(b"FSESTATE06"[:])
+  buf.write_bytesview(b"FSESTATE07"[:])
   sim_write_len_string(buf, branch)
   buf.write_int64_be(state.clock_millis)
   buf.write_int64_be(state.rng_state)
@@ -127,6 +127,13 @@ pub fn encode_branch_state(
   buf.write_int_be(index_names.length())
   for name in index_names {
     encode_composite_index_state(buf, name, state.composite_indexes[name])
+  }
+
+  let ttl_collections = sorted_string_keys(state.ttl_policies)
+  buf.write_int_be(ttl_collections.length())
+  for collection_id in ttl_collections {
+    sim_write_len_string(buf, collection_id)
+    sim_write_len_string(buf, state.ttl_policies[collection_id])
   }
 
   let document_names = sorted_string_keys(state.documents)
@@ -270,7 +277,11 @@ fn encode_clock_value(value : Int64) -> Bytes {
 
 ///|
 pub fn should_record_operation(path : String) -> Bool {
-  (!branch_control_path(path) || index_control_path(path)) &&
+  (
+    !branch_control_path(path) ||
+    index_control_path(path) ||
+    ttl_control_path(path)
+  ) &&
   path != get_operation_log_path &&
   path != replay_operation_log_path &&
   path != get_branch_state_path &&
@@ -334,6 +345,7 @@ fn reset_branch_for_replay(
           main_state.composite_indexes,
           simulation_initial_clock_millis(),
         ),
+        ttl_policies: main_state.ttl_policies,
         rpc_lock: @async.Mutex::Mutex(),
         replay_baseline_kind: log.baseline_kind,
         replay_baseline_fingerprint: log.baseline_fingerprint,

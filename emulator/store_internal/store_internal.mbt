@@ -36,6 +36,7 @@ pub(all) struct BranchDocuments {
   mut fault_hits : Array[Int64]
   mut hot_write_times : Map[String, Array[Int64]]
   mut composite_indexes : Map[String, CompositeIndexState]
+  mut ttl_policies : Map[String, String]
   mut rpc_lock : @async.Mutex
   mut replay_baseline_kind : OperationLogBaselineKind
   mut replay_baseline_fingerprint : String
@@ -187,6 +188,17 @@ pub fn clone_composite_indexes(
 }
 
 ///|
+pub fn clone_ttl_policies(
+  policies : Map[String, String],
+) -> Map[String, String] {
+  let cloned : Map[String, String] = Map([])
+  for collection_id, field_path in policies {
+    cloned[collection_id] = field_path
+  }
+  cloned
+}
+
+///|
 pub fn clone_branch(state : BranchDocuments) -> BranchDocuments {
   BranchDocuments::{
     documents: share_documents(state.documents),
@@ -207,6 +219,7 @@ pub fn clone_branch(state : BranchDocuments) -> BranchDocuments {
     fault_hits: state.fault_hits.copy(),
     hot_write_times: clone_hot_write_times(state.hot_write_times),
     composite_indexes: clone_composite_indexes(state.composite_indexes),
+    ttl_policies: clone_ttl_policies(state.ttl_policies),
     rpc_lock: @async.Mutex::Mutex(),
     replay_baseline_kind: state.replay_baseline_kind,
     replay_baseline_fingerprint: state.replay_baseline_fingerprint,
@@ -224,6 +237,7 @@ pub fn materialize_copy_on_write(state : BranchDocuments) -> Unit {
     state.history = clone_history(state.history)
     state.hot_write_times = clone_hot_write_times(state.hot_write_times)
     state.composite_indexes = clone_composite_indexes(state.composite_indexes)
+    state.ttl_policies = clone_ttl_policies(state.ttl_policies)
     state.copy_on_write = false
   }
 }

@@ -156,8 +156,21 @@ pub fn record_hot_document_write(
 pub let strict_ttl_delete_delay_millis : Int64 = 86400000L
 
 ///|
-pub fn strict_ttl_expiration_millis(document : @firestore.Document) -> Int64? {
-  match document.fields.get("ttl") {
+fn ttl_document_collection_id(name : String) -> String? {
+  let parts = split_resource_name(name)
+  if parts.length() < 2 {
+    None
+  } else {
+    Some(parts[parts.length() - 2])
+  }
+}
+
+///|
+pub fn strict_ttl_expiration_millis(
+  document : @firestore.Document,
+  field_path : String,
+) -> Int64? raise {
+  match get_field(document, field_path) {
     Some(value) =>
       match value.value_type {
         @firestore.Value_ValueType::TimestampValue(timestamp) =>
@@ -169,24 +182,48 @@ pub fn strict_ttl_expiration_millis(document : @firestore.Document) -> Int64? {
 }
 
 ///|
-/// Firestore TTL deletion is asynchronous in production. The strict profile uses
-/// the emulator-local top-level `ttl` timestamp field as the enabled TTL field and
-/// models the documented deletion delay deterministically as the 24 hour upper
-/// bound on the branch virtual clock.
+fn sorted_ttl_document_names(state : BranchDocuments) -> Array[String] {
+  let names = state.documents.keys().collect()
+  names.sort_by(compare_plain_strings)
+  names
+}
+
+///|
+/// Firestore TTL deletion is asynchronous in production. Documents are eligible
+/// only when their terminal collection ID has an explicit emulator-local TTL
+/// policy and the configured timestamp field is present. The deterministic
+/// cleanup scan uses canonical document-name order and deletes after the
+/// documented 24 hour production upper bound on the branch virtual clock.
 pub fn cleanup_strict_ttl_documents(
   strict : Bool,
   state : BranchDocuments,
   now_millis : Int64,
-) -> Unit {
+) -> Unit raise {
   if !strict {
     return
   }
   let expired : Array[String] = []
-  for name, document in state.documents {
-    match strict_ttl_expiration_millis(document) {
-      Some(expiration) =>
-        if expiration + strict_ttl_delete_delay_millis <= now_millis {
-          expired.push(name)
+  for name in sorted_ttl_document_names(state) {
+    let document = state.documents[name]
+    match ttl_document_collection_id(name) {
+      Some(collection_id) =>
+        match state.ttl_policies.get(collection_id) {
+          Some(field_path) =>
+            match strict_ttl_expiration_millis(document, field_path) {
+              Some(expiration) => {
+                let delete_at = if expiration >
+                  @int64.MAX_VALUE - strict_ttl_delete_delay_millis {
+                  @int64.MAX_VALUE
+                } else {
+                  expiration + strict_ttl_delete_delay_millis
+                }
+                if delete_at <= now_millis {
+                  expired.push(name)
+                }
+              }
+              None => ()
+            }
+          None => ()
         }
       None => ()
     }

@@ -538,6 +538,123 @@ async fn read_seed_index_metadata(
 }
 
 ///|
+/// Emulator-local TTL policy sidecar carried next to the official export
+/// payload. Like the composite-index sidecar, consumers that do not know this
+/// filename can ignore it without changing official payload compatibility.
+let emulator_ttl_metadata_filename : String = "firestore-emulator-ttl-policies.json"
+
+///|
+let emulator_ttl_metadata_kind : String = "firestore-emulator/ttl-policies"
+
+///|
+pub(all) struct SeedTtlPolicyMetadata {
+  collection_id : String
+  field_path : String
+}
+
+///|
+fn encode_seed_ttl_metadata(
+  policies : Map[String, String],
+  exported_at_virtual_millis : Int64,
+) -> String {
+  let policy_values : Array[@json.Json] = []
+  for collection_id in sorted_string_keys(policies) {
+    let policy_obj : Map[String, @json.Json] = Map([])
+    policy_obj["collectionId"] = @json.Json::string(collection_id)
+    policy_obj["fieldPath"] = @json.Json::string(policies[collection_id])
+    policy_values.push(@json.Json::object(policy_obj))
+  }
+  let root : Map[String, @json.Json] = Map([])
+  root["kind"] = @json.Json::string(emulator_ttl_metadata_kind)
+  root["version"] = @json.Json::number(1.0)
+  root["exportedAtVirtualMillis"] = @json.Json::string(
+    exported_at_virtual_millis.to_string(),
+  )
+  root["policies"] = @json.Json::array(policy_values)
+  @json.Json::object(root).stringify(indent=2) + "\n"
+}
+
+///|
+/// Parse the emulator-local TTL policy sidecar. Unknown additional keys are
+/// ignored for forward-compatible version 1 readers, while required fields,
+/// duplicates, unsupported kind/version, and invalid policy definitions fail
+/// explicitly.
+pub fn parse_seed_ttl_metadata(
+  text : String,
+) -> Array[SeedTtlPolicyMetadata] raise {
+  let json = @json.parse(text) catch {
+    error => raise seed_import_error("TTL metadata JSON parse failed: \{error}")
+  }
+  let root = seed_json_object(json, "TTL metadata")
+  let kind = seed_json_string_field(root, "kind", required=true)
+  if kind != emulator_ttl_metadata_kind {
+    raise seed_import_error("unsupported TTL metadata kind: \{kind}")
+  }
+  let version = seed_json_int64_field(root, "version")
+  if version != 1L {
+    raise seed_import_error("unsupported TTL metadata version \{version}")
+  }
+  if root.get("exportedAtVirtualMillis") is None {
+    raise seed_import_error("exportedAtVirtualMillis is required")
+  }
+  let exported_at = seed_json_int64_field(root, "exportedAtVirtualMillis")
+  if exported_at < 0L {
+    raise seed_import_error("exportedAtVirtualMillis must not be negative")
+  }
+  let policy_values = match root.get("policies") {
+    Some(Array(values)) => values
+    Some(_) => raise seed_import_error("policies must be an array")
+    None => raise seed_import_error("policies is required")
+  }
+  let policies : Array[SeedTtlPolicyMetadata] = []
+  let names : Map[String, Bool] = Map([])
+  for policy_value in policy_values {
+    let obj = seed_json_object(policy_value, "TTL metadata entry")
+    let collection_id = seed_json_string_field(
+      obj,
+      "collectionId",
+      required=true,
+    )
+    let field_path = seed_json_string_field(obj, "fieldPath", required=true)
+    validate_ttl_policy_definition(collection_id, field_path) catch {
+      @wire.StatusError(_, message) =>
+        raise seed_import_error(
+          "invalid TTL policy definition \{collection_id}: \{message}",
+        )
+      error => raise error
+    }
+    if names.get(collection_id) is Some(_) {
+      raise seed_import_error("duplicate TTL metadata entry: \{collection_id}")
+    }
+    names[collection_id] = true
+    policies.push(SeedTtlPolicyMetadata::{ collection_id, field_path, })
+  }
+  policies
+}
+
+///|
+fn import_seed_ttl_policies(
+  self : DocumentStore,
+  policies : Array[SeedTtlPolicyMetadata],
+) -> Unit raise {
+  if self.main_frozen {
+    raise frozen_main_error()
+  }
+  let state = self.branch("main")
+  for imported in policies {
+    state.ttl_policies[imported.collection_id] = imported.field_path
+  }
+}
+
+///|
+async fn read_seed_ttl_metadata(path : String) -> Array[SeedTtlPolicyMetadata]? {
+  if !@fs.exists(path) {
+    return None
+  }
+  Some(parse_seed_ttl_metadata(@fs.read_file(path).text()))
+}
+
+///|
 fn frozen_main_documents(self : DocumentStore) -> Array[@firestore.Document] {
   // The router owns the cross-worker logical freeze decision. Worker-local
   // main_frozen is only set on workers that have materialized a non-main
@@ -571,6 +688,11 @@ pub async fn export_frozen_main(
     encode_seed_index_metadata(state.composite_indexes, state.clock_millis),
     create_mode=CreateOrTruncate,
   )
+  @fs.write_file(
+    output_dir + "/firestore_export/" + emulator_ttl_metadata_filename,
+    encode_seed_ttl_metadata(state.ttl_policies, state.clock_millis),
+    create_mode=CreateOrTruncate,
+  )
   count
 }
 
@@ -587,6 +709,7 @@ pub async fn load_seed_import_file(
   }
   let documents : Array[@firestore.Document] = []
   let mut index_metadata : (Int64, Array[SeedCompositeIndexMetadata])? = None
+  let mut ttl_metadata : Array[SeedTtlPolicyMetadata]? = None
   let file_kind = @fs.kind(path)
   if file_kind is @fs.FileKind::Directory {
     let overall = path +
@@ -599,6 +722,9 @@ pub async fn load_seed_import_file(
     index_metadata = read_seed_index_metadata(
       path + "/firestore_export/" + emulator_index_metadata_filename,
     )
+    ttl_metadata = read_seed_ttl_metadata(
+      path + "/firestore_export/" + emulator_ttl_metadata_filename,
+    )
     for document in read_official_seed_export(overall) {
       documents.push(document)
     }
@@ -608,6 +734,9 @@ pub async fn load_seed_import_file(
         export_path_parent(path),
         emulator_index_metadata_filename,
       ),
+    )
+    ttl_metadata = read_seed_ttl_metadata(
+      export_path_join(export_path_parent(path), emulator_ttl_metadata_filename),
     )
     for document in read_official_seed_export(path) {
       documents.push(document)
@@ -622,6 +751,10 @@ pub async fn load_seed_import_file(
   match index_metadata {
     Some((exported_at, indexes)) =>
       import_seed_composite_indexes(store, exported_at, indexes)
+    None => ()
+  }
+  match ttl_metadata {
+    Some(policies) => import_seed_ttl_policies(store, policies)
     None => ()
   }
   count

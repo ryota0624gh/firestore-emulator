@@ -26,6 +26,31 @@ fn production_strict_profile_timestamp_value(
 }
 
 ///|
+fn production_strict_profile_create_request(
+  collection_id : String,
+  document_id : String,
+  document : @firestore.Document,
+) -> @firestore.CreateDocumentRequest {
+  let request = document_crud_create_request(document_id, document)
+  request.collection_id = collection_id
+  request
+}
+
+///|
+fn production_strict_profile_nested_ttl_document(
+  field_name : String,
+  expiration_millis : Int64,
+) -> @firestore.Document {
+  let document = document_crud_document("")
+  let metadata : Map[String, @firestore.Value] = Map([])
+  metadata[field_name] = production_strict_profile_timestamp_value(
+    expiration_millis,
+  )
+  document.fields["metadata"] = map_value(metadata)
+  document
+}
+
+///|
 fn production_strict_profile_score_update(
   name : String,
   score : Int64,
@@ -396,6 +421,12 @@ async test "strict composite query requires an explicit index and deterministic 
 ///|
 test "strict profile delays TTL deletion deterministically" {
   let strict = production_strict_profile_strict_store()
+  ignore(
+    strict.set_ttl_policy("branch-a", TtlPolicy::{
+      collection_id: "users",
+      field_path: "ttl",
+    }),
+  )
   let document = document_crud_document("")
   document.fields["ttl"] = production_strict_profile_timestamp_value(1000L)
   ignore(
@@ -438,6 +469,384 @@ test "strict profile delays TTL deletion deterministically" {
     1000L + strict_ttl_delete_delay_millis,
   )
   ignore(compat.get_document("branch-a", document_crud_get_request(name)))
+}
+
+///|
+test "TTL policy cleans only the configured collection field" {
+  let strict = production_strict_profile_strict_store()
+  ignore(
+    strict.set_ttl_policy("branch-ttl-fields", TtlPolicy::{
+      collection_id: "users",
+      field_path: "metadata.expiresAt",
+    }),
+  )
+  ignore(
+    strict.create_document(
+      "branch-ttl-fields",
+      production_strict_profile_create_request(
+        "users",
+        "configured",
+        production_strict_profile_nested_ttl_document("expiresAt", 1000L),
+      ),
+      1000L,
+    ),
+  )
+  let legacy = document_crud_document("")
+  legacy.fields["ttl"] = production_strict_profile_timestamp_value(1000L)
+  ignore(
+    strict.create_document(
+      "branch-ttl-fields",
+      production_strict_profile_create_request("users", "legacy-only", legacy),
+      1001L,
+    ),
+  )
+  ignore(
+    strict.create_document(
+      "branch-ttl-fields",
+      production_strict_profile_create_request(
+        "orders",
+        "other-collection",
+        production_strict_profile_nested_ttl_document("expiresAt", 1000L),
+      ),
+      1002L,
+    ),
+  )
+  cleanup_strict_ttl_documents(
+    strict.production_strict,
+    strict.branch("branch-ttl-fields"),
+    1000L + strict_ttl_delete_delay_millis,
+  )
+  expect_status_error(
+    () => {
+      ignore(
+        strict.get_document(
+          "branch-ttl-fields",
+          document_crud_get_request(
+            document_crud_parent() + "/users/configured",
+          ),
+        ),
+      )
+    },
+    @moonrpc.Status::NotFound,
+  )
+  ignore(
+    strict.get_document(
+      "branch-ttl-fields",
+      document_crud_get_request(document_crud_parent() + "/users/legacy-only"),
+    ),
+  )
+  ignore(
+    strict.get_document(
+      "branch-ttl-fields",
+      document_crud_get_request(
+        document_crud_parent() + "/orders/other-collection",
+      ),
+    ),
+  )
+}
+
+///|
+test "TTL policy replacement and delete control cleanup eligibility" {
+  let strict = production_strict_profile_strict_store()
+  ignore(
+    strict.set_ttl_policy("branch-ttl-change", TtlPolicy::{
+      collection_id: "users",
+      field_path: "first",
+    }),
+  )
+  let first_only = document_crud_document("")
+  first_only.fields["first"] = production_strict_profile_timestamp_value(1000L)
+  let second_only = document_crud_document("")
+  second_only.fields["second"] = production_strict_profile_timestamp_value(
+    1000L,
+  )
+  ignore(
+    strict.create_document(
+      "branch-ttl-change",
+      production_strict_profile_create_request(
+        "users", "first-only", first_only,
+      ),
+      1000L,
+    ),
+  )
+  ignore(
+    strict.create_document(
+      "branch-ttl-change",
+      production_strict_profile_create_request(
+        "users", "second-only", second_only,
+      ),
+      1001L,
+    ),
+  )
+  ignore(
+    strict.set_ttl_policy("branch-ttl-change", TtlPolicy::{
+      collection_id: "users",
+      field_path: "second",
+    }),
+  )
+  cleanup_strict_ttl_documents(
+    strict.production_strict,
+    strict.branch("branch-ttl-change"),
+    1000L + strict_ttl_delete_delay_millis,
+  )
+  ignore(
+    strict.get_document(
+      "branch-ttl-change",
+      document_crud_get_request(document_crud_parent() + "/users/first-only"),
+    ),
+  )
+  expect_status_error(
+    () => {
+      ignore(
+        strict.get_document(
+          "branch-ttl-change",
+          document_crud_get_request(
+            document_crud_parent() + "/users/second-only",
+          ),
+        ),
+      )
+    },
+    @moonrpc.Status::NotFound,
+  )
+
+  strict.delete_ttl_policy("branch-ttl-change", TtlPolicyKey::{
+    collection_id: "users",
+  })
+  cleanup_strict_ttl_documents(
+    strict.production_strict,
+    strict.branch("branch-ttl-change"),
+    1000L + strict_ttl_delete_delay_millis + 1000L,
+  )
+  ignore(
+    strict.get_document(
+      "branch-ttl-change",
+      document_crud_get_request(document_crud_parent() + "/users/first-only"),
+    ),
+  )
+}
+
+///|
+test "TTL policy administration validates definitions and frozen main writes" {
+  let store = production_strict_profile_strict_store()
+  expect_status_error(
+    () => {
+      ignore(
+        store.set_ttl_policy("branch-ttl-validation", TtlPolicy::{
+          collection_id: "users",
+          field_path: "__name__",
+        }),
+      )
+    },
+    @moonrpc.Status::InvalidArgument,
+  )
+  expect_status_error(
+    () => {
+      ignore(
+        store.set_ttl_policy("branch-ttl-validation", TtlPolicy::{
+          collection_id: "users",
+          field_path: "bad..path",
+        }),
+      )
+    },
+    @moonrpc.Status::InvalidArgument,
+  )
+  expect_status_error(
+    () => {
+      ignore(
+        store.get_ttl_policy("branch-ttl-validation", TtlPolicyKey::{
+          collection_id: "users",
+        }),
+      )
+    },
+    @moonrpc.Status::NotFound,
+  )
+  expect_status_error(
+    () => {
+      store.delete_ttl_policy("branch-ttl-validation", TtlPolicyKey::{
+        collection_id: "users",
+      })
+    },
+    @moonrpc.Status::NotFound,
+  )
+
+  let frozen_store = production_strict_profile_strict_store()
+  ignore(frozen_store.branch("branch-ttl-freezes-main"))
+  expect_status_error(
+    () => {
+      ignore(
+        frozen_store.set_ttl_policy("main", TtlPolicy::{
+          collection_id: "users",
+          field_path: "expiresAt",
+        }),
+      )
+    },
+    @moonrpc.Status::FailedPrecondition,
+  )
+}
+
+///|
+test "branch reset and main baseline preserve TTL policies deterministically" {
+  let store = production_strict_profile_strict_store()
+  let parent_policy = TtlPolicy::{
+    collection_id: "users",
+    field_path: "metadata.expiresAt",
+  }
+  ignore(store.set_ttl_policy("parent", parent_policy))
+  store.create_branch("child", "parent", 0L)
+  assert_eq(
+    store.get_ttl_policy("child", TtlPolicyKey::{ collection_id: "users", }),
+    parent_policy,
+  )
+  ignore(
+    store.set_ttl_policy("child", TtlPolicy::{
+      collection_id: "users",
+      field_path: "other",
+    }),
+  )
+  store.reset_branch("child", "parent", 0L)
+  assert_eq(
+    store.get_ttl_policy("child", TtlPolicyKey::{ collection_id: "users", }),
+    parent_policy,
+  )
+
+  let main_store = production_strict_profile_strict_store()
+  ignore(main_store.set_ttl_policy("main", parent_policy))
+  main_store.create_branch("child-of-main", "main", 0L)
+  assert_eq(
+    main_store.get_ttl_policy("child-of-main", TtlPolicyKey::{
+      collection_id: "users",
+    }),
+    parent_policy,
+  )
+  assert_eq(
+    operation_log(main_store, "child-of-main").baseline_fingerprint,
+    main_baseline_fingerprint(main_store),
+  )
+  let without_policy = production_strict_profile_strict_store()
+  assert_true(
+    main_baseline_fingerprint(main_store) !=
+    main_baseline_fingerprint(without_policy),
+  )
+}
+
+///|
+async test "TTL policy operation log replay reproduces cleanup state" {
+  let store = production_strict_profile_strict_store()
+  let branch = "production-strict-ttl-replay"
+  let first_policy = TtlPolicy::{
+    collection_id: "users",
+    field_path: "expire_a",
+  }
+  let set_policy = execute_simulation_rpc_async(
+    store,
+    branch,
+    set_ttl_policy_path,
+    encode_control_message(first_policy),
+  )
+  assert_eq(set_policy.status, 0)
+  let expiration = simulation_initial_clock_millis()
+  let first_document = document_crud_document("")
+  first_document.fields["expire_a"] = production_strict_profile_timestamp_value(
+    expiration,
+  )
+  let second_document = document_crud_document("")
+  second_document.fields["expire_b"] = production_strict_profile_timestamp_value(
+    expiration,
+  )
+  let first_create = execute_simulation_rpc_async(
+    store,
+    branch,
+    create_document_path,
+    document_crud_smoke_encode(
+      production_strict_profile_create_request(
+        "users", "ttl-replay-first", first_document,
+      ),
+    ),
+  )
+  assert_eq(first_create.status, 0)
+  let second_create = execute_simulation_rpc_async(
+    store,
+    branch,
+    create_document_path,
+    document_crud_smoke_encode(
+      production_strict_profile_create_request(
+        "users", "ttl-replay-second", second_document,
+      ),
+    ),
+  )
+  assert_eq(second_create.status, 0)
+  let half_delay = strict_ttl_delete_delay_millis / 2L
+  let first_advance = execute_simulation_rpc_async(
+    store,
+    branch,
+    advance_virtual_clock_path,
+    deterministic_simulation_clock_payload(half_delay),
+  )
+  assert_eq(first_advance.status, 0)
+  ignore(
+    store.get_document(
+      branch,
+      document_crud_get_request(
+        document_crud_parent() + "/users/ttl-replay-first",
+      ),
+    ),
+  )
+  ignore(
+    store.get_document(
+      branch,
+      document_crud_get_request(
+        document_crud_parent() + "/users/ttl-replay-second",
+      ),
+    ),
+  )
+
+  let replace_policy = execute_simulation_rpc_async(
+    store,
+    branch,
+    set_ttl_policy_path,
+    encode_control_message(TtlPolicy::{
+      collection_id: "users",
+      field_path: "expire_b",
+    }),
+  )
+  assert_eq(replace_policy.status, 0)
+  let second_advance = execute_simulation_rpc_async(
+    store,
+    branch,
+    advance_virtual_clock_path,
+    deterministic_simulation_clock_payload(half_delay),
+  )
+  assert_eq(second_advance.status, 0)
+  ignore(
+    store.get_document(
+      branch,
+      document_crud_get_request(
+        document_crud_parent() + "/users/ttl-replay-first",
+      ),
+    ),
+  )
+  expect_status_error(
+    () => {
+      ignore(
+        store.get_document(
+          branch,
+          document_crud_get_request(
+            document_crud_parent() + "/users/ttl-replay-second",
+          ),
+        ),
+      )
+    },
+    @moonrpc.Status::NotFound,
+  )
+
+  let state_before = encode_branch_state(store, branch)
+  let log = operation_log(store, branch)
+  let decoded = decode_operation_log(encode_operation_log(log))
+  assert_eq(decoded, log)
+  let replay_store = production_strict_profile_strict_store()
+  let replayed = replay_operation_log(replay_store, decoded)
+  assert_eq(replayed, decoded.entries)
+  assert_eq(encode_branch_state(replay_store, branch), state_before)
 }
 
 ///|

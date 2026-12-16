@@ -99,3 +99,23 @@ BUILDING index keeps only its remaining build duration. Branch inheritance
 still restarts a deterministic five-second build on the child branch clock, so
 canonical baseline fingerprints and operation-log replay depend on the portable
 index definitions rather than the parent-side absolute ready timestamp.
+
+## TTL-policy export sidecar
+
+ExportMain also writes the emulator-local sidecar
+`firestore_export/firestore-emulator-ttl-policies.json` without changing the
+official export payload files. Version 1 uses the same outer metadata
+convention as the composite-index sidecar: a `kind` string, numeric `version`,
+decimal-string `exportedAtVirtualMillis`, and a canonical-order `policies`
+array. Each policy entry contains `collectionId` and `fieldPath`; unknown
+additional top-level keys are ignored so later compatible metadata can be
+added. Seed import reads the sidecar either from an export directory or beside
+a directly supplied `.overall_export_metadata` file. A missing sidecar remains
+valid for existing official exports and imports no TTL policies. Malformed
+JSON, an unsupported kind/version, a missing or negative export time, invalid
+TTL definitions, or duplicate collection IDs fail the import explicitly.
+Because TTL policy definitions are portable branch configuration rather than
+clock-dependent build state, imported policies are restored unchanged on the
+fresh deterministic baseline. Canonical baseline fingerprints and
+operation-log replay therefore reproduce delayed strict TTL cleanup after a
+process restart when the export is used as the new seed.

@@ -25,6 +25,8 @@ pub let delete_branch_path : String
 
 pub let delete_index_path : String
 
+pub let delete_ttl_policy_path : String
+
 pub fn[T : @moonbitlang/protobuf.Write] encode_control_message(T) -> Bytes raise
 
 pub let get_pitr_config_path : String
@@ -33,11 +35,15 @@ pub let get_production_profile_path : String
 
 pub let get_strict_mode_path : String
 
+pub let get_ttl_policy_path : String
+
 pub fn index_control_path(String) -> Bool
 
 pub let list_branches_path : String
 
 pub let list_indexes_path : String
+
+pub let list_ttl_policies_path : String
 
 pub fn parse_branch_fault_rules(String, Array[BranchFaultRule]) -> Array[@fault.FaultRule] raise
 
@@ -54,6 +60,10 @@ pub let set_pitr_config_path : String
 pub let set_production_profile_path : String
 
 pub let set_strict_mode_path : String
+
+pub let set_ttl_policy_path : String
+
+pub fn ttl_control_path(String) -> Bool
 
 // Errors
 
@@ -183,6 +193,32 @@ pub(all) struct StrictMode {
 pub impl Default for StrictMode
 pub impl @moonbitlang/protobuf.Read for StrictMode
 pub impl @moonbitlang/protobuf.Write for StrictMode
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TtlPolicy {
+  mut collection_id : String
+  mut field_path : String
+}
+pub impl Default for TtlPolicy
+pub impl @moonbitlang/protobuf.Read for TtlPolicy
+pub impl @moonbitlang/protobuf.Sized for TtlPolicy
+pub impl @moonbitlang/protobuf.Write for TtlPolicy
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TtlPolicyKey {
+  mut collection_id : String
+}
+pub impl Default for TtlPolicyKey
+pub impl @moonbitlang/protobuf.Read for TtlPolicyKey
+pub impl @moonbitlang/protobuf.Write for TtlPolicyKey
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TtlPolicyList {
+  mut policies : Array[TtlPolicy]
+}
+pub impl Default for TtlPolicyList
+pub impl @moonbitlang/protobuf.Read for TtlPolicyList
+pub impl @moonbitlang/protobuf.Write for TtlPolicyList
 
 // Type aliases
 

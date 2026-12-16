@@ -10,7 +10,7 @@ import {
 // Values
 pub fn check_hot_document_write(Bool, @store_internal.BranchDocuments, String, Int64) -> Unit raise
 
-pub fn cleanup_strict_ttl_documents(Bool, @store_internal.BranchDocuments, Int64) -> Unit
+pub fn cleanup_strict_ttl_documents(Bool, @store_internal.BranchDocuments, Int64) -> Unit raise
 
 pub fn collect_query_index_terms(@v1.StructuredQuery_Filter, QueryIndexTerms) -> Unit
 
@@ -52,7 +52,7 @@ pub fn strict_query_terms_contain(Array[String], String) -> Bool
 
 pub let strict_ttl_delete_delay_millis : Int64
 
-pub fn strict_ttl_expiration_millis(@v1.Document) -> Int64?
+pub fn strict_ttl_expiration_millis(@v1.Document, String) -> Int64? raise
 
 pub fn utf8_byte_length(String) -> Int32
 
