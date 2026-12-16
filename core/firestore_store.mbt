@@ -984,7 +984,7 @@ fn update_document_in_state(
     updated, update_transforms, request_time,
   )
   let changed = match existing {
-    Some(document) => document.fields != updated.fields
+    Some(document) => !stored_fields_equal(document.fields, updated.fields)
     None => true
   }
   updated.update_time = match existing {
@@ -1417,7 +1417,7 @@ pub fn DocumentStore::apply_write(
             transform.field_transforms,
             request_time,
           )
-          let changed = updated.fields != document.fields
+          let changed = !stored_fields_equal(updated.fields, document.fields)
           if changed {
             updated.update_time = Some(request_time)
           }

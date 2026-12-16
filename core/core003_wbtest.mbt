@@ -209,6 +209,242 @@ fn core003_array(elements : Array[@firestore.Value]) -> @firestore.ArrayValue {
 }
 
 ///|
+fn core003_timestamp_value(millis : Int64) -> @firestore.Value {
+  let value : @firestore.Value = Default::default()
+  value.value_type = @firestore.Value_ValueType::TimestampValue(
+    timestamp_from_unix_millis(millis),
+  )
+  value
+}
+
+///|
+fn core003_assert_nan(value : @firestore.Value) -> Unit raise {
+  match value.value_type {
+    @firestore.Value_ValueType::DoubleValue(double) =>
+      assert_true(double.is_nan())
+    _ => fail("expected a NaN double value")
+  }
+}
+
+///|
+test "maximum and minimum transforms implement official numeric semantics" {
+  let store = DocumentStore::new()
+  let input = core003_document("")
+  input.fields["textMax"] = string_value("not numeric")
+  input.fields["maxMixed"] = integer_value(3)
+  input.fields["maxKeep"] = integer_value(5)
+  input.fields["minMixed"] = integer_value(3)
+  input.fields["minKeep"] = double_value(3.0)
+  input.fields["eqInt"] = integer_value(3)
+  input.fields["eqDouble"] = double_value(3.0)
+  input.fields["zeroInt"] = integer_value(0)
+  input.fields["zeroDouble"] = double_value(-0.0)
+  input.fields["nanInput"] = integer_value(3)
+  input.fields["nanCurrent"] = double_value(0.0 / 0.0)
+  ignore(
+    store.create_document(
+      "branch-a",
+      core003_create_request("alice", input),
+      1000L,
+    ),
+  )
+
+  let nan = double_value(0.0 / 0.0)
+  let transforms = [
+    core003_transform(
+      "missingMax",
+      @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(
+        integer_value(5),
+      ),
+    ),
+    core003_transform(
+      "textMax",
+      @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(
+        integer_value(2),
+      ),
+    ),
+    core003_transform(
+      "maxMixed",
+      @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(
+        double_value(3.5),
+      ),
+    ),
+    core003_transform(
+      "maxKeep",
+      @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(
+        double_value(4.5),
+      ),
+    ),
+    core003_transform(
+      "minMixed",
+      @firestore.DocumentTransform_FieldTransform_TransformType::Minimum(
+        double_value(2.5),
+      ),
+    ),
+    core003_transform(
+      "minKeep",
+      @firestore.DocumentTransform_FieldTransform_TransformType::Minimum(
+        integer_value(4),
+      ),
+    ),
+    core003_transform(
+      "eqInt",
+      @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(
+        double_value(3.0),
+      ),
+    ),
+    core003_transform(
+      "eqDouble",
+      @firestore.DocumentTransform_FieldTransform_TransformType::Minimum(
+        integer_value(3),
+      ),
+    ),
+    core003_transform(
+      "zeroInt",
+      @firestore.DocumentTransform_FieldTransform_TransformType::Minimum(
+        double_value(-0.0),
+      ),
+    ),
+    core003_transform(
+      "zeroDouble",
+      @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(
+        integer_value(0),
+      ),
+    ),
+    core003_transform(
+      "nanInput",
+      @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(nan),
+    ),
+    core003_transform(
+      "nanCurrent",
+      @firestore.DocumentTransform_FieldTransform_TransformType::Minimum(
+        integer_value(1),
+      ),
+    ),
+  ]
+  let commit : @firestore.CommitRequest = Default::default()
+  commit.database = core003_database()
+  commit.writes.push(core003_transform_write(core003_alice(), transforms))
+  let response = store.commit_documents("branch-a", commit, 5000L)
+  assert_eq(response.write_results.length(), 1)
+  let results = response.write_results[0].transform_results
+  assert_eq(results.length(), 12)
+  assert_eq(results[0], integer_value(5))
+  assert_eq(results[1], integer_value(2))
+  assert_eq(results[2], double_value(3.5))
+  assert_eq(results[3], integer_value(5))
+  assert_eq(results[4], double_value(2.5))
+  assert_eq(results[5], double_value(3.0))
+  assert_eq(results[6], integer_value(3))
+  assert_eq(results[7], double_value(3.0))
+  assert_eq(results[8], integer_value(0))
+  core003_assert_nan(results[10])
+  core003_assert_nan(results[11])
+
+  let fetched = store.get_document(
+    "branch-a",
+    core003_get_request(core003_alice()),
+  )
+  assert_eq(fetched.fields["missingMax"], integer_value(5))
+  assert_eq(fetched.fields["textMax"], integer_value(2))
+  assert_eq(fetched.fields["maxMixed"], double_value(3.5))
+  assert_eq(fetched.fields["maxKeep"], integer_value(5))
+  assert_eq(fetched.fields["minMixed"], double_value(2.5))
+  assert_eq(fetched.fields["minKeep"], double_value(3.0))
+  assert_eq(fetched.fields["eqInt"], integer_value(3))
+  assert_eq(fetched.fields["eqDouble"], double_value(3.0))
+  assert_eq(fetched.fields["zeroInt"], integer_value(0))
+  match fetched.fields["zeroDouble"].value_type {
+    @firestore.Value_ValueType::DoubleValue(zero) =>
+      assert_true(1.0 / zero < 0.0)
+    _ => fail("zeroDouble did not keep the stored double type")
+  }
+  core003_assert_nan(fetched.fields["nanInput"])
+  core003_assert_nan(fetched.fields["nanCurrent"])
+
+  // Numerically equivalent maximum/minimum operations and an already-NaN
+  // minimum do not mutate the document, so WriteResult keeps the previous
+  // update_time while still returning the resulting field values.
+  let unchanged_commit : @firestore.CommitRequest = Default::default()
+  unchanged_commit.database = core003_database()
+  unchanged_commit.writes.push(
+    core003_transform_write(core003_alice(), [
+      core003_transform(
+        "eqInt",
+        @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(
+          double_value(3.0),
+        ),
+      ),
+      core003_transform(
+        "nanCurrent",
+        @firestore.DocumentTransform_FieldTransform_TransformType::Minimum(
+          integer_value(1),
+        ),
+      ),
+    ]),
+  )
+  let unchanged_response = store.commit_documents(
+    "branch-a", unchanged_commit, 6000L,
+  )
+  assert_eq(
+    unchanged_response.write_results[0].update_time,
+    Some(timestamp_from_unix_millis(5000L)),
+  )
+  assert_eq(unchanged_response.write_results[0].transform_results.length(), 2)
+}
+
+///|
+test "maximum and minimum reject non numeric operands" {
+  let store = DocumentStore::new()
+  ignore(
+    store.create_document(
+      "branch-a",
+      core003_create_request("alice", core003_document("")),
+      1000L,
+    ),
+  )
+
+  let timestamp_commit : @firestore.CommitRequest = Default::default()
+  timestamp_commit.database = core003_database()
+  timestamp_commit.writes.push(
+    core003_transform_write(core003_alice(), [
+      core003_transform(
+        "score",
+        @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(
+          core003_timestamp_value(1000L),
+        ),
+      ),
+    ]),
+  )
+  expect_status_error(
+    () => ignore(store.commit_documents("branch-a", timestamp_commit, 2000L)),
+    @moonrpc.Status::InvalidArgument,
+  )
+
+  let string_commit : @firestore.CommitRequest = Default::default()
+  string_commit.database = core003_database()
+  string_commit.writes.push(
+    core003_transform_write(core003_alice(), [
+      core003_transform(
+        "score",
+        @firestore.DocumentTransform_FieldTransform_TransformType::Minimum(
+          string_value("1"),
+        ),
+      ),
+    ]),
+  )
+  expect_status_error(
+    () => ignore(store.commit_documents("branch-a", string_commit, 2000L)),
+    @moonrpc.Status::InvalidArgument,
+  )
+  let fetched = store.get_document(
+    "branch-a",
+    core003_get_request(core003_alice()),
+  )
+  assert_eq(fetched.fields["score"], integer_value(1))
+}
+
+///|
 test "commit applies increment server timestamp and array transforms atomically" {
   let store = DocumentStore::new()
   ignore(

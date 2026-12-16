@@ -601,6 +601,67 @@ fn value_equal(left : @firestore.Value, right : @firestore.Value) -> Bool {
 }
 
 ///|
+/// Storage equality detects whether a write actually changed the document.
+/// Unlike transform operand equality, integer and double values are different
+/// types even when numerically equivalent; NaN is the same stored value as
+/// NaN so repeated transforms do not look like mutations.
+fn stored_value_equal(
+  left : @firestore.Value,
+  right : @firestore.Value,
+) -> Bool {
+  match (left.value_type, right.value_type) {
+    (
+      @firestore.Value_ValueType::DoubleValue(left_double),
+      @firestore.Value_ValueType::DoubleValue(right_double),
+    ) =>
+      if left_double.is_nan() && right_double.is_nan() {
+        true
+      } else {
+        left_double == right_double
+      }
+    (
+      @firestore.Value_ValueType::ArrayValue(left_array),
+      @firestore.Value_ValueType::ArrayValue(right_array),
+    ) => {
+      if left_array.values.length() != right_array.values.length() {
+        return false
+      }
+      for i in 0..<left_array.values.length() {
+        if !stored_value_equal(left_array.values[i], right_array.values[i]) {
+          return false
+        }
+      }
+      true
+    }
+    (
+      @firestore.Value_ValueType::MapValue(left_map),
+      @firestore.Value_ValueType::MapValue(right_map),
+    ) => stored_fields_equal(left_map.fields, right_map.fields)
+    (left_type, right_type) => left_type == right_type
+  }
+}
+
+///|
+fn stored_fields_equal(
+  left : Map[String, @firestore.Value],
+  right : Map[String, @firestore.Value],
+) -> Bool {
+  if left.length() != right.length() {
+    return false
+  }
+  for key, left_value in left {
+    match right.get(key) {
+      Some(right_value) =>
+        if !stored_value_equal(left_value, right_value) {
+          return false
+        }
+      None => return false
+    }
+  }
+  true
+}
+
+///|
 fn array_contains(
   values : Array[@firestore.Value],
   needle : @firestore.Value,
@@ -657,6 +718,98 @@ fn numeric_increment(
       raise invalid_argument(
         "increment transform requires an integer or double operand",
       )
+  }
+}
+
+///|
+fn compare_transform_int_double(left : Int64, right : Double) -> Int32 {
+  if left == 0L && right == 0.0 {
+    return 0
+  }
+  compare_int_double(left, right)
+}
+
+///|
+fn compare_transform_doubles(left : Double, right : Double) -> Int32 {
+  if left == 0.0 && right == 0.0 {
+    0
+  } else if left < right {
+    -1
+  } else if left > right {
+    1
+  } else {
+    0
+  }
+}
+
+///|
+fn compare_transform_numbers(
+  left : @firestore.Value,
+  right : @firestore.Value,
+) -> Int32 {
+  match (left.value_type, right.value_type) {
+    (
+      @firestore.Value_ValueType::IntegerValue(left_value),
+      @firestore.Value_ValueType::IntegerValue(right_value),
+    ) => compare_int64(left_value, right_value)
+    (
+      @firestore.Value_ValueType::IntegerValue(left_value),
+      @firestore.Value_ValueType::DoubleValue(right_value),
+    ) => compare_transform_int_double(left_value, right_value)
+    (
+      @firestore.Value_ValueType::DoubleValue(left_value),
+      @firestore.Value_ValueType::IntegerValue(right_value),
+    ) => -compare_transform_int_double(right_value, left_value)
+    (
+      @firestore.Value_ValueType::DoubleValue(left_value),
+      @firestore.Value_ValueType::DoubleValue(right_value),
+    ) => compare_transform_doubles(left_value, right_value)
+    _ => 0
+  }
+}
+
+///|
+fn is_double_nan(value : @firestore.Value) -> Bool {
+  match value.value_type {
+    @firestore.Value_ValueType::DoubleValue(double) => double.is_nan()
+    _ => false
+  }
+}
+
+///|
+fn numeric_minimum_maximum(
+  current : @firestore.Value?,
+  operand : @firestore.Value,
+  maximum : Bool,
+) -> @firestore.Value raise {
+  match operand.value_type {
+    @firestore.Value_ValueType::IntegerValue(_)
+    | @firestore.Value_ValueType::DoubleValue(_) => ()
+    _ => raise invalid_argument("Input must be int64 or double.")
+  }
+  match current {
+    Some(existing) =>
+      match existing.value_type {
+        @firestore.Value_ValueType::IntegerValue(_)
+        | @firestore.Value_ValueType::DoubleValue(_) => {
+          if is_double_nan(existing) || is_double_nan(operand) {
+            return if is_double_nan(existing) {
+              clone_value(existing)
+            } else {
+              clone_value(operand)
+            }
+          }
+          let compared = compare_transform_numbers(existing, operand)
+          let use_operand = if maximum { compared < 0 } else { compared > 0 }
+          if use_operand {
+            clone_value(operand)
+          } else {
+            clone_value(existing)
+          }
+        }
+        _ => clone_value(operand)
+      }
+    None => clone_value(operand)
   }
 }
 
@@ -752,16 +905,16 @@ fn apply_field_transform(
       )
       null_result
     }
-    @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(_) =>
-      raise @wire.StatusError(
-        @moonrpc.Status::Unimplemented,
-        "maximum transform is outside CORE-003 scope",
-      )
-    @firestore.DocumentTransform_FieldTransform_TransformType::Minimum(_) =>
-      raise @wire.StatusError(
-        @moonrpc.Status::Unimplemented,
-        "minimum transform is outside CORE-003 scope",
-      )
+    @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(operand) => {
+      let result = numeric_minimum_maximum(current, operand, true)
+      set_field(document, transform.field_path, result)
+      result
+    }
+    @firestore.DocumentTransform_FieldTransform_TransformType::Minimum(operand) => {
+      let result = numeric_minimum_maximum(current, operand, false)
+      set_field(document, transform.field_path, result)
+      result
+    }
     @firestore.DocumentTransform_FieldTransform_TransformType::NotSet =>
       raise invalid_argument("field transform type is required")
   }
