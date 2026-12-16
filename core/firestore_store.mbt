@@ -16,6 +16,7 @@ priv struct BranchDocuments {
   mut revision : Int64
   mut document_revisions : Map[String, Int64]
   mut history : Map[String, Array[DocumentRevision]]
+  mut copy_on_write : Bool
 }
 
 ///|
@@ -41,6 +42,7 @@ pub struct DocumentStore {
   priv branches : Map[String, BranchDocuments]
   priv transactions : Map[String, TransactionState]
   priv mut next_transaction_id : Int64
+  priv mut main_frozen : Bool
 }
 
 ///|
@@ -49,6 +51,7 @@ pub fn DocumentStore::new() -> DocumentStore {
     branches: Map([]),
     transactions: Map([]),
     next_transaction_id: 0L,
+    main_frozen: false,
   }
 }
 
@@ -60,12 +63,28 @@ fn DocumentStore::branch(
   match self.branches.get(branch) {
     Some(state) => state
     None => {
-      let state = BranchDocuments::{
-        documents: Map([]),
-        next_auto_id: 0L,
-        revision: 0L,
-        document_revisions: Map([]),
-        history: Map([]),
+      let state = if branch == "main" {
+        BranchDocuments::{
+          documents: Map([]),
+          next_auto_id: 0L,
+          revision: 0L,
+          document_revisions: Map([]),
+          history: Map([]),
+          copy_on_write: false,
+        }
+      } else {
+        // The first non-main access is the seed boundary: main becomes frozen
+        // and the new branch shares its immutable baseline until its first write.
+        self.main_frozen = true
+        let main_state = self.branch("main")
+        BranchDocuments::{
+          documents: main_state.documents,
+          next_auto_id: main_state.next_auto_id,
+          revision: main_state.revision,
+          document_revisions: main_state.document_revisions,
+          history: main_state.history,
+          copy_on_write: true,
+        }
       }
       self.branches[branch] = state
       state
@@ -118,7 +137,41 @@ fn clone_branch(state : BranchDocuments) -> BranchDocuments {
     revision: state.revision,
     document_revisions: clone_document_revisions(state.document_revisions),
     history: clone_history(state.history),
+    copy_on_write: false,
   }
+}
+
+///|
+fn materialize_copy_on_write(state : BranchDocuments) -> Unit {
+  if state.copy_on_write {
+    state.documents = clone_documents(state.documents)
+    state.document_revisions = clone_document_revisions(
+      state.document_revisions,
+    )
+    state.history = clone_history(state.history)
+    state.copy_on_write = false
+  }
+}
+
+///|
+fn frozen_main_error() -> @wire.StatusError {
+  @wire.StatusError(
+    @moonrpc.Status::FailedPrecondition,
+    "main is frozen and accepts no writes",
+  )
+}
+
+///|
+fn DocumentStore::writable_branch(
+  self : DocumentStore,
+  branch : String,
+) -> BranchDocuments raise {
+  if branch == "main" && self.main_frozen {
+    raise frozen_main_error()
+  }
+  let state = self.branch(branch)
+  materialize_copy_on_write(state)
+  state
 }
 
 ///|
@@ -402,7 +455,7 @@ pub fn DocumentStore::create_document(
     input.name == "",
     "CreateDocumentRequest.document.name must not be set",
   )
-  let state = self.branch(branch)
+  let state = self.writable_branch(branch)
   let document_id = if request.document_id == "" {
     next_auto_document_id(state)
   } else {
@@ -519,7 +572,7 @@ pub fn DocumentStore::update_document(
     None => raise invalid_argument("document is required")
   }
   validate_document_name(input.name)
-  let state = self.branch(branch)
+  let state = self.writable_branch(branch)
   let (updated, _, _) = update_document_in_state(
     state,
     input,
@@ -539,7 +592,7 @@ pub fn DocumentStore::delete_document(
   now_millis : Int64,
 ) -> Unit raise {
   validate_document_name(request.name)
-  let state = self.branch(branch)
+  let state = self.writable_branch(branch)
   let existing = state.documents.get(request.name)
   check_precondition(request.current_document, existing)
   state.documents.remove(request.name)
@@ -840,7 +893,7 @@ pub fn DocumentStore::apply_write(
   write : @firestore.Write,
   now_millis : Int64,
 ) -> @firestore.WriteResult raise {
-  let state = self.branch(branch)
+  let state = self.writable_branch(branch)
   match write.operation {
     @firestore.Write_Operation::Update(input) => {
       validate_document_name(input.name)
@@ -1050,6 +1103,9 @@ fn DocumentStore::commit_transaction(
   request : @firestore.CommitRequest,
   now_millis : Int64,
 ) -> @firestore.CommitResponse raise {
+  if branch == "main" && self.main_frozen {
+    raise frozen_main_error()
+  }
   let transaction = self.require_transaction(branch, request.transaction)
   require_transaction_database(transaction, request.database)
   match transaction.mode {
@@ -1108,6 +1164,9 @@ pub fn DocumentStore::commit_documents(
   now_millis : Int64,
 ) -> @firestore.CommitResponse raise {
   validate_database_name(request.database)
+  if branch == "main" && self.main_frozen {
+    raise frozen_main_error()
+  }
   if request.transaction.length() > 0 {
     return self.commit_transaction(branch, request, now_millis)
   }
