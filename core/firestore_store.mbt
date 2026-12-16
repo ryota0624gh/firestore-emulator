@@ -32,6 +32,7 @@ priv struct BranchDocuments {
   mut operation_log : Array[OperationLogEntry]
   mut replaying_operation_log : Bool
   mut fault_rng_state : Int64
+  mut fault_rules : Array[FaultRule]
   mut fault_hits : Array[Int64]
   mut hot_write_times : Map[String, Array[Int64]]
   mut composite_indexes : Map[String, CompositeIndexState]
@@ -135,6 +136,7 @@ fn DocumentStore::branch(
           operation_log: [],
           replaying_operation_log: false,
           fault_rng_state: fault_initial_rng_state(branch),
+          fault_rules: [],
           fault_hits: fault_initial_hits(self.fault_rules.length()),
           hot_write_times: Map([]),
           composite_indexes: Map([]),
@@ -162,6 +164,7 @@ fn DocumentStore::branch(
           operation_log: [],
           replaying_operation_log: false,
           fault_rng_state: fault_initial_rng_state(branch),
+          fault_rules: [],
           fault_hits: fault_initial_hits(self.fault_rules.length()),
           hot_write_times: Map([]),
           composite_indexes: inherit_composite_indexes(
@@ -297,6 +300,7 @@ fn clone_branch(state : BranchDocuments) -> BranchDocuments {
     operation_log: state.operation_log.copy(),
     replaying_operation_log: false,
     fault_rng_state: state.fault_rng_state,
+    fault_rules: state.fault_rules.copy(),
     fault_hits: state.fault_hits.copy(),
     hot_write_times: clone_hot_write_times(state.hot_write_times),
     composite_indexes: clone_composite_indexes(state.composite_indexes),
@@ -618,9 +622,11 @@ fn copy_baseline_from_parent(
   parent_branch : String,
   parent_state : BranchDocuments,
   seed : Int64,
-  fault_rule_count : Int32,
+  scenario_fault_rule_count : Int32,
+  branch_fault_rules : Array[FaultRule],
 ) -> BranchDocuments raise {
   let initial_seed = control_branch_seed(branch, seed)
+  let fault_rule_count = scenario_fault_rule_count + branch_fault_rules.length()
   let baseline = if parent_branch == "main" {
     BranchDocuments::{
       documents: parent_state.documents,
@@ -636,6 +642,7 @@ fn copy_baseline_from_parent(
       operation_log: [],
       replaying_operation_log: false,
       fault_rng_state: fault_rng_state_from_seed(initial_seed),
+      fault_rules: branch_fault_rules.copy(),
       fault_hits: fault_initial_hits(fault_rule_count),
       hot_write_times: Map([]),
       composite_indexes: inherit_composite_indexes(
@@ -656,6 +663,7 @@ fn copy_baseline_from_parent(
     snapshot.operation_log = []
     snapshot.hot_write_times = Map([])
     snapshot.fault_rng_state = fault_rng_state_from_seed(initial_seed)
+    snapshot.fault_rules = branch_fault_rules.copy()
     snapshot.fault_hits = fault_initial_hits(fault_rule_count)
     snapshot.composite_indexes = inherit_composite_indexes(
       parent_state.composite_indexes,
@@ -708,6 +716,17 @@ pub fn DocumentStore::create_branch(
   parent_branch : String,
   seed : Int64,
 ) -> Unit raise {
+  self.create_branch_with_fault_rules(branch, parent_branch, seed, [])
+}
+
+///|
+pub fn DocumentStore::create_branch_with_fault_rules(
+  self : DocumentStore,
+  branch : String,
+  parent_branch : String,
+  seed : Int64,
+  fault_rules : Array[FaultRule],
+) -> Unit raise {
   validate_branch_id(branch)
   validate_branch_id(parent_branch)
   require_argument(branch != "main", "main is reserved and cannot be created")
@@ -722,6 +741,7 @@ pub fn DocumentStore::create_branch(
     parent_state,
     seed,
     self.fault_rules.length(),
+    fault_rules,
   )
 }
 
@@ -746,6 +766,17 @@ pub fn DocumentStore::reset_branch(
   parent_branch : String,
   seed : Int64,
 ) -> Unit raise {
+  self.reset_branch_with_fault_rules(branch, parent_branch, seed, [])
+}
+
+///|
+pub fn DocumentStore::reset_branch_with_fault_rules(
+  self : DocumentStore,
+  branch : String,
+  parent_branch : String,
+  seed : Int64,
+  fault_rules : Array[FaultRule],
+) -> Unit raise {
   validate_branch_id(branch)
   validate_branch_id(parent_branch)
   require_argument(branch != "main", "main is reserved and cannot be reset")
@@ -757,6 +788,7 @@ pub fn DocumentStore::reset_branch(
     parent_state,
     seed,
     self.fault_rules.length(),
+    fault_rules,
   )
   self.remove_branch_transactions(branch)
 }
@@ -2071,6 +2103,7 @@ fn adopt_working_branch(
   state.clock_millis = working_state.clock_millis
   state.next_transaction_id = working_state.next_transaction_id
   state.fault_rng_state = working_state.fault_rng_state
+  state.fault_rules = working_state.fault_rules
   state.fault_hits = working_state.fault_hits
   state.hot_write_times = working_state.hot_write_times
   state.composite_indexes = working_state.composite_indexes

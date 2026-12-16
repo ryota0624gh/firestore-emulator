@@ -142,7 +142,9 @@ fn validate_fault_rule(rule : FaultRule) -> Unit raise {
   if rule.every < 0 {
     raise fault_scenario_error("every must not be negative")
   }
-  if rule.probability < 0.0 || rule.probability > 1.0 {
+  if rule.probability.is_nan() ||
+    rule.probability < 0.0 ||
+    rule.probability > 1.0 {
     raise fault_scenario_error("probability must be between 0 and 1")
   }
   if rule.delay_millis < 0 {
@@ -460,9 +462,10 @@ fn fault_condition_matches(
 }
 
 ///|
-/// Return the first triggered rule in scenario order. Every matching rule
-/// consumes one hit even when its condition rejects this invocation, making
-/// first/every/probability behavior deterministic under replay.
+/// Return the first triggered rule in scenario-file order followed by
+/// branch-scoped CreateBranch order. Every evaluated matching rule consumes one
+/// hit even when its condition rejects this invocation, making first/every/
+/// probability behavior deterministic under replay.
 fn DocumentStore::triggered_fault_rule(
   self : DocumentStore,
   branch : String,
@@ -470,6 +473,14 @@ fn DocumentStore::triggered_fault_rule(
 ) -> (Int32, FaultRule)? {
   let state = self.branch(branch)
   for index, rule in self.fault_rules {
+    if fault_target_matches(rule, branch, context) &&
+      fault_condition_matches(rule, state, index) {
+      return Some((index, rule))
+    }
+  }
+  let scenario_rule_count = self.fault_rules.length()
+  for branch_index, rule in state.fault_rules {
+    let index = scenario_rule_count + branch_index
     if fault_target_matches(rule, branch, context) &&
       fault_condition_matches(rule, state, index) {
       return Some((index, rule))

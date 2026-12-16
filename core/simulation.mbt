@@ -605,7 +605,8 @@ fn decode_replay_baseline_timestamp(
 fn decode_replay_baseline_state(
   data : Bytes,
   seed : Int64,
-  fault_rule_count : Int32,
+  scenario_fault_rule_count : Int32,
+  branch_fault_rules : Array[FaultRule],
   fingerprint : String,
 ) -> BranchDocuments raise {
   let reader = OperationLogReader::{ data, offset: 0, }
@@ -711,7 +712,10 @@ fn decode_replay_baseline_state(
     operation_log: [],
     replaying_operation_log: false,
     fault_rng_state: fault_rng_state_from_seed(seed),
-    fault_hits: fault_initial_hits(fault_rule_count),
+    fault_rules: branch_fault_rules.copy(),
+    fault_hits: fault_initial_hits(
+      scenario_fault_rule_count + branch_fault_rules.length(),
+    ),
     hot_write_times: Map([]),
     composite_indexes,
     rpc_lock: @async.Mutex::Mutex(),
@@ -1051,6 +1055,12 @@ fn reset_branch_for_replay(
     branch != "main",
     "main seed replay is outside SIM-001 scope",
   )
+  let branch_fault_rules = match store.branches.get(branch) {
+    Some(current) => current.fault_rules.copy()
+    None => []
+  }
+  let fault_rule_count = store.fault_rules.length() +
+    branch_fault_rules.length()
   let state = match log.baseline_kind {
     OperationLogBaselineKind::Main => {
       require_argument(
@@ -1080,7 +1090,8 @@ fn reset_branch_for_replay(
         operation_log: [],
         replaying_operation_log: false,
         fault_rng_state: fault_rng_state_from_seed(seed),
-        fault_hits: fault_initial_hits(store.fault_rules.length()),
+        fault_rules: branch_fault_rules.copy(),
+        fault_hits: fault_initial_hits(fault_rule_count),
         hot_write_times: Map([]),
         composite_indexes: inherit_composite_indexes(
           main_state.composite_indexes,
@@ -1101,6 +1112,7 @@ fn reset_branch_for_replay(
         log.baseline_snapshot,
         seed,
         store.fault_rules.length(),
+        branch_fault_rules,
         log.baseline_fingerprint,
       )
       let actual_baseline = replay_baseline_snapshot_fingerprint(
@@ -1269,7 +1281,8 @@ async fn execute_simulation_payload(
     store.cleanup_strict_ttl_documents(branch, now)
   }
   let mut after_commit_message : String? = None
-  if store.fault_rules.length() > 0 &&
+  let branch_fault_rule_count = store.branch(branch).fault_rules.length()
+  if (store.fault_rules.length() > 0 || branch_fault_rule_count > 0) &&
     path.has_prefix("/google.firestore.v1.Firestore/") {
     let context = decode_fault_request_context(store, branch, path, payload)
     match store.triggered_fault_rule(branch, context) {

@@ -943,6 +943,7 @@ async fn router_create_branch(server : RouterServer, payload : Bytes) -> Bytes {
     request.seed < 2147483648L,
     "seed must fit the 31-bit generator",
   )
+  ignore(parse_branch_fault_rules(request.branch_id, request.fault_rules))
   let effective_seed = if request.seed == 0L {
     simulation_seed_for_branch(request.branch_id)
   } else {
@@ -953,7 +954,7 @@ async fn router_create_branch(server : RouterServer, payload : Bytes) -> Bytes {
     branch_id: request.branch_id,
     parent_branch: parent,
     seed: effective_seed,
-    fault_rules: copy_strings(request.fault_rules),
+    fault_rules: copy_branch_fault_rules(request.fault_rules),
     idle_ttl_seconds: request.idle_ttl_seconds,
     created_at_unix_ms: now,
     last_accessed_at_unix_ms: now,
@@ -1024,7 +1025,7 @@ async fn router_reset_branch(server : RouterServer, payload : Bytes) -> Bytes {
     branch_id: info.branch_id,
     parent_branch: info.parent_branch,
     seed: info.seed,
-    fault_rules: copy_strings(info.fault_rules),
+    fault_rules: copy_branch_fault_rules(info.fault_rules),
     idle_ttl_seconds: info.idle_ttl_seconds,
     created_at_unix_ms: info.created_at_unix_ms,
     last_accessed_at_unix_ms: info.last_accessed_at_unix_ms,

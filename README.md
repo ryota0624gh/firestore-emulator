@@ -183,8 +183,19 @@ A branch created from a mutable parent inherits the parent's worker affinity so
 the snapshot is consistent within the process-pool architecture. A positive
 seed initializes that branch's deterministic random generator; the proto3 zero
 default means derivation from the branch ID. Positive seeds must fit the
-current 31-bit generator. Fault rules accepted by BranchControl are persisted
-as branch metadata; wiring them into FAULT-001 evaluation is follow-up work.
+current 31-bit generator.
+
+`CreateBranch.fault_rules` is a repeated structured `FaultRule` message whose
+fields mirror the FAULT-001 JSON object schema. `probability` is a
+`google.protobuf.DoubleValue` because proto3 needs to distinguish an omitted
+value (the JSON default, `1.0`) from an explicit zero. The rules are owned by
+the created branch rather than inherited by later children: they are evaluated
+only while executing that branch. Their optional `branch` selector must be
+empty, `"*"`, or the owning branch ID; a contradictory selector is rejected
+with INVALID_ARGUMENT. Reset re-applies the recorded rules and resets their hit
+counters and probability stream. Delete and idle-TTL expiration discard both
+rules and counters; recreating the branch installs the newly supplied rules
+with fresh counters.
 
 ## Seed import and frozen-main export
 
@@ -414,11 +425,15 @@ All selectors are optional and empty or `"*"` means wildcard. `branch` is the
 `x-emulator-branch` value. `rpc` accepts either a short RPC name such as
 `GetDocument` or the full gRPC path. `collection` matches a collection ID;
 `documentPath` matches either a full Firestore resource name or its relative
-`collection/document` suffix. Rules are evaluated in file order and the first
-triggered rule wins. Specified conditions are conjunctive: `first` limits the
-number of matching invocations, `every` fires on each k-th matching invocation,
-and `probability` is a seeded branch-local draw in `[0, 1]`. Hit counters and
-probability draws are reset and reproduced by operation-log replay.
+`collection/document` suffix. Scenario-file rules are evaluated in file order,
+then rules pre-registered through CreateBranch are evaluated in CreateBranch
+order; the first triggered rule wins. Specified conditions are conjunctive:
+`first` limits the number of matching invocations, `every` fires on each k-th
+matching invocation, and `probability` is a seeded branch-local draw in
+`[0, 1]`. Hit counters and probability draws are reset and reproduced by
+operation-log replay, using the branch rules currently registered for that
+branch. Like scenario files, those rules are deterministic execution input
+rather than part of the serialized operation log.
 
 Actions are `aborted`, `unavailable`, `deadlineExceeded`, `virtualDelay`,
 `disconnect`, `failBeforeCommit`, and `failAfterCommit`. `delayMs` is virtual
