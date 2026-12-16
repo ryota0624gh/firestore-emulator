@@ -535,3 +535,60 @@ async test "branch created while pitr is enabled replays its initial transition"
     Some(simulation_initial_clock_millis()),
   )
 }
+
+///|
+async test "main baseline replay reproduces pitr transition compaction" {
+  let store = DocumentStore::new()
+  store.capture_main_seed_baseline()
+  let created = execute_simulation_rpc_async(
+    store,
+    "main",
+    create_document_path,
+    document_crud_smoke_encode(deterministic_simulation_create_fixed_request()),
+  )
+  assert_eq(created.status, 0)
+  ignore(
+    execute_simulation_rpc_async(
+      store,
+      "main",
+      advance_virtual_clock_path,
+      deterministic_simulation_clock_payload(7200000L),
+    ),
+  )
+  store.set_pitr_enabled(true)
+  let enabled_update = execute_simulation_rpc_async(
+    store,
+    "main",
+    update_document_path,
+    document_crud_smoke_encode(
+      deterministic_simulation_update_score_request(2L),
+    ),
+  )
+  assert_eq(enabled_update.status, 0)
+  ignore(
+    execute_simulation_rpc_async(
+      store,
+      "main",
+      advance_virtual_clock_path,
+      deterministic_simulation_clock_payload(7200000L),
+    ),
+  )
+  store.set_pitr_enabled(false)
+  let disabled_update = execute_simulation_rpc_async(
+    store,
+    "main",
+    update_document_path,
+    document_crud_smoke_encode(
+      deterministic_simulation_update_score_request(3L),
+    ),
+  )
+  assert_eq(disabled_update.status, 0)
+
+  let log = store.operation_log("main")
+  let state_before = store.encode_branch_state("main")
+  let replay_store = DocumentStore::new()
+  replay_store.capture_main_seed_baseline()
+  replay_store.replay_main_baseline_log(log)
+  assert_eq(replay_store.encode_branch_state("main"), state_before)
+  assert_eq(replay_store.operation_log("main").entries, log.entries)
+}
