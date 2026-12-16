@@ -88,6 +88,16 @@ lazily created branch shares that immutable baseline until its first write
 Listen and aggregation RPCs remain UNIMPLEMENTED until their respective CORE
 issues. Branch-control RPCs are implemented by BRANCH-002.
 
+RunQuery constraint validation mirrors the official Firestore emulator
+v1.22.0 for array-contains and negative-filter combinations. In particular,
+`ARRAY_CONTAINS` and `ARRAY_CONTAINS_ANY` are both array-contains clauses for
+the single-clause limit, OR branches are evaluated as separate query
+alternatives, and `NOT_IN` cannot be combined with `IN`,
+`ARRAY_CONTAINS_ANY`, `OR`, or another negative filter. Query responses are
+still fully materialized before IPC delivery; the rationale and the incremental
+streaming design direction are recorded in
+[docs/runquery-streaming.md](docs/runquery-streaming.md).
+
 RunQuery supports the `read_time`, `transaction`, and `new_transaction`
 consistency selectors. `read_time` reads the branch MVCC history at the
 requested microsecond-aligned timestamp. Transactional queries read the

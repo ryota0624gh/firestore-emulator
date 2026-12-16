@@ -852,3 +852,341 @@ async test "run query validates name cursors and marks the final response done" 
     _ => fail("final RunQuery response did not set done")
   }
 }
+
+///|
+async fn core004_error_status_and_message(
+  store : DocumentStore,
+  query : @firestore.StructuredQuery,
+) -> String {
+  try {
+    ignore(store.run_query("branch-a", core004_run_request(query), 5000L))
+    "OK"
+  } catch {
+    @wire.StatusError(status, message) =>
+      status.code().to_string() + ":" + message
+    error => "unexpected error type: \{error}"
+  }
+}
+
+///|
+fn core004_array_filter(
+  path : String,
+  op : @firestore.StructuredQuery_FieldFilter_Operator,
+  values : Array[String],
+) -> @firestore.StructuredQuery_Filter {
+  core004_field_filter(path, op, core004_array_value(core004_strings(values)))
+}
+
+///|
+async test "run query validates official array-contains combination constraints" {
+  let store = DocumentStore::new()
+  let array_error = @moonrpc.Status::FailedPrecondition.code().to_string() +
+    ":Only a single array-contains clause is allowed in a query"
+
+  let and_two_contains = core004_query("users")
+  and_two_contains.where_ = Some(
+    core004_composite_filter(
+      @firestore.StructuredQuery_CompositeFilter_Operator::AND,
+      [
+        core004_field_filter(
+          "tags",
+          @firestore.StructuredQuery_FieldFilter_Operator::ARRAY_CONTAINS,
+          string_value("x"),
+        ),
+        core004_field_filter(
+          "tags2",
+          @firestore.StructuredQuery_FieldFilter_Operator::ARRAY_CONTAINS,
+          string_value("y"),
+        ),
+      ],
+    ),
+  )
+  assert_eq(
+    core004_error_status_and_message(store, and_two_contains),
+    array_error,
+  )
+
+  let and_contains_any = core004_query("users")
+  and_contains_any.where_ = Some(
+    core004_composite_filter(
+      @firestore.StructuredQuery_CompositeFilter_Operator::AND,
+      [
+        core004_field_filter(
+          "tags",
+          @firestore.StructuredQuery_FieldFilter_Operator::ARRAY_CONTAINS,
+          string_value("x"),
+        ),
+        core004_array_filter(
+          "tags2",
+          @firestore.StructuredQuery_FieldFilter_Operator::ARRAY_CONTAINS_ANY,
+          ["y"],
+        ),
+      ],
+    ),
+  )
+  assert_eq(
+    core004_error_status_and_message(store, and_contains_any),
+    array_error,
+  )
+
+  let nested_crossed_or = core004_query("users")
+  nested_crossed_or.where_ = Some(
+    core004_composite_filter(
+      @firestore.StructuredQuery_CompositeFilter_Operator::AND,
+      [
+        core004_composite_filter(
+          @firestore.StructuredQuery_CompositeFilter_Operator::OR,
+          [
+            core004_field_filter(
+              "tags",
+              @firestore.StructuredQuery_FieldFilter_Operator::ARRAY_CONTAINS,
+              string_value("x"),
+            ),
+            core004_field_filter(
+              "other",
+              @firestore.StructuredQuery_FieldFilter_Operator::EQUAL,
+              string_value("z"),
+            ),
+          ],
+        ),
+        core004_composite_filter(
+          @firestore.StructuredQuery_CompositeFilter_Operator::OR,
+          [
+            core004_array_filter(
+              "tags2",
+              @firestore.StructuredQuery_FieldFilter_Operator::ARRAY_CONTAINS_ANY,
+              ["y"],
+            ),
+            core004_field_filter(
+              "other2",
+              @firestore.StructuredQuery_FieldFilter_Operator::EQUAL,
+              string_value("w"),
+            ),
+          ],
+        ),
+      ],
+    ),
+  )
+  assert_eq(
+    core004_error_status_and_message(store, nested_crossed_or),
+    array_error,
+  )
+
+  let valid_or_contains = core004_query("users")
+  valid_or_contains.where_ = Some(
+    core004_composite_filter(
+      @firestore.StructuredQuery_CompositeFilter_Operator::OR,
+      [
+        core004_field_filter(
+          "tags",
+          @firestore.StructuredQuery_FieldFilter_Operator::ARRAY_CONTAINS,
+          string_value("x"),
+        ),
+        core004_array_filter(
+          "tags2",
+          @firestore.StructuredQuery_FieldFilter_Operator::ARRAY_CONTAINS_ANY,
+          ["y"],
+        ),
+      ],
+    ),
+  )
+  assert_eq(core004_error_status_and_message(store, valid_or_contains), "OK")
+
+  let valid_uncrossed_or = core004_query("users")
+  valid_uncrossed_or.where_ = Some(
+    core004_composite_filter(
+      @firestore.StructuredQuery_CompositeFilter_Operator::AND,
+      [
+        core004_composite_filter(
+          @firestore.StructuredQuery_CompositeFilter_Operator::OR,
+          [
+            core004_field_filter(
+              "tags",
+              @firestore.StructuredQuery_FieldFilter_Operator::ARRAY_CONTAINS,
+              string_value("x"),
+            ),
+            core004_field_filter(
+              "tags2",
+              @firestore.StructuredQuery_FieldFilter_Operator::ARRAY_CONTAINS,
+              string_value("y"),
+            ),
+          ],
+        ),
+        core004_field_filter(
+          "active",
+          @firestore.StructuredQuery_FieldFilter_Operator::EQUAL,
+          core004_boolean(true),
+        ),
+      ],
+    ),
+  )
+  assert_eq(core004_error_status_and_message(store, valid_uncrossed_or), "OK")
+}
+
+///|
+async test "run query validates official not-in combination constraints" {
+  let store = DocumentStore::new()
+  let not_like_error = @moonrpc.Status::InvalidArgument.code().to_string() +
+    ":Only a single 'NOT_EQUAL', 'NOT_IN', 'IS_NOT_NAN', or 'IS_NOT_NULL' filter allowed per query."
+  let not_in_error = @moonrpc.Status::InvalidArgument.code().to_string() +
+    ":'NOT_IN' cannot be used in the same query with 'IN', 'ARRAY_CONTAINS_ANY' or 'OR'."
+
+  let two_not_in = core004_query("users")
+  two_not_in.where_ = Some(
+    core004_composite_filter(
+      @firestore.StructuredQuery_CompositeFilter_Operator::AND,
+      [
+        core004_array_filter(
+          "state",
+          @firestore.StructuredQuery_FieldFilter_Operator::NOT_IN,
+          ["a"],
+        ),
+        core004_array_filter(
+          "other",
+          @firestore.StructuredQuery_FieldFilter_Operator::NOT_IN,
+          ["b"],
+        ),
+      ],
+    ),
+  )
+  assert_eq(core004_error_status_and_message(store, two_not_in), not_like_error)
+
+  let not_in_not_equal = core004_query("users")
+  not_in_not_equal.where_ = Some(
+    core004_composite_filter(
+      @firestore.StructuredQuery_CompositeFilter_Operator::AND,
+      [
+        core004_array_filter(
+          "state",
+          @firestore.StructuredQuery_FieldFilter_Operator::NOT_IN,
+          ["a"],
+        ),
+        core004_field_filter(
+          "state",
+          @firestore.StructuredQuery_FieldFilter_Operator::NOT_EQUAL,
+          string_value("b"),
+        ),
+      ],
+    ),
+  )
+  assert_eq(
+    core004_error_status_and_message(store, not_in_not_equal),
+    not_like_error,
+  )
+
+  let not_in_in = core004_query("users")
+  not_in_in.where_ = Some(
+    core004_composite_filter(
+      @firestore.StructuredQuery_CompositeFilter_Operator::AND,
+      [
+        core004_array_filter(
+          "state",
+          @firestore.StructuredQuery_FieldFilter_Operator::NOT_IN,
+          ["a"],
+        ),
+        core004_array_filter(
+          "state",
+          @firestore.StructuredQuery_FieldFilter_Operator::IN,
+          ["b"],
+        ),
+      ],
+    ),
+  )
+  assert_eq(core004_error_status_and_message(store, not_in_in), not_in_error)
+
+  let not_in_array_any = core004_query("users")
+  not_in_array_any.where_ = Some(
+    core004_composite_filter(
+      @firestore.StructuredQuery_CompositeFilter_Operator::AND,
+      [
+        core004_array_filter(
+          "state",
+          @firestore.StructuredQuery_FieldFilter_Operator::NOT_IN,
+          ["a"],
+        ),
+        core004_array_filter(
+          "tags",
+          @firestore.StructuredQuery_FieldFilter_Operator::ARRAY_CONTAINS_ANY,
+          ["x"],
+        ),
+      ],
+    ),
+  )
+  assert_eq(
+    core004_error_status_and_message(store, not_in_array_any),
+    not_in_error,
+  )
+
+  let not_in_unrelated_or = core004_query("users")
+  not_in_unrelated_or.where_ = Some(
+    core004_composite_filter(
+      @firestore.StructuredQuery_CompositeFilter_Operator::AND,
+      [
+        core004_array_filter(
+          "state",
+          @firestore.StructuredQuery_FieldFilter_Operator::NOT_IN,
+          ["a"],
+        ),
+        core004_composite_filter(
+          @firestore.StructuredQuery_CompositeFilter_Operator::OR,
+          [
+            core004_field_filter(
+              "x",
+              @firestore.StructuredQuery_FieldFilter_Operator::EQUAL,
+              string_value("x"),
+            ),
+            core004_field_filter(
+              "y",
+              @firestore.StructuredQuery_FieldFilter_Operator::EQUAL,
+              string_value("y"),
+            ),
+          ],
+        ),
+      ],
+    ),
+  )
+  assert_eq(
+    core004_error_status_and_message(store, not_in_unrelated_or),
+    not_in_error,
+  )
+
+  let valid_not_in_equal = core004_query("users")
+  valid_not_in_equal.where_ = Some(
+    core004_composite_filter(
+      @firestore.StructuredQuery_CompositeFilter_Operator::AND,
+      [
+        core004_array_filter(
+          "state",
+          @firestore.StructuredQuery_FieldFilter_Operator::NOT_IN,
+          ["a"],
+        ),
+        core004_field_filter(
+          "active",
+          @firestore.StructuredQuery_FieldFilter_Operator::EQUAL,
+          core004_boolean(true),
+        ),
+      ],
+    ),
+  )
+  assert_eq(core004_error_status_and_message(store, valid_not_in_equal), "OK")
+
+  let valid_in_array_any = core004_query("users")
+  valid_in_array_any.where_ = Some(
+    core004_composite_filter(
+      @firestore.StructuredQuery_CompositeFilter_Operator::AND,
+      [
+        core004_array_filter(
+          "state",
+          @firestore.StructuredQuery_FieldFilter_Operator::IN,
+          ["a"],
+        ),
+        core004_array_filter(
+          "tags",
+          @firestore.StructuredQuery_FieldFilter_Operator::ARRAY_CONTAINS_ANY,
+          ["x"],
+        ),
+      ],
+    ),
+  )
+  assert_eq(core004_error_status_and_message(store, valid_in_array_any), "OK")
+}
