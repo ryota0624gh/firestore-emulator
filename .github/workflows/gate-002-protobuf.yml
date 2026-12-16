@@ -1,11 +1,6 @@
 name: GATE-002 protobuf spike
 
 on:
-  pull_request:
-    types: [opened, reopened]
-    paths:
-      - 'spikes/gate-002-protobuf/**'
-      - '.github/workflows/gate-002-protobuf.yml'
   push:
     branches: [main]
     paths:
