@@ -135,11 +135,23 @@ requested microsecond-aligned timestamp. Transactional queries read the
 transaction snapshot and report the transaction snapshot time as response
 `read_time`; `new_transaction` starts a transaction (defaulting to read-only)
 and returns it in a leading transaction-only response. Query conflict tracking
-treats every document matching the collection/filter/order-key shape as read
-and detects phantom writes by re-evaluating post-snapshot document revisions
-against that shape. Cursor position, offset, and limit are intentionally not
-part of the conflict shape, so those pagination forms conservatively use the
-same filter/order-key shape.
+uses the query's result-relevant ordered scan window rather than the entire
+collection scan. Collection membership, filters, order-key presence, and
+`startAt`/`endAt` cursor bounds define that window. Documents returned by the
+query are tracked as ordinary document reads. In addition, a full positive
+`limit` page validates the ordered prefix through the end of the returned page,
+including rows skipped by `offset`, because inserts, deletes, or ordering-key
+changes in that prefix can change the page. Writes that remain wholly after
+that boundary in every retained revision do not conflict. A short page, a
+query without `limit`, and a zero `limit` conservatively validate the whole
+cursor/filter window because the end boundary is absent or not semantically
+useful. This is still a deterministic emulator-local optimistic-concurrency
+approximation: it validates the retained post-snapshot MVCC revisions, uses
+snapshot/current endpoints as a fallback when retention compaction has
+discarded old history, and does not attempt to reproduce production Firestore's internal predicate
+locking granularity. The official emulator v1.22.0 serializes conflicting
+transactions in a lock-like manner, so it is not a precise oracle for this
+production-style optimistic phantom boundary.
 
 Read-write transactions use a first-read snapshot rather than a
 BeginTransaction snapshot. BeginTransaction allocates the token, and the first
