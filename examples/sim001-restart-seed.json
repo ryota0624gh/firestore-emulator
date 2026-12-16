@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "project": "e2e",
+  "database": "(default)",
+  "documents": [
+    {
+      "path": "items/z-last-in-fixture-first-in-sort",
+      "fields": {
+        "position": "z",
+        "score": 2
+      }
+    },
+    {
+      "path": "items/a-first-in-sort",
+      "fields": {
+        "position": "a",
+        "score": 1,
+        "when": { "$timestamp": { "seconds": "1700000000", "nanos": 123456000 } }
+      }
+    }
+  ]
+}

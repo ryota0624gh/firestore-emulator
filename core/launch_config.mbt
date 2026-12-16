@@ -13,6 +13,7 @@ pub(all) enum Mode {
   Fault001Smoke
   Strict001Smoke
   Import001Smoke
+  Sim001RestartSmoke
 }
 
 ///|
@@ -209,6 +210,18 @@ pub fn parse_launch_args(args : Array[String]) -> LaunchConfig raise {
         production_profile: "compat",
         seed_import: "",
       }
+    ["sim001-restart-smoke", listen_addr, work_dir, phase] =>
+      LaunchConfig::{
+        mode: Sim001RestartSmoke,
+        worker_id: None,
+        listen_addr,
+        workers: 0,
+        socket_dir: work_dir,
+        worker_socket_path: Some(phase),
+        fault_scenario: "",
+        production_profile: "compat",
+        seed_import: "",
+      }
     ["core002-smoke", listen_addr, socket_dir] =>
       LaunchConfig::{
         mode: Core002Smoke,
@@ -340,5 +353,7 @@ pub fn LaunchConfig::describe(self : LaunchConfig) -> String {
     Strict001Smoke => "mode=strict001-smoke listen=\{self.listen_addr}"
     Import001Smoke =>
       "mode=import001-smoke listen=\{self.listen_addr} output=\{self.socket_dir}"
+    Sim001RestartSmoke =>
+      "mode=sim001-restart-smoke listen=\{self.listen_addr} work-dir=\{self.socket_dir}"
   }
 }

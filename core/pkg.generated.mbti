@@ -124,6 +124,8 @@ pub let run_query_path : String
 
 pub async fn run_router(String, Int32, String, String, String, String) -> Unit
 
+pub async fn run_sim001_restart_smoke(String, String, String) -> Unit
+
 pub async fn run_sim001_smoke(String) -> Unit
 
 pub async fn run_strict001_smoke(String) -> Unit
@@ -293,6 +295,7 @@ pub(all) enum Mode {
   Fault001Smoke
   Strict001Smoke
   Import001Smoke
+  Sim001RestartSmoke
 }
 
 #derive(Eq, @debug.Debug)
@@ -300,6 +303,7 @@ pub(all) struct OperationLog {
   branch : String
   seed : Int64
   initial_clock_millis : Int64
+  baseline_fingerprint : String
   entries : Array[OperationLogEntry]
 }
 

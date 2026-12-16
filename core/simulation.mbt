@@ -30,6 +30,7 @@ pub(all) struct OperationLog {
   branch : String
   seed : Int64
   initial_clock_millis : Int64
+  baseline_fingerprint : String
   entries : Array[OperationLogEntry]
 }
 
@@ -127,6 +128,7 @@ pub fn DocumentStore::operation_log(
     branch,
     seed: state.initial_seed,
     initial_clock_millis: simulation_initial_clock_millis(),
+    baseline_fingerprint: self.main_baseline_fingerprint(),
     entries: copy_entries(state.operation_log),
   }
 }
@@ -143,15 +145,200 @@ fn sim_write_len_string(buf : @buffer.Buffer, value : String) -> Unit {
 }
 
 ///|
-/// Serialize an operation log in the emulator-internal FSELOG01 binary format.
+fn encode_logical_simulation_value(
+  buf : @buffer.Buffer,
+  value : @firestore.Value,
+) -> Unit {
+  match value.value_type {
+    @firestore.Value_ValueType::NullValue(_) => buf.write_byte(b'\x00')
+    @firestore.Value_ValueType::BooleanValue(boolean) => {
+      buf.write_byte(b'\x01')
+      buf.write_byte(if boolean { b'\x01' } else { b'\x00' })
+    }
+    @firestore.Value_ValueType::IntegerValue(integer) => {
+      buf.write_byte(b'\x02')
+      buf.write_int64_be(integer)
+    }
+    @firestore.Value_ValueType::DoubleValue(double) => {
+      buf.write_byte(b'\x03')
+      buf.write_uint64_le(double.reinterpret_as_uint64())
+    }
+    @firestore.Value_ValueType::TimestampValue(timestamp) => {
+      buf.write_byte(b'\x04')
+      buf.write_int64_be(timestamp.seconds)
+      buf.write_int_be(timestamp.nanos)
+    }
+    @firestore.Value_ValueType::StringValue(text) => {
+      buf.write_byte(b'\x05')
+      sim_write_len_string(buf, text)
+    }
+    @firestore.Value_ValueType::BytesValue(bytes) => {
+      buf.write_byte(b'\x06')
+      sim_write_len_bytes(buf, bytes)
+    }
+    @firestore.Value_ValueType::ReferenceValue(reference) => {
+      buf.write_byte(b'\x07')
+      sim_write_len_string(buf, reference)
+    }
+    @firestore.Value_ValueType::GeoPointValue(point) => {
+      buf.write_byte(b'\x08')
+      buf.write_uint64_le(point.latitude.reinterpret_as_uint64())
+      buf.write_uint64_le(point.longitude.reinterpret_as_uint64())
+    }
+    @firestore.Value_ValueType::ArrayValue(array) => {
+      buf.write_byte(b'\x09')
+      buf.write_int_be(array.values.length())
+      for item in array.values {
+        encode_logical_simulation_value(buf, item)
+      }
+    }
+    @firestore.Value_ValueType::MapValue(map) => {
+      buf.write_byte(b'\x0a')
+      let keys = sorted_string_keys(map.fields)
+      buf.write_int_be(keys.length())
+      for key in keys {
+        sim_write_len_string(buf, key)
+        encode_logical_simulation_value(buf, map.fields[key])
+      }
+    }
+    @firestore.Value_ValueType::FieldReferenceValue(reference) => {
+      buf.write_byte(b'\x0b')
+      sim_write_len_string(buf, reference)
+    }
+    @firestore.Value_ValueType::VariableReferenceValue(reference) => {
+      buf.write_byte(b'\x0c')
+      sim_write_len_string(buf, reference)
+    }
+    @firestore.Value_ValueType::FunctionValue(_) => buf.write_byte(b'\x0d')
+    @firestore.Value_ValueType::PipelineValue(_) => buf.write_byte(b'\x0e')
+    @firestore.Value_ValueType::NotSet => buf.write_byte(b'\x0f')
+  }
+}
+
+///|
+fn encode_logical_simulation_timestamp(
+  buf : @buffer.Buffer,
+  timestamp : @wellknown.Timestamp?,
+) -> Unit {
+  match timestamp {
+    Some(value) => {
+      buf.write_byte(b'\x01')
+      buf.write_int64_be(value.seconds)
+      buf.write_int_be(value.nanos)
+    }
+    None => buf.write_byte(b'\x00')
+  }
+}
+
+///|
+fn encode_logical_simulation_document(
+  buf : @buffer.Buffer,
+  document : @firestore.Document,
+) -> Unit {
+  sim_write_len_string(buf, document.name)
+  let keys = sorted_string_keys(document.fields)
+  buf.write_int_be(keys.length())
+  for key in keys {
+    sim_write_len_string(buf, key)
+    encode_logical_simulation_value(buf, document.fields[key])
+  }
+  encode_logical_simulation_timestamp(buf, document.create_time)
+  encode_logical_simulation_timestamp(buf, document.update_time)
+}
+
+///|
+fn encode_logical_optional_simulation_document(
+  buf : @buffer.Buffer,
+  document : @firestore.Document?,
+) -> Unit {
+  match document {
+    Some(value) => {
+      buf.write_byte(b'\x01')
+      encode_logical_simulation_document(buf, value)
+    }
+    None => buf.write_byte(b'\x00')
+  }
+}
+
+///|
+fn simulation_modular_hash(data : Bytes, modulus : Int64) -> Int64 {
+  let mut hash = 146959810L
+  for byte in data {
+    hash = (hash * 131L + byte.to_int().to_int64()) % modulus
+  }
+  hash
+}
+
+///|
+/// Canonical fingerprint of the frozen main seed baseline state inherited by
+/// non-main branches. It covers document contents and server timestamps,
+/// baseline revision history, auto-ID state, and composite-index state in
+/// sorted order. Differences in any replay-relevant baseline metadata therefore
+/// fail explicitly instead of replaying against a silently different baseline.
+fn DocumentStore::main_baseline_fingerprint(self : DocumentStore) -> String {
+  let state = self.branch("main")
+  let buf = @buffer.Buffer()
+  buf.write_bytesview(b"FSEBASE01"[:])
+  buf.write_int64_be(state.next_auto_id)
+  buf.write_int64_be(state.revision)
+
+  let names = sorted_string_keys(state.documents)
+  buf.write_int_be(names.length())
+  for name in names {
+    encode_logical_simulation_document(buf, state.documents[name])
+  }
+
+  let revision_names = sorted_string_keys(state.document_revisions)
+  buf.write_int_be(revision_names.length())
+  for name in revision_names {
+    sim_write_len_string(buf, name)
+    buf.write_int64_be(state.document_revisions[name])
+  }
+
+  let history_names = sorted_string_keys(state.history)
+  buf.write_int_be(history_names.length())
+  for name in history_names {
+    sim_write_len_string(buf, name)
+    let revisions = state.history[name]
+    buf.write_int_be(revisions.length())
+    for revision in revisions {
+      buf.write_int64_be(revision.revision)
+      buf.write_int64_be(revision.timestamp.seconds)
+      buf.write_int_be(revision.timestamp.nanos)
+      encode_logical_optional_simulation_document(buf, revision.document)
+    }
+  }
+
+  let index_names = sorted_string_keys(state.composite_index_ready)
+  buf.write_int_be(index_names.length())
+  for name in index_names {
+    sim_write_len_string(buf, name)
+    buf.write_int64_be(state.composite_index_ready[name])
+  }
+
+  let encoded = buf.to_bytes()
+  "v1-" +
+  simulation_modular_hash(encoded, 1000000007L).to_string() +
+  "-" +
+  simulation_modular_hash(encoded, 1000000009L).to_string() +
+  "-" +
+  simulation_modular_hash(encoded, 1000000021L).to_string() +
+  "-" +
+  simulation_modular_hash(encoded, 1000000033L).to_string()
+}
+
+///|
+/// Serialize an operation log in the emulator-internal FSELOG02 binary format.
 /// The format is length-prefixed and stable across processes; it is not part of
-/// the Firestore protobuf API.
+/// the Firestore protobuf API. FSELOG02 binds the branch operation sequence to
+/// the canonical logical fingerprint of the frozen main seed baseline.
 pub fn encode_operation_log(log : OperationLog) -> Bytes {
   let buf = @buffer.Buffer()
-  buf.write_bytesview(b"FSELOG01"[:])
+  buf.write_bytesview(b"FSELOG02"[:])
   sim_write_len_string(buf, log.branch)
   buf.write_int64_be(log.seed)
   buf.write_int64_be(log.initial_clock_millis)
+  sim_write_len_string(buf, log.baseline_fingerprint)
   buf.write_int_be(log.entries.length())
   for entry in log.entries {
     sim_write_len_string(buf, entry.path)
@@ -219,13 +406,17 @@ fn OperationLogReader::read_len_string(
 ///|
 pub fn decode_operation_log(data : Bytes) -> OperationLog raise {
   let reader = OperationLogReader::{ data, offset: 0, }
-  require_argument(
-    reader.read_exact(8) == b"FSELOG01",
-    "invalid operation log magic",
-  )
+  let magic = reader.read_exact(8)
+  if magic == b"FSELOG01" {
+    raise invalid_argument(
+      "FSELOG01 operation logs have no baseline binding; re-record as FSELOG02",
+    )
+  }
+  require_argument(magic == b"FSELOG02", "invalid operation log magic")
   let branch = reader.read_len_string()
   let seed = reader.read_int64()
   let initial_clock_millis = reader.read_int64()
+  let baseline_fingerprint = reader.read_len_string()
   let entry_count = reader.read_int()
   require_argument(entry_count >= 0, "negative operation log entry count")
   let entries : Array[OperationLogEntry] = []
@@ -255,7 +446,13 @@ pub fn decode_operation_log(data : Bytes) -> OperationLog raise {
     reader.offset == data.length(),
     "trailing bytes in operation log",
   )
-  OperationLog::{ branch, seed, initial_clock_millis, entries, }
+  OperationLog::{
+    branch,
+    seed,
+    initial_clock_millis,
+    baseline_fingerprint,
+    entries,
+  }
 }
 
 ///|
@@ -274,6 +471,48 @@ fn[T] sorted_string_keys(map : Map[String, T]) -> Array[String] {
 }
 
 ///|
+fn canonical_simulation_value(value : @firestore.Value) -> @firestore.Value {
+  match value.value_type {
+    @firestore.Value_ValueType::ArrayValue(array) => {
+      let values : Array[@firestore.Value] = []
+      for item in array.values {
+        values.push(canonical_simulation_value(item))
+      }
+      array_value(values)
+    }
+    @firestore.Value_ValueType::MapValue(map) => {
+      let fields : Map[String, @firestore.Value] = Map([])
+      for key in sorted_string_keys(map.fields) {
+        fields[key] = canonical_simulation_value(map.fields[key])
+      }
+      map_value(fields)
+    }
+    _ => clone_value(value)
+  }
+}
+
+///|
+fn canonical_simulation_document(
+  document : @firestore.Document,
+) -> @firestore.Document {
+  let canonical : @firestore.Document = Default::default()
+  canonical.name = document.name
+  for key in sorted_string_keys(document.fields) {
+    canonical.fields[key] = canonical_simulation_value(document.fields[key])
+  }
+  canonical.create_time = document.create_time
+  canonical.update_time = document.update_time
+  canonical
+}
+
+///|
+fn encode_canonical_simulation_document(
+  document : @firestore.Document,
+) -> Bytes raise {
+  encode_document(canonical_simulation_document(document))
+}
+
+///|
 fn encode_optional_document(
   buf : @buffer.Buffer,
   document : @firestore.Document?,
@@ -281,23 +520,25 @@ fn encode_optional_document(
   match document {
     Some(value) => {
       buf.write_byte(b'\x01')
-      sim_write_len_bytes(buf, encode_document(value))
+      sim_write_len_bytes(buf, encode_canonical_simulation_document(value))
     }
     None => buf.write_byte(b'\x00')
   }
 }
 
 ///|
-/// Serialize the replay-relevant branch state in a deterministic order. This
-/// includes document contents, revision history, transaction snapshots and
-/// read/write metadata, the virtual clock, and random generator state.
+/// Serialize the replay-relevant branch state in a deterministic canonical
+/// order. This includes document contents, revision history, transaction
+/// snapshots and read/write metadata, the virtual clock, and random generator
+/// state. Document map fields are sorted recursively so protobuf map insertion
+/// order does not affect the fingerprint.
 pub fn DocumentStore::encode_branch_state(
   self : DocumentStore,
   branch : String,
 ) -> Bytes raise {
   let state = self.branch(branch)
   let buf = @buffer.Buffer()
-  buf.write_bytesview(b"FSESTATE01"[:])
+  buf.write_bytesview(b"FSESTATE02"[:])
   sim_write_len_string(buf, branch)
   buf.write_int64_be(state.clock_millis)
   buf.write_int64_be(state.rng_state)
@@ -315,7 +556,10 @@ pub fn DocumentStore::encode_branch_state(
   buf.write_int_be(document_names.length())
   for name in document_names {
     sim_write_len_string(buf, name)
-    sim_write_len_bytes(buf, encode_document(state.documents[name]))
+    sim_write_len_bytes(
+      buf,
+      encode_canonical_simulation_document(state.documents[name]),
+    )
   }
 
   let revision_names = sorted_string_keys(state.document_revisions)
@@ -366,7 +610,9 @@ pub fn DocumentStore::encode_branch_state(
       sim_write_len_string(buf, name)
       sim_write_len_bytes(
         buf,
-        encode_document(transaction.snapshot_documents[name]),
+        encode_canonical_simulation_document(
+          transaction.snapshot_documents[name],
+        ),
       )
     }
 
@@ -465,6 +711,14 @@ pub async fn DocumentStore::replay_operation_log(
     "operation log initial clock does not match this emulator",
   )
   require_argument(log.seed > 0L, "operation log seed must be positive")
+  let actual_baseline = self.main_baseline_fingerprint()
+  require_argument(
+    actual_baseline == log.baseline_fingerprint,
+    "operation log baseline mismatch: log requires " +
+    log.baseline_fingerprint +
+    ", current main baseline is " +
+    actual_baseline,
+  )
   reset_branch_for_replay(self, log.branch, log.seed)
   let replay_state = self.branch(log.branch)
   replay_state.replaying_operation_log = true
@@ -512,6 +766,7 @@ async fn execute_simulation_payload(
         branch: log.branch,
         seed: log.seed,
         initial_clock_millis: log.initial_clock_millis,
+        baseline_fingerprint: log.baseline_fingerprint,
         entries: replayed,
       }),
     ]
