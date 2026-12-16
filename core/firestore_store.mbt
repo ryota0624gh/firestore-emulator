@@ -28,6 +28,7 @@ priv struct BranchDocuments {
   mut rng_state : Int64
   mut initial_seed : Int64
   mut clock_millis : Int64
+  mut pitr_enabled_at_millis : Int64?
   mut next_transaction_id : Int64
   mut operation_log : Array[OperationLogEntry]
   mut replaying_operation_log : Bool
@@ -79,6 +80,7 @@ pub struct DocumentStore {
   priv mut main_seed_baseline : BranchDocuments?
   priv fault_rules : Array[FaultRule]
   priv mut production_strict : Bool
+  priv mut pitr_enabled : Bool
 }
 
 ///|
@@ -97,6 +99,7 @@ pub fn DocumentStore::new_with_fault_rules(
     main_seed_baseline: None,
     fault_rules,
     production_strict: false,
+    pitr_enabled: false,
   }
 }
 
@@ -111,6 +114,41 @@ pub fn DocumentStore::set_production_strict(
 ///|
 pub fn DocumentStore::is_production_strict(self : DocumentStore) -> Bool {
   self.production_strict
+}
+
+///|
+/// Enable or disable database-wide PITR behavior. Activation is recorded on
+/// each existing branch's virtual clock because branch clocks are the only
+/// deterministic time base used by Firestore reads.
+pub fn DocumentStore::set_pitr_enabled(
+  self : DocumentStore,
+  enabled : Bool,
+) -> Unit {
+  if self.pitr_enabled == enabled {
+    return
+  }
+  self.pitr_enabled = enabled
+  for _branch, state in self.branches {
+    state.pitr_enabled_at_millis = if enabled {
+      Some(state.clock_millis)
+    } else {
+      None
+    }
+  }
+}
+
+///|
+pub fn DocumentStore::is_pitr_enabled(self : DocumentStore) -> Bool {
+  self.pitr_enabled
+}
+
+///|
+fn initial_pitr_enabled_at(enabled : Bool, clock_millis : Int64) -> Int64? {
+  if enabled {
+    Some(clock_millis)
+  } else {
+    None
+  }
 }
 
 ///|
@@ -132,6 +170,10 @@ fn DocumentStore::branch(
           rng_state: simulation_seed_for_branch(branch),
           initial_seed: simulation_seed_for_branch(branch),
           clock_millis: simulation_initial_clock_millis(),
+          pitr_enabled_at_millis: initial_pitr_enabled_at(
+            self.pitr_enabled,
+            simulation_initial_clock_millis(),
+          ),
           next_transaction_id: 0L,
           operation_log: [],
           replaying_operation_log: false,
@@ -160,6 +202,10 @@ fn DocumentStore::branch(
           rng_state: simulation_seed_for_branch(branch),
           initial_seed: simulation_seed_for_branch(branch),
           clock_millis: simulation_initial_clock_millis(),
+          pitr_enabled_at_millis: initial_pitr_enabled_at(
+            self.pitr_enabled,
+            simulation_initial_clock_millis(),
+          ),
           next_transaction_id: 0L,
           operation_log: [],
           replaying_operation_log: false,
@@ -296,6 +342,7 @@ fn clone_branch(state : BranchDocuments) -> BranchDocuments {
     rng_state: state.rng_state,
     initial_seed: state.initial_seed,
     clock_millis: state.clock_millis,
+    pitr_enabled_at_millis: state.pitr_enabled_at_millis,
     next_transaction_id: state.next_transaction_id,
     operation_log: state.operation_log.copy(),
     replaying_operation_log: false,
@@ -331,6 +378,10 @@ fn DocumentStore::reset_main_to_seed_baseline(self : DocumentStore) -> Unit {
       clone_branch(self.branch("main"))
     }
   }
+  baseline.pitr_enabled_at_millis = initial_pitr_enabled_at(
+    self.pitr_enabled,
+    simulation_initial_clock_millis(),
+  )
   match self.branches.get("main") {
     Some(current) => baseline.rpc_lock = current.rpc_lock
     None => ()
@@ -378,10 +429,21 @@ let strict_max_field_name_bytes : Int32 = 1500
 let strict_max_value_depth : Int32 = 20
 
 ///|
-/// Firestore read_time reads are valid for one hour when PITR is disabled.
-/// This emulator does not expose Firestore database PITR configuration yet,
-/// so retention follows the disabled-PITR window.
-let read_time_retention_window_millis : Int64 = 3600000L
+/// Firestore read_time reads are valid for one hour when PITR is disabled and
+/// for seven days when the emulator's database-wide PITR config is enabled.
+let disabled_pitr_read_time_retention_window_millis : Int64 = 3600000L
+
+///|
+let pitr_read_time_retention_window_millis : Int64 = 604800000L
+
+///|
+fn read_time_retention_window_millis(state : BranchDocuments) -> Int64 {
+  if state.pitr_enabled_at_millis is Some(_) {
+    pitr_read_time_retention_window_millis
+  } else {
+    disabled_pitr_read_time_retention_window_millis
+  }
+}
 
 ///|
 /// Emulator-local bound for abandoned active transactions. Closed transaction
@@ -624,6 +686,7 @@ fn copy_baseline_from_parent(
   seed : Int64,
   scenario_fault_rule_count : Int32,
   branch_fault_rules : Array[FaultRule],
+  pitr_enabled : Bool,
 ) -> BranchDocuments raise {
   let initial_seed = control_branch_seed(branch, seed)
   let fault_rule_count = scenario_fault_rule_count + branch_fault_rules.length()
@@ -638,6 +701,10 @@ fn copy_baseline_from_parent(
       rng_state: initial_seed,
       initial_seed,
       clock_millis: simulation_initial_clock_millis(),
+      pitr_enabled_at_millis: initial_pitr_enabled_at(
+        pitr_enabled,
+        simulation_initial_clock_millis(),
+      ),
       next_transaction_id: 0L,
       operation_log: [],
       replaying_operation_log: false,
@@ -659,6 +726,10 @@ fn copy_baseline_from_parent(
     snapshot.rng_state = initial_seed
     snapshot.initial_seed = initial_seed
     snapshot.clock_millis = simulation_initial_clock_millis()
+    snapshot.pitr_enabled_at_millis = initial_pitr_enabled_at(
+      pitr_enabled,
+      simulation_initial_clock_millis(),
+    )
     snapshot.next_transaction_id = 0L
     snapshot.operation_log = []
     snapshot.hot_write_times = Map([])
@@ -742,6 +813,7 @@ pub fn DocumentStore::create_branch_with_fault_rules(
     seed,
     self.fault_rules.length(),
     fault_rules,
+    self.pitr_enabled,
   )
 }
 
@@ -789,6 +861,7 @@ pub fn DocumentStore::reset_branch_with_fault_rules(
     seed,
     self.fault_rules.length(),
     fault_rules,
+    self.pitr_enabled,
   )
   self.remove_branch_transactions(branch)
 }
@@ -979,17 +1052,18 @@ fn observe_branch_time(state : BranchDocuments, now_millis : Int64) -> Unit {
 }
 
 ///|
-/// Keep only the history needed by the disabled-PITR one-hour read_time
+/// Keep only the history needed by the branch's currently selected read_time
 /// window. For each document, retain every revision newer than the cutoff plus
 /// the newest live revision at or before it. The boundary revision is required
 /// to answer a read exactly at the oldest valid timestamp. A tombstone at the
 /// boundary can be dropped because absence already represents the deleted
 /// state.
 fn compact_history(state : BranchDocuments, now_millis : Int64) -> Unit {
-  if now_millis < read_time_retention_window_millis {
+  let retention_window_millis = read_time_retention_window_millis(state)
+  if now_millis < retention_window_millis {
     return
   }
-  let cutoff_millis = now_millis - read_time_retention_window_millis
+  let cutoff_millis = now_millis - retention_window_millis
   let empty_names : Array[String] = []
   for name, revisions in state.history {
     let compacted : Array[DocumentRevision] = []
@@ -1102,10 +1176,31 @@ fn validate_read_time(
     (read_millis == state.clock_millis && submillisecond_nanos > 0) {
     raise invalid_argument("read_time must not be in the future")
   }
-  if state.clock_millis - read_millis > read_time_retention_window_millis {
-    raise invalid_argument(
-      "read_time is outside the one-hour window because PITR is disabled in this emulator",
-    )
+  match state.pitr_enabled_at_millis {
+    Some(enabled_at_millis) => {
+      require_argument(
+        read_time.nanos == 0 && read_time.seconds % 60L == 0L,
+        "read_time must be a whole-minute timestamp when PITR is enabled",
+      )
+      if read_millis < enabled_at_millis {
+        raise invalid_argument(
+          "read_time is before the earliest version time for PITR",
+        )
+      }
+      if state.clock_millis - read_millis >
+        pitr_read_time_retention_window_millis {
+        raise invalid_argument(
+          "read_time is outside the seven-day window for PITR",
+        )
+      }
+    }
+    None =>
+      if state.clock_millis - read_millis >
+        disabled_pitr_read_time_retention_window_millis {
+        raise invalid_argument(
+          "read_time is outside the one-hour window because PITR is disabled in this emulator",
+        )
+      }
   }
 }
 

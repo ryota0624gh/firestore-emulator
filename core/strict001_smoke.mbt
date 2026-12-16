@@ -49,6 +49,53 @@ async fn strict001_get_profile(channel : @net.MuxChannel) -> String {
 }
 
 ///|
+async fn strict001_set_pitr(channel : @net.MuxChannel, enabled : Bool) -> Unit {
+  let request = PitrConfig::{ enabled, }
+  let response : PitrConfig = decode_control_message(
+    branch002_control_unary(
+      channel,
+      set_pitr_config_path,
+      encode_control_message(request),
+    ),
+  )
+  strict001_smoke_expect(
+    response.enabled == enabled,
+    "SetPitrConfig returned enabled=\{response.enabled}, expected \{enabled}",
+  )
+}
+
+///|
+async fn strict001_get_pitr(channel : @net.MuxChannel) -> Bool {
+  let response : PitrConfig = decode_control_message(
+    branch002_control_unary(channel, get_pitr_config_path, b""),
+  )
+  response.enabled
+}
+
+///|
+fn strict001_smoke_timestamp(
+  unix_millis : Int64,
+  submillisecond_nanos : Int32,
+) -> @wellknown.Timestamp {
+  let timestamp : @wellknown.Timestamp = Default::default()
+  timestamp.seconds = unix_millis / 1000L
+  timestamp.nanos = (unix_millis % 1000L * 1000000L).to_int() +
+    submillisecond_nanos
+  timestamp
+}
+
+///|
+fn strict001_smoke_read_time_get(
+  read_time : @wellknown.Timestamp,
+) -> @firestore.GetDocumentRequest {
+  let request = core003_smoke_get_request()
+  request.consistency_selector = @firestore.GetDocumentRequest_ConsistencySelector::ReadTime(
+    read_time,
+  )
+  request
+}
+
+///|
 fn strict001_smoke_composite_query() -> @firestore.RunQueryRequest {
   let age_filter : @firestore.StructuredQuery_FieldFilter = Default::default()
   age_filter.field = Some(core004_smoke_field_reference("age"))
@@ -369,6 +416,66 @@ pub async fn run_strict001_smoke(listen_addr : String) -> Unit {
       "TTL document after the delayed cleanup bound returned status \{after_ttl_status}: \{after_ttl_message}",
     )
 
+    let initial_pitr = strict001_get_pitr(channel)
+    let (pitr_create_status, _, pitr_create_message) = strict001_smoke_rpc(
+      channel, "strict001-pitr", create_document_path, create_payload,
+    )
+    strict001_smoke_expect(
+      pitr_create_status == 0,
+      "PITR fixture create failed with status \{pitr_create_status}: \{pitr_create_message}",
+    )
+    strict001_set_pitr(channel, true)
+    strict001_smoke_expect(
+      strict001_get_pitr(channel),
+      "PITR config was not active",
+    )
+    let pitr_base = simulation_initial_clock_millis()
+    let before_earliest_payload = core003_smoke_encode(
+      strict001_smoke_read_time_get(timestamp_from_unix_millis(pitr_base)),
+    )
+    let (before_earliest_status, _, before_earliest_message) = strict001_smoke_rpc(
+      channel, "strict001-pitr", get_document_path, before_earliest_payload,
+    )
+    strict001_smoke_expect(
+      before_earliest_status == @moonrpc.Status::InvalidArgument.code(),
+      "read_time before PITR earliest version returned status \{before_earliest_status}: \{before_earliest_message}",
+    )
+    let (pitr_clock_status, _, pitr_clock_message) = strict001_smoke_rpc(
+      channel,
+      "strict001-pitr",
+      advance_virtual_clock_path,
+      sim001_clock_payload(60000L),
+    )
+    strict001_smoke_expect(
+      pitr_clock_status == 0,
+      "PITR AdvanceVirtualClock failed with status \{pitr_clock_status}: \{pitr_clock_message}",
+    )
+    let unaligned_payload = core003_smoke_encode(
+      strict001_smoke_read_time_get(
+        strict001_smoke_timestamp(pitr_base + 60000L, 1000),
+      ),
+    )
+    let (unaligned_status, _, unaligned_message) = strict001_smoke_rpc(
+      channel, "strict001-pitr", get_document_path, unaligned_payload,
+    )
+    strict001_smoke_expect(
+      unaligned_status == @moonrpc.Status::InvalidArgument.code(),
+      "non whole-minute PITR read_time returned status \{unaligned_status}: \{unaligned_message}",
+    )
+    let whole_minute_payload = core003_smoke_encode(
+      strict001_smoke_read_time_get(
+        timestamp_from_unix_millis(pitr_base + 60000L),
+      ),
+    )
+    let (whole_minute_status, whole_minute_messages, whole_minute_message) = strict001_smoke_rpc(
+      channel, "strict001-pitr", get_document_path, whole_minute_payload,
+    )
+    strict001_smoke_expect(
+      whole_minute_status == 0 && whole_minute_messages.length() == 1,
+      "whole-minute PITR read_time failed with status \{whole_minute_status}: \{whole_minute_message}",
+    )
+    strict001_set_pitr(channel, initial_pitr)
+
     strict001_set_profile(channel, initial_profile)
     strict001_smoke_expect(
       strict001_get_profile(channel) == initial_profile,
@@ -386,7 +493,7 @@ pub async fn run_strict001_smoke(listen_addr : String) -> Unit {
     channel.close()
     pump.cancel()
     println(
-      "strict001-smoke status=ok profile-switch=verified index-admin=verified ttl=verified",
+      "strict001-smoke status=ok profile-switch=verified index-admin=verified ttl=verified pitr=verified",
     )
   })
 }

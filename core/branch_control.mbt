@@ -28,6 +28,12 @@ pub let set_production_profile_path : String = "/firestore.emulator.control.v1.B
 pub let get_production_profile_path : String = "/firestore.emulator.control.v1.BranchControl/GetProductionProfile"
 
 ///|
+pub let set_pitr_config_path : String = "/firestore.emulator.control.v1.BranchControl/SetPitrConfig"
+
+///|
+pub let get_pitr_config_path : String = "/firestore.emulator.control.v1.BranchControl/GetPitrConfig"
+
+///|
 pub let create_index_path : String = "/firestore.emulator.control.v1.BranchControl/CreateIndex"
 
 ///|
@@ -53,6 +59,8 @@ pub fn branch_control_path(path : String) -> Bool {
   path == get_strict_mode_path ||
   path == set_production_profile_path ||
   path == get_production_profile_path ||
+  path == set_pitr_config_path ||
+  path == get_pitr_config_path ||
   index_control_path(path)
 }
 
@@ -624,6 +632,44 @@ pub impl @protobuf.Write for ProductionProfile with fn write(
 }
 
 ///|
+/// Wire shape of SetPitrConfigRequest and PitrConfig.
+#derive(Eq, Debug)
+pub(all) struct PitrConfig {
+  mut enabled : Bool
+}
+
+///|
+pub impl Default for PitrConfig with fn default() -> PitrConfig {
+  PitrConfig::{ enabled: false, }
+}
+
+///|
+pub impl @protobuf.Read for PitrConfig with fn read_with_limit(
+  reader : @protobuf.LimitedReader[&@protobuf.Reader],
+) -> PitrConfig raise {
+  let msg : PitrConfig = Default::default()
+  while (reader |> @protobuf.read_next_message_field())
+        is Some((field_number, wire)) {
+    match (field_number, wire) {
+      (1, _) => msg.enabled = reader |> @protobuf.read_bool()
+      _ => reader |> @protobuf.skip_message_field_by_number(field_number, wire)
+    }
+  }
+  msg
+}
+
+///|
+pub impl @protobuf.Write for PitrConfig with fn write(
+  self : PitrConfig,
+  writer : &@protobuf.Writer,
+) -> Unit raise {
+  if self.enabled {
+    writer |> @protobuf.write_varint(8UL)
+    writer |> @protobuf.write_bool(self.enabled)
+  }
+}
+
+///|
 #derive(Eq, Debug)
 pub(all) struct CompositeIndexField {
   mut field_path : String
@@ -1100,6 +1146,14 @@ pub fn dispatch_branch_control_rpc(
     let response = ProductionProfile::{
       profile: production_profile_name(store.is_production_strict()),
     }
+    [encode_control_message(response)]
+  } else if path == set_pitr_config_path {
+    let request : PitrConfig = decode_control_message(payload)
+    store.set_pitr_enabled(request.enabled)
+    let response = PitrConfig::{ enabled: store.is_pitr_enabled(), }
+    [encode_control_message(response)]
+  } else if path == get_pitr_config_path {
+    let response = PitrConfig::{ enabled: store.is_pitr_enabled(), }
     [encode_control_message(response)]
   } else {
     raise @wire.StatusError(

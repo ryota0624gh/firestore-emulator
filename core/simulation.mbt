@@ -708,6 +708,7 @@ fn decode_replay_baseline_state(
     rng_state: seed,
     initial_seed: seed,
     clock_millis: simulation_initial_clock_millis(),
+    pitr_enabled_at_millis: None,
     next_transaction_id: 0L,
     operation_log: [],
     replaying_operation_log: false,
@@ -1086,6 +1087,7 @@ fn reset_branch_for_replay(
         rng_state: seed,
         initial_seed: seed,
         clock_millis: simulation_initial_clock_millis(),
+        pitr_enabled_at_millis: None,
         next_transaction_id: 0L,
         operation_log: [],
         replaying_operation_log: false,
@@ -1128,6 +1130,10 @@ fn reset_branch_for_replay(
       decoded
     }
   }
+  state.pitr_enabled_at_millis = initial_pitr_enabled_at(
+    store.pitr_enabled,
+    simulation_initial_clock_millis(),
+  )
   match store.branches.get(branch) {
     Some(current) => state.rpc_lock = current.rpc_lock
     None => ()
