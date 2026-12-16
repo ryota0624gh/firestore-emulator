@@ -3,6 +3,7 @@ import {
   "ryota0624gh/firestore-emulator/emulator/branch_control",
   "ryota0624gh/firestore-emulator/emulator/rpc_dispatch",
   "ryota0624gh/firestore-emulator/emulator/fault_injection",
+  "ryota0624gh/firestore-emulator/emulator/fault",
   "ryota0624gh/firestore-emulator/emulator/listen",
   "ryota0624gh/firestore-emulator/emulator/seed",
   "ryota0624gh/firestore-emulator/emulator/simulation_state",

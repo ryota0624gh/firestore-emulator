@@ -27,6 +27,8 @@ pub fn copy_entries(Array[@simulation_types.OperationLogEntry]) -> Array[@simula
 
 pub fn decode_operation_log(Bytes) -> @simulation_types.OperationLog raise
 
+pub fn decode_operation_log_entry(Bytes) -> @simulation_types.OperationLogEntry raise
+
 pub fn decode_replay_baseline_state(Bytes, Int64, Int32, Array[@fault.FaultRule], String) -> @store_internal.BranchDocuments raise
 
 pub fn encode_canonical_simulation_document(@v1.Document) -> Bytes raise
@@ -42,6 +44,8 @@ pub fn encode_logical_simulation_timestamp(@buffer.Buffer, @protobuf.Timestamp?)
 pub fn encode_logical_simulation_value(@buffer.Buffer, @v1.Value) -> Unit
 
 pub fn encode_operation_log(@simulation_types.OperationLog) -> Bytes
+
+pub fn encode_operation_log_entry(@simulation_types.OperationLogEntry) -> Bytes
 
 pub fn encode_optional_document(@buffer.Buffer, @v1.Document?) -> Unit raise
 

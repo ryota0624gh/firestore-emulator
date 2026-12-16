@@ -253,7 +253,7 @@ fn encode_clock_value(value : Int64) -> Bytes {
 }
 
 ///|
-fn should_record_operation(path : String) -> Bool {
+pub fn should_record_operation(path : String) -> Bool {
   (!branch_control_path(path) || index_control_path(path)) &&
   path != get_operation_log_path &&
   path != replay_operation_log_path &&
@@ -514,6 +514,7 @@ async fn execute_simulation_payload(
     )
   }
   let mut after_commit_message : String? = None
+  let mut crash_after_commit = false
   let branch_fault_rule_count = store.branch(branch).fault_rules.length()
   if (store.fault_rules.length() > 0 || branch_fault_rule_count > 0) &&
     path.has_prefix("/google.firestore.v1.Firestore/") {
@@ -537,6 +538,7 @@ async fn execute_simulation_payload(
             raise fault_before_commit_error(rule.message)
           FaultAction::FailAfterCommit =>
             after_commit_message = Some(rule.message)
+          FaultAction::CrashAfterCommit => crash_after_commit = true
           FaultAction::VirtualDelay => ()
         }
       }
@@ -544,6 +546,9 @@ async fn execute_simulation_payload(
     }
   }
   let responses = dispatch_document_rpc_async(store, branch, path, payload, now)
+  if crash_after_commit {
+    raise FaultCrashAfterCommit
+  }
   match after_commit_message {
     Some(message) => raise fault_after_commit_error(message)
     None => ()
@@ -561,6 +566,7 @@ async fn execute_simulation_rpc_unlocked(
   let mut status = 0
   let mut error_message = ""
   let responses = execute_simulation_payload(store, branch, path, payload) catch {
+    FaultCrashAfterCommit => raise FaultCrashAfterCommit
     FaultDisconnect => {
       status = fault_disconnect_status
       error_message = "injected connection disconnect"
@@ -639,11 +645,10 @@ pub async fn execute_simulation_rpc_async(
     for lock in locks {
       lock.acquire()
     }
-    let outcome = execute_simulation_rpc_unlocked(store, branch, path, payload)
-    for lock in locks {
+    defer (for lock in locks {
       lock.release()
-    }
-    return outcome
+    })
+    return execute_simulation_rpc_unlocked(store, branch, path, payload)
   }
   let lock = store.branch(branch).rpc_lock
   lock.acquire()

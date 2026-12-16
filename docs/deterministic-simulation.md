@@ -20,16 +20,26 @@ are 20-character alphanumeric IDs drawn from that seeded generator.
 
 ## Operation log recording
 
-Mutating Firestore RPCs, branch-scoped index-admin RPCs, and virtual-clock
-advances are recorded per branch in a length-prefixed `FSELOG03` operation
-log. BranchControl lifecycle, production-profile, and PITR operations are
-control-plane operations and are not recorded in that per-branch log;
-replay/restart fidelity for PITR transitions is follow-up issue #72. Branch
-RPC execution is serialized so the log order is the state mutation order even
-when query encoding yields inside the worker event loop; independent branches
-can still interleave. Internal debug unary paths `GetOperationLog`,
-`ReplayOperationLog`, and `GetBranchState` expose recording, replay, and a
-deterministic state fingerprint as opaque binary payloads.
+Unary Firestore RPCs (including reads, because they advance virtual time and
+fault randomness), normalized Write-stream messages, branch-scoped index-admin
+RPCs, and virtual-clock advances are recorded per branch in a length-prefixed
+`FSELOG03` operation log. Listen streams are worker-local notification
+subscriptions and are not journaled. BranchControl lifecycle, production-profile, and
+PITR operations are control-plane operations and are not recorded in that
+per-branch log; replay/restart fidelity for PITR transitions is follow-up
+issue #72. Branch RPC execution is serialized so the log order is the state
+mutation order even when query encoding yields inside the worker event loop;
+independent branches can still interleave. Internal debug unary paths
+`GetOperationLog`, `ReplayOperationLog`, and `GetBranchState` expose recording,
+replay, and a deterministic state fingerprint as opaque binary payloads.
+
+While the router lives it also shadows each non-main branch journal. Worker
+IPC emits the executed operation entry before the corresponding response, and
+the router appends it before forwarding that response. This router-side shadow
+journal is the input used for automatic worker-restart recovery described in
+[Branch control API](branch-control-api.md). It is authoritative only for
+operations whose outcome frame entered the router; operations lost before that
+boundary are not replayed even if they committed in the crashed worker.
 
 ## Baseline binding and fingerprints
 
@@ -58,9 +68,11 @@ re-imported baseline fingerprint matches), send the saved `FSELOG03` bytes to
 `ReplayOperationLog` on the same non-main branch, then compare `GetBranchState`.
 State fingerprints canonicalize document map ordering recursively, so seed
 export/import does not make fingerprints depend on protobuf map insertion
-order. Mutable-parent logs carry the worker-state snapshot needed for replay,
-but restoring BranchControl registry metadata across a router restart remains
-control-plane follow-up work. Replaying `main` itself remains out of scope.
+order. Mutable-parent logs carry the worker-state snapshot needed for replay.
+Router-owned shadow journals use those snapshots to recover children after a
+worker restart without depending on later parent writes, but restoring
+BranchControl registry metadata across a router restart remains control-plane
+follow-up work. Replaying `main` itself remains out of scope.
 Exact restart fingerprint equality is specified for file/imported seed
 baselines; arbitrary pre-freeze SDK writes may have equivalent logical document
 contents after export/import, but export cannot preserve their server

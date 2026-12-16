@@ -18,7 +18,14 @@ pub(all) enum FaultAction {
   Disconnect
   FailBeforeCommit
   FailAfterCommit
+  CrashAfterCommit
 }
+
+///|
+/// Internal control flow for the crashAfterCommit fault action. Worker IPC
+/// translates this into process termination before any response or journal
+/// frame is emitted, reproducing a commit whose outcome never reached the router.
+pub(all) suberror FaultCrashAfterCommit
 
 ///|
 #derive(Eq, Debug)
@@ -135,6 +142,8 @@ pub fn parse_fault_action(value : String) -> FaultAction raise {
     FailBeforeCommit
   } else if value == "failAfterCommit" {
     FailAfterCommit
+  } else if value == "crashAfterCommit" {
+    CrashAfterCommit
   } else {
     raise fault_scenario_error("unknown action: \{value}")
   }
@@ -159,12 +168,16 @@ pub fn validate_fault_rule(rule : FaultRule) -> Unit raise {
   if rule.action is VirtualDelay && rule.delay_millis <= 0 {
     raise fault_scenario_error("virtualDelay requires delayMs > 0")
   }
-  if (rule.action is FailBeforeCommit || rule.action is FailAfterCommit) &&
+  if (
+      rule.action is FailBeforeCommit ||
+      rule.action is FailAfterCommit ||
+      rule.action is CrashAfterCommit
+    ) &&
     !fault_wildcard(rule.rpc) &&
     rule.rpc != "Commit" &&
     rule.rpc != commit_path {
     raise fault_scenario_error(
-      "failBeforeCommit/failAfterCommit rules must target Commit",
+      "failBeforeCommit/failAfterCommit/crashAfterCommit rules must target Commit",
     )
   }
 }
@@ -360,7 +373,11 @@ pub fn fault_target_matches(
   if !fault_rpc_matches(rule.rpc, context) {
     return false
   }
-  if (rule.action is FailBeforeCommit || rule.action is FailAfterCommit) &&
+  if (
+      rule.action is FailBeforeCommit ||
+      rule.action is FailAfterCommit ||
+      rule.action is CrashAfterCommit
+    ) &&
     context.rpc_path != commit_path {
     return false
   }

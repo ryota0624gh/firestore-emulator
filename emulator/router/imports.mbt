@@ -63,6 +63,9 @@ using @store {
 }
 
 ///|
+using @fault {type FaultCrashAfterCommit}
+
+///|
 using @simulation {
   advance_virtual_clock_path,
   debug_echo_path,
@@ -72,10 +75,16 @@ using @simulation {
   get_operation_log_path,
   replay_main_baseline_path,
   replay_operation_log_path,
+  should_record_operation,
 }
 
 ///|
-using @simulation_state {decode_operation_log, encode_operation_log}
+using @simulation_state {
+  decode_operation_log,
+  decode_operation_log_entry,
+  encode_operation_log,
+  encode_operation_log_entry,
+}
 
 ///|
 using @seed {export_main_path, load_seed_import_file}

@@ -382,6 +382,7 @@ pub fn DocumentStore::create_branch_with_fault_rules(Self, String, String, Int64
 pub fn DocumentStore::create_document(Self, String, @v1.CreateDocumentRequest, Int64) -> @v1.Document raise
 pub fn DocumentStore::create_index(Self, String, @control_wire.CreateIndexRequest) -> @control_wire.CompositeIndex raise
 pub fn DocumentStore::delete_branch(Self, String) -> Unit raise
+pub fn DocumentStore::delete_branch_allow_missing(Self, String) -> Unit raise
 pub fn DocumentStore::delete_document(Self, String, @v1.DeleteDocumentRequest, Int64) -> Unit raise
 pub fn DocumentStore::delete_index(Self, String, @control_wire.DeleteIndexRequest) -> Unit raise
 pub fn DocumentStore::get_document(Self, String, @v1.GetDocumentRequest) -> @v1.Document raise

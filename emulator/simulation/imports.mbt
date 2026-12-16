@@ -53,6 +53,7 @@ using @simulation_types {
 ///|
 using @fault {
   type FaultAction,
+  type FaultCrashAfterCommit,
   type FaultDisconnect,
   fault_after_commit_error,
   fault_before_commit_error,

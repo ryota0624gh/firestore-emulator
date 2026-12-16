@@ -35,6 +35,8 @@ pub async fn replay_operation_log(@store.DocumentStore, @simulation_types.Operat
 
 pub let replay_operation_log_path : String
 
+pub fn should_record_operation(String) -> Bool
+
 // Errors
 
 // Types and methods

@@ -408,6 +408,20 @@ pub fn DocumentStore::delete_branch(
 }
 
 ///|
+/// Delete worker-local branch state when present. Router-owned DeleteBranch is
+/// retried after uncertain worker IPC outcomes, so worker deletion must be
+/// idempotent even though external existence is controlled by the router.
+pub fn DocumentStore::delete_branch_allow_missing(
+  self : DocumentStore,
+  branch : String,
+) -> Unit raise {
+  validate_branch_id(branch)
+  require_argument(branch != "main", "main is reserved and cannot be deleted")
+  self.branches.remove(branch)
+  self.remove_branch_transactions(branch)
+}
+
+///|
 /// Replace a branch with a fresh snapshot of its recorded parent. Transactions
 /// in the discarded branch state are no longer valid.
 pub fn DocumentStore::reset_branch(
@@ -449,6 +463,10 @@ pub fn DocumentStore::reset_branch_with_fault_rules_allow_missing(
   validate_branch_id(parent_branch)
   require_argument(branch != "main", "main is reserved and cannot be reset")
   let parent_state = self.branch(parent_branch)
+  // Router recovery can install the first branch on a fresh worker without any
+  // prior lazy branch access. Existence of any non-main branch is still the
+  // freeze boundary for worker-local main state.
+  self.main_frozen = true
   self.branches[branch] = copy_baseline_from_parent(
     branch,
     parent_branch,

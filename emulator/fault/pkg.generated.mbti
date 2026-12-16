@@ -43,6 +43,8 @@ pub fn validate_fault_rule(FaultRule) -> Unit raise
 pub fn write_fault_document_name(@v1.Write) -> String
 
 // Errors
+pub(all) suberror FaultCrashAfterCommit
+
 pub(all) suberror FaultDisconnect
 
 // Types and methods
@@ -55,6 +57,7 @@ pub(all) enum FaultAction {
   Disconnect
   FailBeforeCommit
   FailAfterCommit
+  CrashAfterCommit
 }
 
 pub(all) struct FaultRequestContext {

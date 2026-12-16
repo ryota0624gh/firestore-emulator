@@ -378,15 +378,32 @@ pub fn encode_operation_log(log : OperationLog) -> Bytes {
   sim_write_len_bytes(buf, log.baseline_snapshot)
   buf.write_int_be(log.entries.length())
   for entry in log.entries {
-    sim_write_len_string(buf, entry.path)
-    sim_write_len_bytes(buf, entry.payload)
-    buf.write_int_be(entry.status)
-    sim_write_len_string(buf, entry.message)
-    buf.write_int_be(entry.responses.length())
-    for response in entry.responses {
-      sim_write_len_bytes(buf, response)
-    }
+    write_operation_log_entry(buf, entry)
   }
+  buf.to_bytes()
+}
+
+///|
+fn write_operation_log_entry(
+  buf : @buffer.Buffer,
+  entry : OperationLogEntry,
+) -> Unit {
+  sim_write_len_string(buf, entry.path)
+  sim_write_len_bytes(buf, entry.payload)
+  buf.write_int_be(entry.status)
+  sim_write_len_string(buf, entry.message)
+  buf.write_int_be(entry.responses.length())
+  for response in entry.responses {
+    sim_write_len_bytes(buf, response)
+  }
+}
+
+///|
+/// Serialize one executed operation for router/worker IPC. The field layout is
+/// the entry layout used by FSELOG03, without the log-level baseline header.
+pub fn encode_operation_log_entry(entry : OperationLogEntry) -> Bytes {
+  let buf = @buffer.Buffer()
+  write_operation_log_entry(buf, entry)
   buf.to_bytes()
 }
 
@@ -600,6 +617,34 @@ pub fn decode_replay_baseline_state(
 }
 
 ///|
+fn read_operation_log_entry(
+  reader : OperationLogReader,
+) -> OperationLogEntry raise {
+  let path = reader.read_len_string()
+  let payload = reader.read_len_bytes()
+  let status = reader.read_int()
+  let message = reader.read_len_string()
+  let response_count = reader.read_int()
+  require_argument(response_count >= 0, "negative operation log response count")
+  let responses : Array[Bytes] = []
+  for _ in 0..<response_count {
+    responses.push(reader.read_len_bytes())
+  }
+  OperationLogEntry::{ path, payload, status, message, responses, }
+}
+
+///|
+pub fn decode_operation_log_entry(data : Bytes) -> OperationLogEntry raise {
+  let reader = OperationLogReader::{ data, offset: 0, }
+  let entry = read_operation_log_entry(reader)
+  require_argument(
+    reader.offset == data.length(),
+    "trailing bytes in operation log entry",
+  )
+  entry
+}
+
+///|
 pub fn decode_operation_log(data : Bytes) -> OperationLog raise {
   let reader = OperationLogReader::{ data, offset: 0, }
   let magic = reader.read_exact(8)
@@ -630,26 +675,7 @@ pub fn decode_operation_log(data : Bytes) -> OperationLog raise {
   require_argument(entry_count >= 0, "negative operation log entry count")
   let entries : Array[OperationLogEntry] = []
   for _ in 0..<entry_count {
-    let path = reader.read_len_string()
-    let payload = reader.read_len_bytes()
-    let status = reader.read_int()
-    let message = reader.read_len_string()
-    let response_count = reader.read_int()
-    require_argument(
-      response_count >= 0,
-      "negative operation log response count",
-    )
-    let responses : Array[Bytes] = []
-    for _ in 0..<response_count {
-      responses.push(reader.read_len_bytes())
-    }
-    entries.push(OperationLogEntry::{
-      path,
-      payload,
-      status,
-      message,
-      responses,
-    })
+    entries.push(read_operation_log_entry(reader))
   }
   require_argument(
     reader.offset == data.length(),
