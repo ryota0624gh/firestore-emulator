@@ -174,11 +174,12 @@ test "transaction snapshot stays stable while an overlapping write causes abort"
 ///|
 test "read-only transaction reads the requested read time and rollback closes it" {
   let store = DocumentStore::new()
+  let base = simulation_initial_clock_millis()
   ignore(
     store.create_document(
       "branch-a",
       core003_create_request("alice", core003_document("")),
-      1000L,
+      base + 1000L,
     ),
   )
   ignore(
@@ -193,14 +194,14 @@ test "read-only transaction reads the requested read time and rollback closes it
         request.document = Some(input)
         request
       },
-      2000L,
+      base + 2000L,
     ),
   )
 
   let transaction = store.begin_transaction(
     "branch-a",
-    core005_begin_read_only(timestamp_from_unix_millis(1500L)),
-    3000L,
+    core005_begin_read_only(timestamp_from_unix_millis(base + 1500L)),
+    base + 3000L,
   )
   let snapshot = store.get_document(
     "branch-a",
@@ -210,7 +211,7 @@ test "read-only transaction reads the requested read time and rollback closes it
 
   let direct_read_time = core003_get_request(core003_alice())
   direct_read_time.consistency_selector = @firestore.GetDocumentRequest_ConsistencySelector::ReadTime(
-    timestamp_from_unix_millis(2500L),
+    timestamp_from_unix_millis(base + 2500L),
   )
   let current_at_read_time = store.get_document("branch-a", direct_read_time)
   assert_eq(current_at_read_time.fields["score"], integer_value(2))

@@ -231,6 +231,19 @@ SDK writes may have equivalent logical document contents after export/import,
 but export cannot preserve their server timestamps and revision metadata.
 Mutable non-main parent snapshots are tracked separately in issue #43.
 
+`read_time` validation follows the Firestore disabled-PITR behavior because the
+emulator does not expose database PITR configuration yet: timestamps must be
+microsecond-aligned, not in the branch virtual clock's future, and within the
+past hour. Whole-minute timestamps older than one hour are rejected rather than
+using the optional seven-day PITR window; PITR configuration is follow-up
+issue #54. MVCC history is compacted to that retention window while preserving
+the boundary snapshot needed at the oldest valid read time. Stored document
+values are immutable, so branch, MVCC, and
+transaction snapshots share them structurally instead of deep-copying document
+contents. Closed transaction metadata is removed immediately, and at most 128
+abandoned active transactions are retained per branch; the oldest excess
+transaction is invalidated deterministically.
+
 ## Production strict profile
 
 Firestore behavior is controlled by the runtime production profile. The
