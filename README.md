@@ -149,10 +149,10 @@ The emulator exposes an emulator-local unary gRPC service,
 It supports explicit create (parent branch, fixed seed, pre-registered
 fault-rule metadata, idle TTL), delete, reset (re-fork from the recorded
 parent), list, runtime branch strict-mode configuration, production-profile
-configuration, and branch-scoped composite-index administration. In branch
-strict mode, non-main branches that were not explicitly created are rejected
-with NOT_FOUND, which makes branch ID typos fail immediately. Idle branches
-with a positive TTL are discarded automatically.
+configuration, branch-scoped composite-index administration, and branch-scoped
+TTL policy administration. In branch strict mode, non-main branches that were
+not explicitly created are rejected with NOT_FOUND, which makes branch ID typos
+fail immediately. Idle branches with a positive TTL are discarded automatically.
 
 `CreateIndex`, `DeleteIndex`, and `ListIndexes` differ from the lifecycle
 RPCs: they are proxied to the branch selected by the `x-emulator-branch`
@@ -171,6 +171,19 @@ starts a fresh deterministic five-second build on the child branch clock. This
 avoids depending on unrelated parent-clock advances during replay. Main
 accepts index writes only before it is frozen;
 those writes are replicated to every worker like main seed writes.
+
+`SetTtlPolicy`, `DeleteTtlPolicy`, `GetTtlPolicy`, and `ListTtlPolicies` are
+branch-scoped like index administration. A policy names a terminal collection
+ID and one Firestore field path, including nested paths such as
+`metadata.expiresAt`. This models Firestore collection-group TTL behavior: all
+documents whose terminal collection ID matches the policy use that field. One
+policy is active per collection ID, so setting the same collection replaces the
+previous field atomically in operation order. Set and delete consume one
+millisecond of the branch virtual clock, are copied with branch baselines,
+restored by branch reset, encoded in state and baseline fingerprints, and are
+recorded in branch operation logs for deterministic replay. Main accepts TTL
+policy writes only before it is frozen; those writes are replicated to every
+worker like main seed writes.
 
 For strict-query matching, the normalized field order is equality-like fields
 (`==`, `IN`, `IS_NAN`, and `IS_NULL`) in lexical order, then the
@@ -277,9 +290,9 @@ name as the branch ID is the reproduction key. An explicitly created branch can
 override that initial seed through BranchControl. Auto-generated document IDs
 are 20-character alphanumeric IDs drawn from that seeded generator.
 
-Mutating Firestore RPCs, branch-scoped index-admin RPCs, and virtual-clock
-advances are recorded per branch in a length-prefixed `FSELOG03` operation
-log. BranchControl lifecycle and profile operations are control-plane
+Mutating Firestore RPCs, branch-scoped index-admin and TTL-policy RPCs, and
+virtual-clock advances are recorded per branch in a length-prefixed `FSELOG03`
+operation log. BranchControl lifecycle and profile operations are control-plane
 operations and are not recorded in that per-branch log. Branch RPC execution
 is serialized so the log order is the state mutation order even when query
 encoding yields inside the worker event loop; independent branches can still
@@ -289,16 +302,18 @@ expose recording, replay, and a deterministic state fingerprint as opaque
 binary payloads.
 
 `FSELOG03` binds the operation sequence to a baseline kind and a versioned
-baseline fingerprint. A `main` baseline uses the canonical `FSEBASE01`
+baseline fingerprint. A `main` baseline uses the canonical `FSEBASE02`
 fingerprint: document names, Firestore field values, server timestamps,
-revision history, auto-ID state, and composite-index state in sorted order. It
-is validated against the current frozen `main` state and is not embedded in
-the log. A mutable-parent baseline embeds the exact explicit-create/reset-time
-parent snapshot as `FSEBRB02`; its `v1e` fingerprint is a digest of those exact
-snapshot bytes. Replay decodes that snapshot, validates its fingerprint, and
-therefore does not observe later parent writes. The snapshot preserves protobuf
-map insertion order so replayed read responses remain byte-identical, while
-state fingerprints continue to compare logical map contents canonically.
+revision history, auto-ID state, composite-index state, and TTL policies in
+sorted order. It is validated against the current frozen `main` state and is
+not embedded in the log. A mutable-parent baseline embeds the exact
+explicit-create/reset-time parent snapshot as `FSEBRB03`; its `v1e`
+fingerprint is a digest of those exact snapshot bytes. Legacy `FSEBRB02`
+snapshots remain decodable as snapshots without TTL policies. Replay decodes
+that snapshot, validates its fingerprint, and therefore does not observe later
+parent writes. The snapshot preserves protobuf map insertion order so replayed
+read responses remain byte-identical, while state fingerprints continue to
+compare logical map contents canonically.
 `ReplayOperationLog` rejects a log with `INVALID_ARGUMENT` when the required
 and actual baseline fingerprints do not match, when a mutable-parent snapshot
 is missing, or when an invalid main baseline embeds a snapshot. Legacy
@@ -318,8 +333,9 @@ Exact restart fingerprint equality is specified for file/imported seed
 baselines; arbitrary pre-freeze SDK writes may have equivalent logical document
 contents after export/import, but export cannot preserve their server
 timestamps and revision metadata. The official export format likewise cannot
-carry emulator-local composite-index definitions created on mutable main;
-preserving those across export/import is follow-up issue #63.
+carry emulator-local composite-index definitions or TTL policies created on
+mutable main; preserving those across export/import is follow-up issue #63 for
+indexes and issue #67 for TTL policies.
 
 `read_time` validation follows the Firestore disabled-PITR behavior because the
 emulator does not expose database PITR configuration yet: timestamps must be
@@ -368,10 +384,13 @@ In `strict` profile:
   succeeds once five virtual seconds have elapsed. The exact-shape rule is an
   intentional emulator-local simplification, not a complete reproduction of
   Firestore index-plan coverage;
-- TTL deletion is delayed instead of immediate. The emulator-local convention
-  is a top-level `ttl` timestamp field; expired documents are removed only
-  after the documented 24 hour production upper bound has elapsed on the
-  branch virtual clock.
+- TTL deletion is delayed instead of immediate. Documents are eligible only
+  when their terminal collection ID has an explicit branch-scoped TTL policy
+  and the configured timestamp field is present. Expired documents are removed
+  only after the documented 24 hour production upper bound has elapsed on the
+  branch virtual clock. The 24 hour upper bound is retained as the
+  deterministic emulator-local delay profile rather than adding a shorter
+  approximate scheduler profile.
 
 Both profile switching and enforcement are deterministic. Composite-index
 build state is branch-scoped and copied with branch baselines. The production

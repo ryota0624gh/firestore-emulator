@@ -24,6 +24,29 @@ fn strict001_timestamp_value(millis : Int64) -> @firestore.Value {
 }
 
 ///|
+fn strict001_create_request(
+  collection_id : String,
+  document_id : String,
+  document : @firestore.Document,
+) -> @firestore.CreateDocumentRequest {
+  let request = core003_create_request(document_id, document)
+  request.collection_id = collection_id
+  request
+}
+
+///|
+fn strict001_nested_ttl_document(
+  field_name : String,
+  expiration_millis : Int64,
+) -> @firestore.Document {
+  let document = core003_document("")
+  let metadata : Map[String, @firestore.Value] = Map([])
+  metadata[field_name] = strict001_timestamp_value(expiration_millis)
+  document.fields["metadata"] = map_value(metadata)
+  document
+}
+
+///|
 fn strict001_score_update(
   name : String,
   score : Int64,
@@ -349,6 +372,12 @@ async test "strict composite query requires an explicit index and deterministic 
 ///|
 test "strict profile delays TTL deletion deterministically" {
   let strict = strict001_strict_store()
+  ignore(
+    strict.set_ttl_policy("branch-a", TtlPolicy::{
+      collection_id: "users",
+      field_path: "ttl",
+    }),
+  )
   let document = core003_document("")
   document.fields["ttl"] = strict001_timestamp_value(1000L)
   ignore(
@@ -386,6 +415,355 @@ test "strict profile delays TTL deletion deterministically" {
     1000L + strict_ttl_delete_delay_millis,
   )
   ignore(compat.get_document("branch-a", core003_get_request(name)))
+}
+
+///|
+test "TTL policy cleans only the configured collection field" {
+  let strict = strict001_strict_store()
+  ignore(
+    strict.set_ttl_policy("branch-ttl-fields", TtlPolicy::{
+      collection_id: "users",
+      field_path: "metadata.expiresAt",
+    }),
+  )
+  ignore(
+    strict.create_document(
+      "branch-ttl-fields",
+      strict001_create_request(
+        "users",
+        "configured",
+        strict001_nested_ttl_document("expiresAt", 1000L),
+      ),
+      1000L,
+    ),
+  )
+  let legacy = core003_document("")
+  legacy.fields["ttl"] = strict001_timestamp_value(1000L)
+  ignore(
+    strict.create_document(
+      "branch-ttl-fields",
+      strict001_create_request("users", "legacy-only", legacy),
+      1001L,
+    ),
+  )
+  ignore(
+    strict.create_document(
+      "branch-ttl-fields",
+      strict001_create_request(
+        "orders",
+        "other-collection",
+        strict001_nested_ttl_document("expiresAt", 1000L),
+      ),
+      1002L,
+    ),
+  )
+  strict.cleanup_strict_ttl_documents(
+    "branch-ttl-fields",
+    1000L + strict_ttl_delete_delay_millis,
+  )
+  expect_status_error(
+    () => {
+      ignore(
+        strict.get_document(
+          "branch-ttl-fields",
+          core003_get_request(core003_parent() + "/users/configured"),
+        ),
+      )
+    },
+    @moonrpc.Status::NotFound,
+  )
+  ignore(
+    strict.get_document(
+      "branch-ttl-fields",
+      core003_get_request(core003_parent() + "/users/legacy-only"),
+    ),
+  )
+  ignore(
+    strict.get_document(
+      "branch-ttl-fields",
+      core003_get_request(core003_parent() + "/orders/other-collection"),
+    ),
+  )
+}
+
+///|
+test "TTL policy replacement and delete control cleanup eligibility" {
+  let strict = strict001_strict_store()
+  ignore(
+    strict.set_ttl_policy("branch-ttl-change", TtlPolicy::{
+      collection_id: "users",
+      field_path: "first",
+    }),
+  )
+  let first_only = core003_document("")
+  first_only.fields["first"] = strict001_timestamp_value(1000L)
+  let second_only = core003_document("")
+  second_only.fields["second"] = strict001_timestamp_value(1000L)
+  ignore(
+    strict.create_document(
+      "branch-ttl-change",
+      strict001_create_request("users", "first-only", first_only),
+      1000L,
+    ),
+  )
+  ignore(
+    strict.create_document(
+      "branch-ttl-change",
+      strict001_create_request("users", "second-only", second_only),
+      1001L,
+    ),
+  )
+  ignore(
+    strict.set_ttl_policy("branch-ttl-change", TtlPolicy::{
+      collection_id: "users",
+      field_path: "second",
+    }),
+  )
+  strict.cleanup_strict_ttl_documents(
+    "branch-ttl-change",
+    1000L + strict_ttl_delete_delay_millis,
+  )
+  ignore(
+    strict.get_document(
+      "branch-ttl-change",
+      core003_get_request(core003_parent() + "/users/first-only"),
+    ),
+  )
+  expect_status_error(
+    () => {
+      ignore(
+        strict.get_document(
+          "branch-ttl-change",
+          core003_get_request(core003_parent() + "/users/second-only"),
+        ),
+      )
+    },
+    @moonrpc.Status::NotFound,
+  )
+
+  strict.delete_ttl_policy("branch-ttl-change", TtlPolicyKey::{
+    collection_id: "users",
+  })
+  strict.cleanup_strict_ttl_documents(
+    "branch-ttl-change",
+    1000L + strict_ttl_delete_delay_millis + 1000L,
+  )
+  ignore(
+    strict.get_document(
+      "branch-ttl-change",
+      core003_get_request(core003_parent() + "/users/first-only"),
+    ),
+  )
+}
+
+///|
+test "branch reset restores parent TTL policies deterministically" {
+  let store = strict001_strict_store()
+  let parent_policy = TtlPolicy::{
+    collection_id: "users",
+    field_path: "metadata.expiresAt",
+  }
+  ignore(store.set_ttl_policy("parent", parent_policy))
+  store.create_branch("child", "parent", 0L)
+  assert_eq(
+    store.get_ttl_policy("child", TtlPolicyKey::{ collection_id: "users", }),
+    parent_policy,
+  )
+  ignore(
+    store.set_ttl_policy("child", TtlPolicy::{
+      collection_id: "users",
+      field_path: "other",
+    }),
+  )
+  store.reset_branch("child", "parent", 0L)
+  assert_eq(
+    store.get_ttl_policy("child", TtlPolicyKey::{ collection_id: "users", }),
+    parent_policy,
+  )
+}
+
+///|
+test "main TTL policy baseline is inherited and fingerprinted" {
+  let store = strict001_strict_store()
+  let policy = TtlPolicy::{
+    collection_id: "users",
+    field_path: "metadata.expiresAt",
+  }
+  ignore(store.set_ttl_policy("main", policy))
+  store.create_branch("child-of-main", "main", 0L)
+  assert_eq(
+    store.get_ttl_policy("child-of-main", TtlPolicyKey::{
+      collection_id: "users",
+    }),
+    policy,
+  )
+  assert_eq(
+    store.operation_log("child-of-main").baseline_fingerprint,
+    store.main_baseline_fingerprint(),
+  )
+  let without_policy = strict001_strict_store()
+  assert_true(
+    store.main_baseline_fingerprint() !=
+    without_policy.main_baseline_fingerprint(),
+  )
+}
+
+///|
+async test "TTL policy operation log replay reproduces cleanup state" {
+  let store = strict001_strict_store()
+  let branch = "strict001-ttl-replay"
+  let first_policy = TtlPolicy::{
+    collection_id: "users",
+    field_path: "expire_a",
+  }
+  let set_policy = execute_simulation_rpc_async(
+    store,
+    branch,
+    set_ttl_policy_path,
+    encode_control_message(first_policy),
+  )
+  assert_eq(set_policy.status, 0)
+  let expiration = simulation_initial_clock_millis()
+  let first_document = core003_document("")
+  first_document.fields["expire_a"] = strict001_timestamp_value(expiration)
+  let second_document = core003_document("")
+  second_document.fields["expire_b"] = strict001_timestamp_value(expiration)
+  let first_create = execute_simulation_rpc_async(
+    store,
+    branch,
+    create_document_path,
+    core003_smoke_encode(
+      core003_create_request("ttl-replay-first", first_document),
+    ),
+  )
+  assert_eq(first_create.status, 0)
+  let second_create = execute_simulation_rpc_async(
+    store,
+    branch,
+    create_document_path,
+    core003_smoke_encode(
+      core003_create_request("ttl-replay-second", second_document),
+    ),
+  )
+  assert_eq(second_create.status, 0)
+  let half_delay = strict_ttl_delete_delay_millis / 2L
+  let first_advance = execute_simulation_rpc_async(
+    store,
+    branch,
+    advance_virtual_clock_path,
+    sim001_clock_payload(half_delay),
+  )
+  assert_eq(first_advance.status, 0)
+  ignore(
+    store.get_document(
+      branch,
+      core003_get_request(core003_parent() + "/users/ttl-replay-first"),
+    ),
+  )
+  ignore(
+    store.get_document(
+      branch,
+      core003_get_request(core003_parent() + "/users/ttl-replay-second"),
+    ),
+  )
+
+  let replacement_policy = TtlPolicy::{
+    collection_id: "users",
+    field_path: "expire_b",
+  }
+  let replace_policy = execute_simulation_rpc_async(
+    store,
+    branch,
+    set_ttl_policy_path,
+    encode_control_message(replacement_policy),
+  )
+  assert_eq(replace_policy.status, 0)
+  let second_advance = execute_simulation_rpc_async(
+    store,
+    branch,
+    advance_virtual_clock_path,
+    sim001_clock_payload(half_delay),
+  )
+  assert_eq(second_advance.status, 0)
+  ignore(
+    store.get_document(
+      branch,
+      core003_get_request(core003_parent() + "/users/ttl-replay-first"),
+    ),
+  )
+  expect_status_error(
+    () => {
+      ignore(
+        store.get_document(
+          branch,
+          core003_get_request(core003_parent() + "/users/ttl-replay-second"),
+        ),
+      )
+    },
+    @moonrpc.Status::NotFound,
+  )
+
+  let state_before = store.encode_branch_state(branch)
+  let log = store.operation_log(branch)
+  let decoded = decode_operation_log(encode_operation_log(log))
+  assert_eq(decoded, log)
+  let replay_store = strict001_strict_store()
+  let replayed = replay_store.replay_operation_log(decoded)
+  assert_eq(replayed, decoded.entries)
+  assert_eq(replay_store.encode_branch_state(branch), state_before)
+}
+
+///|
+async test "mutable parent replay baseline preserves inherited TTL policies" {
+  let store = strict001_strict_store()
+  let parent = "strict001-ttl-parent"
+  let child = "strict001-ttl-child"
+  ignore(
+    store.set_ttl_policy(parent, TtlPolicy::{
+      collection_id: "users",
+      field_path: "expire_at",
+    }),
+  )
+  let document = core003_document("")
+  document.fields["expire_at"] = strict001_timestamp_value(
+    simulation_initial_clock_millis(),
+  )
+  ignore(
+    store.create_document(
+      parent,
+      core003_create_request("inherited-ttl", document),
+      simulation_initial_clock_millis(),
+    ),
+  )
+  store.create_branch(child, parent, 0L)
+  let advanced = execute_simulation_rpc_async(
+    store,
+    child,
+    advance_virtual_clock_path,
+    sim001_clock_payload(strict_ttl_delete_delay_millis),
+  )
+  assert_eq(advanced.status, 0)
+  expect_status_error(
+    () => {
+      ignore(
+        store.get_document(
+          child,
+          core003_get_request(core003_parent() + "/users/inherited-ttl"),
+        ),
+      )
+    },
+    @moonrpc.Status::NotFound,
+  )
+
+  let state_before = store.encode_branch_state(child)
+  let log = store.operation_log(child)
+  assert_eq(log.baseline_kind, OperationLogBaselineKind::MutableParent)
+  assert_true(log.baseline_snapshot.length() > 0)
+  let decoded = decode_operation_log(encode_operation_log(log))
+  let replay_store = strict001_strict_store()
+  let replayed = replay_store.replay_operation_log(decoded)
+  assert_eq(replayed, decoded.entries)
+  assert_eq(replay_store.encode_branch_state(child), state_before)
 }
 
 ///|
@@ -865,6 +1243,49 @@ test "index control wire roundtrip and delete validation" {
         name: created.name,
       })
     },
+    @moonrpc.Status::NotFound,
+  )
+}
+
+///|
+test "TTL policy control wire roundtrip and validation" {
+  let policy = TtlPolicy::{
+    collection_id: "users",
+    field_path: "metadata.expiresAt",
+  }
+  let decoded_policy : TtlPolicy = decode_control_message(
+    encode_control_message(policy),
+  )
+  assert_eq(decoded_policy, policy)
+  let key = TtlPolicyKey::{ collection_id: "users", }
+  let decoded_key : TtlPolicyKey = decode_control_message(
+    encode_control_message(key),
+  )
+  assert_eq(decoded_key, key)
+
+  let store = strict001_strict_store()
+  ignore(store.set_ttl_policy("branch-ttl-wire", policy))
+  let list = store.list_ttl_policies("branch-ttl-wire")
+  let decoded_list : TtlPolicyList = decode_control_message(
+    encode_control_message(list),
+  )
+  assert_eq(decoded_list, list)
+  assert_eq(list.policies.length(), 1)
+  assert_eq(store.get_ttl_policy("branch-ttl-wire", key), policy)
+  expect_status_error(
+    () => {
+      ignore(
+        store.set_ttl_policy("branch-ttl-wire", TtlPolicy::{
+          collection_id: "users",
+          field_path: "__name__",
+        }),
+      )
+    },
+    @moonrpc.Status::InvalidArgument,
+  )
+  store.delete_ttl_policy("branch-ttl-wire", key)
+  expect_status_error(
+    () => ignore(store.get_ttl_policy("branch-ttl-wire", key)),
     @moonrpc.Status::NotFound,
   )
 }

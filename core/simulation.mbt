@@ -313,12 +313,13 @@ fn encode_composite_index_state(
 ///|
 /// Canonical fingerprint of the frozen main seed baseline state inherited by
 /// non-main branches. It covers document contents and server timestamps,
-/// baseline revision history, auto-ID state, and composite-index state in
-/// sorted order. Differences in any replay-relevant baseline metadata therefore
-/// fail explicitly instead of replaying against a silently different baseline.
+/// baseline revision history, auto-ID state, composite-index state, and TTL
+/// policies in sorted order. Differences in any replay-relevant baseline
+/// metadata therefore fail explicitly instead of replaying against a silently
+/// different baseline.
 fn branch_baseline_fingerprint(state : BranchDocuments) -> String {
   let buf = @buffer.Buffer()
-  buf.write_bytesview(b"FSEBASE01"[:])
+  buf.write_bytesview(b"FSEBASE02"[:])
   buf.write_int64_be(state.next_auto_id)
   buf.write_int64_be(state.revision)
 
@@ -357,6 +358,13 @@ fn branch_baseline_fingerprint(state : BranchDocuments) -> String {
   buf.write_int_be(index_names.length())
   for name in index_names {
     encode_composite_index_state(buf, name, inherited_indexes[name])
+  }
+
+  let ttl_collections = sorted_string_keys(state.ttl_policies)
+  buf.write_int_be(ttl_collections.length())
+  for collection_id in ttl_collections {
+    sim_write_len_string(buf, collection_id)
+    sim_write_len_string(buf, state.ttl_policies[collection_id])
   }
 
   let encoded = buf.to_bytes()
@@ -417,13 +425,13 @@ fn write_replay_baseline_document(
 }
 
 ///|
-/// Serialize the exact logical document snapshot used as a mutable parent's
-/// branch baseline. Volatile branch execution state (clock, randomness,
-/// transactions, fault hit counters, and the operation log itself) is excluded
-/// because branch creation/reset reinitializes it.
+/// Serialize the exact logical document and branch configuration snapshot used
+/// as a mutable parent's branch baseline. Volatile branch execution state
+/// (clock, randomness, transactions, fault hit counters, and the operation log
+/// itself) is excluded because branch creation/reset reinitializes it.
 fn encode_replay_baseline_snapshot(state : BranchDocuments) -> Bytes raise {
   let buf = @buffer.Buffer()
-  buf.write_bytesview(b"FSEBRB02"[:])
+  buf.write_bytesview(b"FSEBRB03"[:])
   buf.write_int64_be(state.next_auto_id)
   buf.write_int64_be(state.revision)
 
@@ -462,6 +470,12 @@ fn encode_replay_baseline_snapshot(state : BranchDocuments) -> Bytes raise {
   buf.write_int_be(state.composite_indexes.length())
   for name, index in state.composite_indexes {
     encode_composite_index_state(buf, name, index)
+  }
+
+  buf.write_int_be(state.ttl_policies.length())
+  for collection_id, field_path in state.ttl_policies {
+    sim_write_len_string(buf, collection_id)
+    sim_write_len_string(buf, field_path)
   }
   buf.to_bytes()
 }
@@ -609,8 +623,9 @@ fn decode_replay_baseline_state(
   fingerprint : String,
 ) -> BranchDocuments raise {
   let reader = OperationLogReader::{ data, offset: 0, }
+  let magic = reader.read_exact(8)
   require_argument(
-    reader.read_exact(8) == b"FSEBRB02",
+    magic == b"FSEBRB02" || magic == b"FSEBRB03",
     "invalid replay baseline snapshot magic",
   )
   let next_auto_id = reader.read_int64()
@@ -693,6 +708,16 @@ fn decode_replay_baseline_state(
       ready_millis: reader.read_int64(),
     }
   }
+  let ttl_policies : Map[String, String] = Map([])
+  if magic == b"FSEBRB03" {
+    let ttl_count = read_replay_baseline_count(reader, "TTL policy")
+    for _ in 0..<ttl_count {
+      let collection_id = reader.read_len_string()
+      let field_path = reader.read_len_string()
+      validate_ttl_policy_definition(collection_id, field_path)
+      ttl_policies[collection_id] = field_path
+    }
+  }
   require_argument(
     reader.offset == data.length(),
     "trailing bytes in replay baseline snapshot",
@@ -714,6 +739,7 @@ fn decode_replay_baseline_state(
     fault_hits: fault_initial_hits(fault_rule_count),
     hot_write_times: Map([]),
     composite_indexes,
+    ttl_policies,
     rpc_lock: @async.Mutex::Mutex(),
     replay_baseline_kind: OperationLogBaselineKind::MutableParent,
     replay_baseline_fingerprint: fingerprint,
@@ -863,16 +889,16 @@ fn encode_optional_document(
 /// Serialize the replay-relevant branch state in a deterministic canonical
 /// order. This includes document contents, revision history, transaction
 /// snapshots and read/write metadata, the virtual clock, random generator
-/// state, hot-write rate state, and composite-index build state. Document map
-/// fields are sorted recursively so protobuf map insertion order does not
-/// affect the fingerprint.
+/// state, hot-write rate state, composite-index build state, and TTL policies.
+/// Document map fields are sorted recursively so protobuf map insertion order
+/// does not affect the fingerprint.
 pub fn DocumentStore::encode_branch_state(
   self : DocumentStore,
   branch : String,
 ) -> Bytes raise {
   let state = self.branch(branch)
   let buf = @buffer.Buffer()
-  buf.write_bytesview(b"FSESTATE05"[:])
+  buf.write_bytesview(b"FSESTATE06"[:])
   sim_write_len_string(buf, branch)
   buf.write_int64_be(state.clock_millis)
   buf.write_int64_be(state.rng_state)
@@ -901,6 +927,13 @@ pub fn DocumentStore::encode_branch_state(
   buf.write_int_be(index_names.length())
   for name in index_names {
     encode_composite_index_state(buf, name, state.composite_indexes[name])
+  }
+
+  let ttl_collections = sorted_string_keys(state.ttl_policies)
+  buf.write_int_be(ttl_collections.length())
+  for collection_id in ttl_collections {
+    sim_write_len_string(buf, collection_id)
+    sim_write_len_string(buf, state.ttl_policies[collection_id])
   }
 
   let document_names = sorted_string_keys(state.documents)
@@ -1030,7 +1063,11 @@ fn encode_clock_value(value : Int64) -> Bytes {
 
 ///|
 fn should_record_operation(path : String) -> Bool {
-  (!branch_control_path(path) || index_control_path(path)) &&
+  (
+    !branch_control_path(path) ||
+    index_control_path(path) ||
+    ttl_control_path(path)
+  ) &&
   path != get_operation_log_path &&
   path != replay_operation_log_path &&
   path != get_branch_state_path &&
@@ -1086,6 +1123,7 @@ fn reset_branch_for_replay(
           main_state.composite_indexes,
           simulation_initial_clock_millis(),
         ),
+        ttl_policies: main_state.ttl_policies,
         rpc_lock: @async.Mutex::Mutex(),
         replay_baseline_kind: log.baseline_kind,
         replay_baseline_fingerprint: log.baseline_fingerprint,

@@ -35,6 +35,7 @@ priv struct BranchDocuments {
   mut fault_hits : Array[Int64]
   mut hot_write_times : Map[String, Array[Int64]]
   mut composite_indexes : Map[String, CompositeIndexState]
+  mut ttl_policies : Map[String, String]
   mut rpc_lock : @async.Mutex
   mut replay_baseline_kind : OperationLogBaselineKind
   mut replay_baseline_fingerprint : String
@@ -138,6 +139,7 @@ fn DocumentStore::branch(
           fault_hits: fault_initial_hits(self.fault_rules.length()),
           hot_write_times: Map([]),
           composite_indexes: Map([]),
+          ttl_policies: Map([]),
           rpc_lock: @async.Mutex::Mutex(),
           replay_baseline_kind: OperationLogBaselineKind::Main,
           replay_baseline_fingerprint: "",
@@ -168,6 +170,7 @@ fn DocumentStore::branch(
             main_state.composite_indexes,
             simulation_initial_clock_millis(),
           ),
+          ttl_policies: main_state.ttl_policies,
           rpc_lock: @async.Mutex::Mutex(),
           replay_baseline_kind: OperationLogBaselineKind::Main,
           replay_baseline_fingerprint: "",
@@ -259,6 +262,15 @@ fn clone_composite_indexes(
 }
 
 ///|
+fn clone_ttl_policies(policies : Map[String, String]) -> Map[String, String] {
+  let cloned : Map[String, String] = Map([])
+  for collection_id, field_path in policies {
+    cloned[collection_id] = field_path
+  }
+  cloned
+}
+
+///|
 /// Copy index definitions into a newly created branch and start their
 /// deterministic build anew on that branch clock. Branch inheritance is an
 /// emulator-local copy operation rather than a production Firestore concept;
@@ -300,6 +312,7 @@ fn clone_branch(state : BranchDocuments) -> BranchDocuments {
     fault_hits: state.fault_hits.copy(),
     hot_write_times: clone_hot_write_times(state.hot_write_times),
     composite_indexes: clone_composite_indexes(state.composite_indexes),
+    ttl_policies: clone_ttl_policies(state.ttl_policies),
     rpc_lock: @async.Mutex::Mutex(),
     replay_baseline_kind: state.replay_baseline_kind,
     replay_baseline_fingerprint: state.replay_baseline_fingerprint,
@@ -351,6 +364,7 @@ fn materialize_copy_on_write(state : BranchDocuments) -> Unit {
     state.history = clone_history(state.history)
     state.hot_write_times = clone_hot_write_times(state.hot_write_times)
     state.composite_indexes = clone_composite_indexes(state.composite_indexes)
+    state.ttl_policies = clone_ttl_policies(state.ttl_policies)
     state.copy_on_write = false
   }
 }
@@ -526,8 +540,21 @@ fn timestamp_unix_millis(timestamp : @wellknown.Timestamp) -> Int64 {
 }
 
 ///|
-fn strict_ttl_expiration_millis(document : @firestore.Document) -> Int64? {
-  match document.fields.get("ttl") {
+fn document_collection_id(name : String) -> String? {
+  let parts = split_resource_name(name)
+  if parts.length() < 2 {
+    None
+  } else {
+    Some(parts[parts.length() - 2])
+  }
+}
+
+///|
+fn strict_ttl_expiration_millis(
+  document : @firestore.Document,
+  field_path : String,
+) -> Int64? raise {
+  match get_field(document, field_path) {
     Some(value) =>
       match value.value_type {
         @firestore.Value_ValueType::TimestampValue(timestamp) =>
@@ -539,25 +566,42 @@ fn strict_ttl_expiration_millis(document : @firestore.Document) -> Int64? {
 }
 
 ///|
-/// Firestore TTL deletion is asynchronous in production. STRICT-001 uses the
-/// emulator-local top-level `ttl` timestamp field as the enabled TTL field and
-/// models the documented deletion delay deterministically as the 24 hour upper
-/// bound on the branch virtual clock.
+/// Firestore TTL deletion is asynchronous in production. Documents are eligible
+/// only when their terminal collection ID has an explicit emulator-local TTL
+/// policy and the configured timestamp field is present. The deterministic
+/// cleanup scan uses canonical document-name order and deletes after the
+/// documented 24 hour production upper bound on the branch virtual clock.
 fn DocumentStore::cleanup_strict_ttl_documents(
   self : DocumentStore,
   branch : String,
   now_millis : Int64,
-) -> Unit {
+) -> Unit raise {
   if !self.production_strict {
     return
   }
   let state = self.branch(branch)
   let expired : Array[String] = []
-  for name, document in state.documents {
-    match strict_ttl_expiration_millis(document) {
-      Some(expiration) =>
-        if expiration + strict_ttl_delete_delay_millis <= now_millis {
-          expired.push(name)
+  for name in sorted_string_keys(state.documents) {
+    let document = state.documents[name]
+    match document_collection_id(name) {
+      Some(collection_id) =>
+        match state.ttl_policies.get(collection_id) {
+          Some(field_path) =>
+            match strict_ttl_expiration_millis(document, field_path) {
+              Some(expiration) => {
+                let delete_at = if expiration >
+                  @int64.MAX_VALUE - strict_ttl_delete_delay_millis {
+                  @int64.MAX_VALUE
+                } else {
+                  expiration + strict_ttl_delete_delay_millis
+                }
+                if delete_at <= now_millis {
+                  expired.push(name)
+                }
+              }
+              None => ()
+            }
+          None => ()
         }
       None => ()
     }
@@ -572,6 +616,101 @@ fn DocumentStore::cleanup_strict_ttl_documents(
       record_document_revision(state, name, None, now_millis)
     }
   }
+}
+
+///|
+fn validate_ttl_policy_definition(
+  collection_id : String,
+  field_path : String,
+) -> Unit raise {
+  validate_collection_id(collection_id)
+  validate_query_field_path(field_path)
+  require_argument(
+    field_path != "__name__",
+    "__name__ cannot be a TTL policy field",
+  )
+}
+
+///|
+fn DocumentStore::check_ttl_policy_write_allowed(
+  self : DocumentStore,
+  branch : String,
+) -> Unit raise {
+  if branch == "main" && self.main_frozen {
+    raise @wire.StatusError(
+      @moonrpc.Status::FailedPrecondition,
+      "main is frozen and accepts no TTL policy writes",
+    )
+  }
+}
+
+///|
+/// Set or replace the TTL policy for a terminal collection ID. Mutation
+/// consumes one millisecond of branch virtual time, so operation-log replay
+/// applies policy changes in the same order as the original execution.
+pub fn DocumentStore::set_ttl_policy(
+  self : DocumentStore,
+  branch : String,
+  request : TtlPolicy,
+) -> TtlPolicy raise {
+  validate_ttl_policy_definition(request.collection_id, request.field_path)
+  self.check_ttl_policy_write_allowed(branch)
+  let state = self.branch(branch)
+  materialize_copy_on_write(state)
+  ignore(self.tick_branch_clock(branch))
+  state.ttl_policies[request.collection_id] = request.field_path
+  TtlPolicy::{
+    collection_id: request.collection_id,
+    field_path: request.field_path,
+  }
+}
+
+///|
+pub fn DocumentStore::delete_ttl_policy(
+  self : DocumentStore,
+  branch : String,
+  request : TtlPolicyKey,
+) -> Unit raise {
+  validate_collection_id(request.collection_id)
+  self.check_ttl_policy_write_allowed(branch)
+  let state = self.branch(branch)
+  materialize_copy_on_write(state)
+  ignore(self.tick_branch_clock(branch))
+  if state.ttl_policies.get(request.collection_id) is None {
+    raise not_found("TTL policy not found: " + request.collection_id)
+  }
+  state.ttl_policies.remove(request.collection_id)
+}
+
+///|
+pub fn DocumentStore::get_ttl_policy(
+  self : DocumentStore,
+  branch : String,
+  request : TtlPolicyKey,
+) -> TtlPolicy raise {
+  validate_collection_id(request.collection_id)
+  let state = self.branch(branch)
+  match state.ttl_policies.get(request.collection_id) {
+    Some(field_path) =>
+      TtlPolicy::{ collection_id: request.collection_id, field_path, }
+    None => raise not_found("TTL policy not found: " + request.collection_id)
+  }
+}
+
+///|
+pub fn DocumentStore::list_ttl_policies(
+  self : DocumentStore,
+  branch : String,
+) -> TtlPolicyList {
+  let state = self.branch(branch)
+  let response : TtlPolicyList = Default::default()
+  for collection_id in sorted_string_keys(state.ttl_policies) {
+    response.policies.push(TtlPolicy::{
+      collection_id,
+      field_path: state.ttl_policies[collection_id],
+    })
+  }
+  response
 }
 
 ///|
@@ -642,6 +781,7 @@ fn copy_baseline_from_parent(
         parent_state.composite_indexes,
         simulation_initial_clock_millis(),
       ),
+      ttl_policies: parent_state.ttl_policies,
       rpc_lock: @async.Mutex::Mutex(),
       replay_baseline_kind: OperationLogBaselineKind::Main,
       replay_baseline_fingerprint: "",

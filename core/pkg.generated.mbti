@@ -46,6 +46,8 @@ pub let delete_document_path : String
 
 pub let delete_index_path : String
 
+pub let delete_ttl_policy_path : String
+
 pub fn dispatch_branch_control_rpc(DocumentStore, String, String, Bytes) -> Array[Bytes] raise
 
 pub fn dispatch_document_rpc(DocumentStore, String, String, Bytes, Int64) -> Array[Bytes] raise
@@ -76,6 +78,8 @@ pub let get_production_profile_path : String
 
 pub let get_strict_mode_path : String
 
+pub let get_ttl_policy_path : String
+
 pub fn index_control_path(String) -> Bool
 
 pub fn integer_value(Int64) -> @v1.Value
@@ -87,6 +91,8 @@ pub let list_branches_path : String
 pub let list_documents_path : String
 
 pub let list_indexes_path : String
+
+pub let list_ttl_policies_path : String
 
 pub async fn load_fault_scenario_file(String) -> Array[FaultRule]
 
@@ -150,6 +156,8 @@ pub let set_production_profile_path : String
 
 pub let set_strict_mode_path : String
 
+pub let set_ttl_policy_path : String
+
 pub fn simulation_initial_clock_millis() -> Int64
 
 pub fn simulation_seed_for_branch(String) -> Int64
@@ -157,6 +165,8 @@ pub fn simulation_seed_for_branch(String) -> Int64
 pub fn string_value(String) -> @v1.Value
 
 pub fn timestamp_from_unix_millis(Int64) -> @moonbitlang/protobuf/google/protobuf.Timestamp
+
+pub fn ttl_control_path(String) -> Bool
 
 pub fn unlink_unix_socket(String) -> Unit
 
@@ -285,13 +295,16 @@ pub fn DocumentStore::create_index(Self, String, CreateIndexRequest) -> Composit
 pub fn DocumentStore::delete_branch(Self, String) -> Unit raise
 pub fn DocumentStore::delete_document(Self, String, @v1.DeleteDocumentRequest, Int64) -> Unit raise
 pub fn DocumentStore::delete_index(Self, String, DeleteIndexRequest) -> Unit raise
+pub fn DocumentStore::delete_ttl_policy(Self, String, TtlPolicyKey) -> Unit raise
 pub fn DocumentStore::encode_branch_state(Self, String) -> Bytes raise
 pub async fn DocumentStore::export_frozen_main(Self, String) -> Int32
 pub fn DocumentStore::get_document(Self, String, @v1.GetDocumentRequest) -> @v1.Document raise
+pub fn DocumentStore::get_ttl_policy(Self, String, TtlPolicyKey) -> TtlPolicy raise
 pub fn DocumentStore::import_seed_documents(Self, Array[@v1.Document]) -> Int32 raise
 pub fn DocumentStore::is_production_strict(Self) -> Bool
 pub fn DocumentStore::list_documents(Self, String, @v1.ListDocumentsRequest) -> @v1.ListDocumentsResponse raise
 pub fn DocumentStore::list_indexes(Self, String) -> CompositeIndexList
+pub fn DocumentStore::list_ttl_policies(Self, String) -> TtlPolicyList
 pub fn DocumentStore::new() -> Self
 pub fn DocumentStore::new_with_fault_rules(Array[FaultRule]) -> Self
 pub fn DocumentStore::operation_log(Self, String) -> OperationLog
@@ -300,6 +313,7 @@ pub fn DocumentStore::reset_branch(Self, String, String, Int64) -> Unit raise
 pub fn DocumentStore::rollback_transaction(Self, String, @v1.RollbackRequest) -> Unit raise
 pub async fn DocumentStore::run_query(Self, String, @v1.RunQueryRequest, Int64) -> Array[@v1.RunQueryResponse]
 pub fn DocumentStore::set_production_strict(Self, Bool) -> Unit
+pub fn DocumentStore::set_ttl_policy(Self, String, TtlPolicy) -> TtlPolicy raise
 pub fn DocumentStore::update_document(Self, String, @v1.UpdateDocumentRequest, Int64) -> @v1.Document raise
 
 #derive(Eq, @debug.Debug)
@@ -419,6 +433,32 @@ pub(all) struct StrictMode {
 pub impl Default for StrictMode
 pub impl @moonbitlang/protobuf.Read for StrictMode
 pub impl @moonbitlang/protobuf.Write for StrictMode
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TtlPolicy {
+  mut collection_id : String
+  mut field_path : String
+}
+pub impl Default for TtlPolicy
+pub impl @moonbitlang/protobuf.Read for TtlPolicy
+pub impl @moonbitlang/protobuf.Sized for TtlPolicy
+pub impl @moonbitlang/protobuf.Write for TtlPolicy
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TtlPolicyKey {
+  mut collection_id : String
+}
+pub impl Default for TtlPolicyKey
+pub impl @moonbitlang/protobuf.Read for TtlPolicyKey
+pub impl @moonbitlang/protobuf.Write for TtlPolicyKey
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TtlPolicyList {
+  mut policies : Array[TtlPolicy]
+}
+pub impl Default for TtlPolicyList
+pub impl @moonbitlang/protobuf.Read for TtlPolicyList
+pub impl @moonbitlang/protobuf.Write for TtlPolicyList
 
 pub struct UnixConn {
   // private fields
