@@ -93,3 +93,172 @@ test "JSON fixture parses tagged values and relative references" {
   )
   assert_eq(fields["bytes"], bytes_firestore_value(b"\x00\x01\xff"))
 }
+
+///|
+fn import001_index_metadata_error(text : String) -> String {
+  try {
+    ignore(parse_seed_index_metadata(text))
+    "expected index metadata parsing to fail"
+  } catch {
+    Failure::Failure(message) => message
+    error => "unexpected error type: \{error}"
+  }
+}
+
+///|
+test "composite index metadata rejects malformed input and version mismatch" {
+  let malformed = import001_index_metadata_error("{")
+  assert_true(malformed.contains("index metadata JSON parse failed"))
+
+  let version_mismatch = import001_index_metadata_error(
+    (
+      #|{
+      #|  "kind": "firestore-emulator/composite-indexes",
+      #|  "version": 2,
+      #|  "exportedAtVirtualMillis": "1704067200000",
+      #|  "indexes": []
+      #|}
+    ),
+  )
+  assert_true(version_mismatch.contains("unsupported index metadata version 2"))
+
+  let wrong_shape = import001_index_metadata_error(
+    (
+      #|{
+      #|  "kind": "firestore-emulator/composite-indexes",
+      #|  "version": 1,
+      #|  "exportedAtVirtualMillis": "1704067200000",
+      #|  "indexes": [{
+      #|    "name": "not-canonical",
+      #|    "collectionId": "users",
+      #|    "allDescendants": false,
+      #|    "readyAtVirtualMillis": "1704067200000",
+      #|    "fields": [{ "fieldPath": "age", "mode": "ASCENDING" }]
+      #|  }]
+      #|}
+    ),
+  )
+  assert_true(wrong_shape.contains("canonical definition"))
+}
+
+///|
+async test "frozen main export/import restores indexes for fingerprint replay and strict readiness" {
+  let source = strict001_strict_store()
+  let seed_document : @firestore.Document = Default::default()
+  seed_document.name = "projects/p/databases/(default)/documents/users/seeded"
+  seed_document.fields["score"] = integer_value(1)
+  assert_eq(source.import_seed_documents([seed_document]), 1)
+  let created = source.create_index("main", strict001_composite_index_request())
+  ignore(source.advance_branch_clock("main", 2000L))
+  let export_clock = source.branch_clock_millis("main")
+
+  let branch = "issue63-export-index-replay"
+  let branch_index = execute_simulation_rpc_async(
+    source,
+    branch,
+    create_index_path,
+    encode_control_message(
+      strict001_index_request("users", false, [
+        strict001_index_field("state", false, false),
+        strict001_index_field("age", false, false),
+      ]),
+    ),
+  )
+  assert_eq(branch_index.status, 0)
+  let advanced = execute_simulation_rpc_async(
+    source,
+    branch,
+    advance_virtual_clock_path,
+    sim001_clock_payload(strict_composite_index_build_millis),
+  )
+  assert_eq(advanced.status, 0)
+  let query = execute_simulation_rpc_async(
+    source,
+    branch,
+    run_query_path,
+    core004_smoke_encode(strict001_smoke_composite_query()),
+  )
+  assert_eq(query.status, 0)
+  let branch_index_query = execute_simulation_rpc_async(
+    source,
+    branch,
+    run_query_path,
+    core004_smoke_encode(core004_run_request(strict001_equality_range_query())),
+  )
+  assert_eq(branch_index_query.status, 0)
+  let log = source.operation_log(branch)
+  let source_fingerprint = source.main_baseline_fingerprint()
+
+  let dir = "/tmp/firestore-emulator-issue63-roundtrip"
+  if @fs.exists(dir) {
+    @fs.rmdir(dir, recursive=true, allow_missing=true)
+  }
+  assert_eq(source.export_frozen_main(dir), 1)
+  assert_true(
+    @fs.exists(dir + "/firestore_export/firestore-emulator-indexes.json"),
+  )
+
+  let imported = strict001_strict_store()
+  assert_eq(load_seed_import_file(imported, dir), 1)
+  assert_eq(imported.main_baseline_fingerprint(), source_fingerprint)
+  let imported_direct = strict001_strict_store()
+  assert_eq(
+    load_seed_import_file(
+      imported_direct,
+      dir + "/firestore_export/firestore_export.overall_export_metadata",
+    ),
+    1,
+  )
+  assert_eq(imported_direct.list_indexes("main").indexes.length(), 1)
+
+  let decoded = decode_operation_log(encode_operation_log(log))
+  let replayed = imported.replay_operation_log(decoded)
+  assert_eq(replayed, decoded.entries)
+
+  let indexes = imported.list_indexes("main")
+  assert_eq(indexes.indexes.length(), 1)
+  assert_eq(indexes.indexes[0].name, created.name)
+  let expected_ready = simulation_initial_clock_millis() +
+    (created.ready_at_virtual_millis - export_clock)
+  assert_eq(indexes.indexes[0].ready_at_virtual_millis, expected_ready)
+  let strict_query = strict001_composite_query()
+  assert_eq(
+    strict001_run_query_status(
+      imported,
+      "main",
+      strict_query,
+      expected_ready - 1L,
+    ),
+    @moonrpc.Status::FailedPrecondition.code(),
+  )
+  assert_eq(
+    strict001_run_query_status(imported, "main", strict_query, expected_ready),
+    0,
+  )
+}
+
+///|
+async test "official exports without index metadata still import and malformed sidecars fail explicitly" {
+  let dir = "/tmp/firestore-emulator-issue63-missing-metadata"
+  if @fs.exists(dir) {
+    @fs.rmdir(dir, recursive=true, allow_missing=true)
+  }
+  assert_eq(write_official_seed_export([], dir, 1704067200000000L), 0)
+  let imported = DocumentStore::new()
+  assert_eq(load_seed_import_file(imported, dir), 0)
+  assert_eq(imported.list_indexes("main").indexes.length(), 0)
+
+  @fs.write_file(
+    dir + "/firestore_export/firestore-emulator-indexes.json",
+    "{malformed",
+    create_mode=CreateOrTruncate,
+  )
+  let message = try {
+    ignore(load_seed_import_file(DocumentStore::new(), dir))
+    "expected malformed index metadata to fail"
+  } catch {
+    Failure::Failure(failure) => failure
+    error => "unexpected error type: \{error}"
+  }
+  assert_true(message.contains("index metadata JSON parse failed"))
+}

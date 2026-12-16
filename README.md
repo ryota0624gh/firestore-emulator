@@ -348,6 +348,23 @@ through explicit BranchControl creation. `create_time` and
 `update_time` metadata are not part of the export format, so documents exported
 and re-imported receive fresh deterministic virtual-clock timestamps.
 
+ExportMain also writes the emulator-local sidecar
+`firestore_export/firestore-emulator-indexes.json` without changing the official
+export payload files. Version 1 of that JSON sidecar records the export virtual
+time plus each composite index's canonical name, collection/scope, ordered field
+modes, and ready virtual time in canonical name order. Seed import reads the
+sidecar either from an export directory or beside a directly supplied
+`.overall_export_metadata` file. A missing sidecar remains valid for existing
+official exports; malformed JSON, an unsupported kind/version, invalid index
+definitions, duplicate entries, or names that do not match their canonical
+definitions fail the import explicitly. Because the official export does not
+carry the main virtual clock, imported build state is normalized onto the fresh
+baseline clock: an index already READY at export is ready immediately, while a
+BUILDING index keeps only its remaining build duration. Branch inheritance
+still restarts a deterministic five-second build on the child branch clock, so
+canonical baseline fingerprints and operation-log replay depend on the portable
+index definitions rather than the parent-side absolute ready timestamp.
+
 ## Deterministic simulation
 
 Each branch owns a virtual clock starting at a fixed epoch. Every Firestore RPC
