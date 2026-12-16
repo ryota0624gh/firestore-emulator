@@ -410,6 +410,7 @@ fn should_record_operation(path : String) -> Bool {
   path != get_operation_log_path &&
   path != replay_operation_log_path &&
   path != get_branch_state_path &&
+  path != export_main_path &&
   path != debug_echo_path
 }
 
@@ -509,6 +510,19 @@ async fn execute_simulation_payload(
         initial_clock_millis: log.initial_clock_millis,
         entries: replayed,
       }),
+    ]
+  }
+  if path == export_main_path {
+    require_argument(branch == "main", "ExportMain must run on the main branch")
+    let output_dir = @utf8.decode(payload[:]) catch {
+      _ =>
+        raise invalid_argument(
+          "ExportMain payload must be a UTF-8 directory path",
+        )
+    }
+    let count = store.export_frozen_main(output_dir)
+    return [
+      @utf8.encode("documents=" + count.to_string() + " path=" + output_dir),
     ]
   }
   if path == advance_virtual_clock_path {

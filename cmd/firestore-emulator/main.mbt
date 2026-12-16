@@ -26,6 +26,7 @@ async fn run_config(config : @core.LaunchConfig) -> Unit {
         config.workers,
         runtime_socket_dir(config),
         config.fault_scenario,
+        config.seed_import,
       )
     @core.Mode::Worker =>
       match config.worker_id {
@@ -36,6 +37,7 @@ async fn run_config(config : @core.LaunchConfig) -> Unit {
               "/tmp/firestore-emulator-worker-\{worker_id}.sock",
             ),
             config.fault_scenario,
+            config.seed_import,
           )
         None => raise Failure::Failure("worker-id is required")
       }
@@ -48,6 +50,12 @@ async fn run_config(config : @core.LaunchConfig) -> Unit {
     @core.Mode::Branch002Smoke => @core.run_branch002_smoke(config.listen_addr)
     @core.Mode::Sim001Smoke => @core.run_sim001_smoke(config.listen_addr)
     @core.Mode::Fault001Smoke => @core.run_fault001_smoke(config.listen_addr)
+    @core.Mode::Import001Smoke =>
+      @core.run_import001_smoke(
+        config.listen_addr,
+        config.socket_dir,
+        config.worker_socket_path.unwrap_or("json"),
+      )
   }
 }
 

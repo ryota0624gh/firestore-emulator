@@ -12,7 +12,7 @@ let firestore_rpc_paths : Array[String] = [
   "/google.firestore.v1.Firestore/Listen", "/google.firestore.v1.Firestore/ListDocuments",
   "/google.firestore.v1.Firestore/ListCollectionIds", "/google.firestore.v1.Firestore/BatchWrite",
   advance_virtual_clock_path, get_operation_log_path, replay_operation_log_path,
-  get_branch_state_path, debug_echo_path, create_branch_path, delete_branch_path,
+  get_branch_state_path, export_main_path, debug_echo_path, create_branch_path, delete_branch_path,
   reset_branch_path, list_branches_path, set_strict_mode_path, get_strict_mode_path,
 ]
 
@@ -747,6 +747,15 @@ async fn scan_proxy_streams(
               server.main_frozen = true
             }
             if branch == "main" &&
+              stream.path == export_main_path &&
+              !server.main_frozen {
+              send_end(
+                live,
+                stream_id,
+                status_failed_precondition(),
+                "main is not frozen; ExportMain rejected",
+              )
+            } else if branch == "main" &&
               server.main_frozen &&
               main_write_path(stream.path) {
               send_end(
@@ -980,13 +989,16 @@ async fn supervise_worker(
   worker_id : Int32,
   socket_path : String,
   fault_scenario : String,
+  seed_import : String,
 ) -> Unit {
   for ;; {
-    let args = if fault_scenario == "" {
-      ["worker", worker_id.to_string(), socket_path]
-    } else {
-      ["worker", worker_id.to_string(), socket_path, fault_scenario]
-    }
+    let args = [
+      "worker",
+      worker_id.to_string(),
+      socket_path,
+      fault_scenario,
+      seed_import,
+    ]
     let process = @process.spawn(group, self_exe, args, no_wait=true)
     @fs.write_file(
       worker_pid_path(socket_dir, worker_id),
@@ -1030,9 +1042,14 @@ pub async fn run_router(
   worker_count : Int32,
   socket_dir : String,
   fault_scenario : String,
+  seed_import : String,
 ) -> Unit {
   if fault_scenario != "" {
     ignore(load_fault_scenario_file(fault_scenario))
+  }
+  if seed_import != "" {
+    let validation_store = DocumentStore::new()
+    ignore(load_seed_import_file(validation_store, seed_import))
   }
   let workers = if worker_count <= 0 { cpu_count() } else { worker_count }
   if workers <= 0 {
@@ -1056,6 +1073,7 @@ pub async fn run_router(
           i,
           worker_paths[i.to_int()],
           fault_scenario,
+          seed_import,
         )
       })
     }
@@ -1197,14 +1215,19 @@ pub async fn run_worker(
   worker_id : Int32,
   socket_path : String,
   fault_scenario : String,
+  seed_import : String,
 ) -> Unit {
   let fault_rules = if fault_scenario == "" {
     []
   } else {
     load_fault_scenario_file(fault_scenario)
   }
-  let listener = UnixListener::listen(socket_path)
   let store = DocumentStore::new_with_fault_rules(fault_rules)
+  if seed_import != "" {
+    let imported = load_seed_import_file(store, seed_import)
+    println("worker \{worker_id} imported \{imported} seed documents")
+  }
+  let listener = UnixListener::listen(socket_path)
   defer listener.close()
   println(
     "mode=worker worker-id=\{worker_id} status=serving socket=\{socket_path}",

@@ -107,6 +107,78 @@ default means derivation from the branch ID. Positive seeds must fit the
 current 31-bit generator. Fault rules accepted by BranchControl are persisted
 as branch metadata; wiring them into FAULT-001 evaluation is follow-up work.
 
+## Seed import and frozen-main export
+
+The router accepts `--seed-import <file-or-directory>`. The file is validated
+once in the router and then loaded deterministically by every worker before the
+worker starts serving, so all workers have the same initial `main` baseline:
+
+```sh
+moon run cmd/firestore-emulator --target native -- \
+  router --listen 127.0.0.1:8080 --seed-import examples/import001-seed.json
+```
+
+Two input shapes are supported:
+
+- an emulator-local JSON fixture;
+- an official emulator export directory containing
+  `firestore_export/firestore_export.overall_export_metadata`, or a direct path
+  to a `.overall_export_metadata` file.
+
+The official reader/writer implements the Datastore-v3 EntityProto payloads in
+LevelDB log framing used by the Firestore emulator export format, including the
+overall/kind metadata files and `firebase-export-metadata.json`. Firestore
+values outside the Firestore data model (Datastore namespaces, numeric IDs, and
+unknown property meanings) are rejected instead of being silently changed.
+Official exports store timestamps at microsecond precision; finer nanosecond
+fractions are rounded down when exporting, matching the export format.
+
+JSON fixture version 1 has a top-level `project`, optional `database`
+(defaulting to `(default)`), and a `documents` array. Each document uses either
+`path` relative to `projects/<project>/databases/<database>/documents/` or a
+full resource `name`, plus a `fields` object. Plain JSON values map to
+Firestore null, boolean, integer/double number, string, array, and map values.
+Integers outside the exactly representable JSON-number range and intentional
+doubles can be forced with tagged objects. Typed values use:
+
+```json
+{
+  "version": 1,
+  "project": "e2e",
+  "database": "(default)",
+  "documents": [
+    {
+      "path": "items/imported",
+      "fields": {
+        "score": 42,
+        "ratio": { "$double": "1.25" },
+        "preciseInt": { "$integer": "9223372036854775807" },
+        "when": { "$timestamp": { "seconds": "1700000000", "nanos": 123456000 } },
+        "location": { "$geoPoint": { "latitude": 35.681236, "longitude": 139.767125 } },
+        "owner": { "$reference": "users/owner" },
+        "payload": { "$bytes": "AAEC/w==" }
+      }
+    }
+  ]
+}
+```
+
+`$timestamp.seconds` may be a JSON number or decimal string; `nanos` must be in
+`[0, 999999999]`. `$reference` accepts either a document path relative to the
+fixture project/database or a full `projects/.../documents/...` resource name.
+`$bytes` is standard base64. `$integer` and `$double` accept numbers or decimal
+strings. `examples/import001-official-export` is a small synthetic export
+captured from the official emulator and is used by CI as an import oracle.
+
+Frozen `main` can be exported through the emulator-local unary debug path
+`/firestore.emulator.Debug/ExportMain`. Its request payload is a UTF-8 output
+directory path and its response payload is a short text summary. The output is a
+canonical firebase-tools-shaped export directory. Export is deliberately
+available only after `main` is frozen, whether freezing happened implicitly or
+through explicit BranchControl creation. `create_time` and
+`update_time` metadata are not part of the export format, so documents exported
+and re-imported receive fresh deterministic virtual-clock timestamps.
+
 ## Deterministic simulation
 
 Each branch owns a virtual clock starting at a fixed epoch. Every Firestore RPC
@@ -135,8 +207,8 @@ binary payloads.
 `ReplayOperationLog` resets its target non-main branch from the immutable
 `main` baseline, replays the recorded operations, and replaces the branch log
 with the replayed outcomes. Replaying `main` itself is intentionally out of
-SIM-001 scope; portable seed/log replay across process restarts is tracked in
-IMPORT-001 and SIM-001-followup #39.
+SIM-001 scope; portable operation-log replay across process restarts is tracked in
+SIM-001-followup #39.
 
 ## Fault injection
 
