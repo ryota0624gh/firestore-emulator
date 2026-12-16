@@ -65,7 +65,7 @@ async fn branch_seed_freeze_smoke_get_score(
   let document = document_crud_smoke_decode_document(messages[0])
   match document.fields.get("score") {
     Some(score) => score
-    None => raise Failure::Failure("BRANCH-001 smoke: score is missing")
+    None => raise Failure::Failure("branch seed freeze smoke: score is missing")
   }
 }
 
@@ -96,7 +96,7 @@ async fn branch_seed_freeze_parallel_lane(
 }
 
 ///|
-/// End-to-end BRANCH-001 smoke check. It seeds main, freezes it by first
+/// End-to-end branch seed freeze smoke check. It seeds main, freezes it by first
 /// branch use, verifies replication onto workers, and runs two parallel test
 /// lanes against the same endpoint, database, and document name.
 pub async fn run_branch_seed_freeze_smoke(listen_addr : String) -> Unit {

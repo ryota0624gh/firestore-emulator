@@ -1,5 +1,5 @@
 ///|
-/// SIM-001-followup restart replay smoke. The record phase writes the branch
+/// Restart replay smoke. The record phase writes the branch
 /// operation log, its state fingerprint bytes, and a frozen-main export. The
 /// replay phase runs against a new emulator process seeded from that export.
 
@@ -14,7 +14,7 @@ fn deterministic_restart_replay_expect(
   message : String,
 ) -> Unit raise {
   if !condition {
-    raise Failure::Failure("SIM-001 restart smoke: \{message}")
+    raise Failure::Failure("deterministic restart replay smoke: \{message}")
   }
 }
 
@@ -196,7 +196,7 @@ async fn deterministic_restart_replay_record(
     @fs.exists(export_dir + "/firestore_export/firestore-emulator-indexes.json"),
     "ExportMain did not write composite index metadata",
   )
-  println("SIM001_RESTART_SMOKE_OK phase=record")
+  println("DETERMINISTIC_RESTART_REPLAY_SMOKE_OK phase=record")
 }
 
 ///|
@@ -314,7 +314,7 @@ async fn deterministic_restart_replay_replay(
     message.contains("operation log baseline mismatch"),
     "baseline mismatch error was not explicit: \{message}",
   )
-  println("SIM001_RESTART_SMOKE_OK phase=replay")
+  println("DETERMINISTIC_RESTART_REPLAY_SMOKE_OK phase=replay")
 }
 
 ///|
@@ -334,7 +334,9 @@ pub async fn run_deterministic_restart_replay_smoke(
     } else if phase == "replay" {
       deterministic_restart_replay_replay(channel, work_dir)
     } else {
-      raise Failure::Failure("SIM-001 restart smoke: unknown phase \{phase}")
+      raise Failure::Failure(
+        "deterministic restart replay smoke: unknown phase \{phase}",
+      )
     }
     channel.close()
   })

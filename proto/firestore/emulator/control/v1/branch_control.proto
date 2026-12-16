@@ -26,7 +26,7 @@ service BranchControl {
 
 message Empty {}
 
-// FaultRule mirrors the emulator-local FAULT-001 JSON object schema.
+// FaultRule mirrors the emulator-local fault-injection JSON object schema.
 // Branch ownership comes from CreateBranch: rules are evaluated only for the
 // branch that carries them. The optional branch selector below must therefore
 // be empty, "*", or the owning branch ID.

@@ -1,6 +1,6 @@
 ///|
 /// Branch-scoped in-memory Firestore document store and unary/server-streaming
-/// RPC dispatch for CORE-003 document operations.
+/// RPC dispatch for Firestore document operations.
 
 ///|
 pub(all) struct DocumentStore {
@@ -818,7 +818,7 @@ fn transaction_key(transaction : Bytes) -> String {
 ///|
 fn new_transaction_token(id : Int64, branch : String) -> Bytes {
   @utf8.encode(
-    "core005:" +
+    "firestore-transaction:" +
     id.to_string() +
     ":" +
     branch.length().to_string() +
@@ -1225,7 +1225,7 @@ pub fn DocumentStore::list_documents(
     _ =>
       raise @wire.StatusError(
         @moonrpc.Status::Unimplemented,
-        "ListDocuments field ordering is implemented with query ordering in CORE-004",
+        "ListDocuments field ordering beyond __name__ is not implemented",
       )
   }
   if request.show_missing && request.order_by != "" {
@@ -1633,7 +1633,7 @@ pub fn DocumentStore::begin_transaction(
             @firestore.TransactionOptions_ConcurrencyMode::PESSIMISTIC =>
               raise @wire.StatusError(
                 @moonrpc.Status::Unimplemented,
-                "pessimistic transaction concurrency is outside CORE-005 scope",
+                "pessimistic transaction concurrency is not implemented",
               )
             _ => raise invalid_argument("unknown transaction concurrency mode")
           }

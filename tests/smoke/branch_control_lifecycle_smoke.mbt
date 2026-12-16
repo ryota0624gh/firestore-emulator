@@ -4,7 +4,7 @@ fn branch_control_lifecycle_expect(
   message : String,
 ) -> Unit raise {
   if !condition {
-    raise Failure::Failure("BRANCH-002 smoke: \{message}")
+    raise Failure::Failure("branch control lifecycle smoke: \{message}")
   }
 }
 
@@ -165,7 +165,7 @@ async fn branch_control_lifecycle_branch_single(
 }
 
 ///|
-/// End-to-end BRANCH-002 smoke check. It exercises the control service through
+/// End-to-end branch control lifecycle smoke check. It exercises the control service through
 /// the same plaintext gRPC endpoint as Firestore RPCs, then verifies header
 /// access, parent snapshots, reset, strict rejection, delete, list, and TTL.
 pub async fn run_branch_control_lifecycle_smoke(listen_addr : String) -> Unit {
@@ -174,7 +174,7 @@ pub async fn run_branch_control_lifecycle_smoke(listen_addr : String) -> Unit {
     let channel = connect_smoke_channel(host, port)
     let pump = group.spawn(allow_failure=true, () => channel.read_pump())
 
-    // The shared CI router may already have run BRANCH-001 and frozen main.
+    // The shared CI router may already have run the branch seed freeze smoke and frozen main.
     // Reuse that baseline when present; seed it only on a fresh standalone run.
     let shared_get = branch_seed_freeze_smoke_get_request("shared")
     let mut existing_status = @moonrpc.Status::Unavailable.code()

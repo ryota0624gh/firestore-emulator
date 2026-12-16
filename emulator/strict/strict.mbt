@@ -169,8 +169,8 @@ pub fn strict_ttl_expiration_millis(document : @firestore.Document) -> Int64? {
 }
 
 ///|
-/// Firestore TTL deletion is asynchronous in production. STRICT-001 uses the
-/// emulator-local top-level `ttl` timestamp field as the enabled TTL field and
+/// Firestore TTL deletion is asynchronous in production. The strict profile uses
+/// the emulator-local top-level `ttl` timestamp field as the enabled TTL field and
 /// models the documented deletion delay deterministically as the 24 hour upper
 /// bound on the branch virtual clock.
 pub fn cleanup_strict_ttl_documents(
@@ -417,7 +417,7 @@ pub fn strict_query_requires_explicit_index(
 }
 
 ///|
-/// STRICT-001-followup uses explicit index definitions instead of the original
+/// The strict profile uses explicit index definitions instead of the original
 /// on-demand approximation. A strict query that needs an index never creates
 /// one implicitly: it fails until CreateIndex has registered the exact
 /// emulator-local shape and the deterministic virtual-time build has finished.

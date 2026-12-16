@@ -83,7 +83,7 @@ pub fn router_control_path(path : String) -> Bool {
 }
 
 ///|
-/// Branch-scoped fault rule wire shape. Field names mirror the FAULT-001 JSON
+/// Branch-scoped fault rule wire shape. Field names mirror the fault-injection JSON
 /// object schema; probability is a wrapper so proto3 can distinguish an omitted
 /// value (the JSON default, 1.0) from an explicit zero.
 #derive(Eq, Debug)
@@ -290,7 +290,7 @@ fn invalid_branch_fault_rule(message : String) -> @wire.StatusError {
 }
 
 ///|
-/// Convert wire rules into FAULT-001 rules owned by one branch. The ownership
+/// Convert wire rules into fault-injection rules owned by one branch. The ownership
 /// scope is authoritative: rules are evaluated only while executing that
 /// branch. A branch selector inside the object must therefore be empty, `*`,
 /// or the owning branch ID; contradictory selectors are rejected instead of

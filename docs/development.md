@@ -77,13 +77,13 @@ FAILED_PRECONDITION even if its BeginTransaction completed before the boundary.
 A lazily created branch waits for already accepted seed replication, then
 shares that immutable baseline until its first write (coarse-grained
 copy-on-write), after which it is independently mutable. Explicit branch
-creation uses the same boundary. Listen and Write streaming RPCs are
-implemented by LISTEN-001. For a main Write stream that is already open when
+creation uses the same boundary. Listen and Write streaming RPCs use the
+branch-aware worker path. For a main Write stream that is already open when
 the boundary is reached, later stream messages are rejected with
 FAILED_PRECONDITION; Listen target lifecycle messages do not mutate documents
 or consume the simulation clock and are not seed replication operations.
-Aggregation RPCs remain UNIMPLEMENTED until their respective CORE issues.
-Branch-control RPCs are implemented by BRANCH-002.
+Aggregation RPCs currently return UNIMPLEMENTED. Branch-control RPCs use the
+emulator-local control service documented in the branch control API.
 
 ## Timestamp precision
 
@@ -147,7 +147,7 @@ to the first-read revision when the snapshot is materialized. A transaction
 that performs no reads keeps its Begin revision, so blind write-write
 conflicts still abort. The official emulator v1.22.0 additionally shows
 pessimistic lock-like behavior after the first read, while this emulator keeps
-the production-oriented optimistic concurrency decision from CORE-005: the
+the production-oriented optimistic concurrency decision: the
 outside write succeeds and the conflicting transaction fails at Commit with
 ABORTED. Production documentation describes serializable isolation by commit
 time. The first-read snapshot is the emulator's implementation of that rule

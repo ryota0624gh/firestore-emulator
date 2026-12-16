@@ -159,7 +159,7 @@ fn structured_query_smoke_expect(
   message : String,
 ) -> Unit raise {
   if !condition {
-    raise Failure::Failure("CORE-004 smoke: \{message}")
+    raise Failure::Failure("structured query smoke: \{message}")
   }
 }
 
@@ -171,7 +171,7 @@ fn structured_query_smoke_decode_query_response(
 }
 
 ///|
-/// End-to-end CORE-004 smoke check through router/worker IPC.
+/// End-to-end structured query smoke check through router/worker IPC.
 pub async fn run_structured_query_smoke(listen_addr : String) -> Unit {
   let (host, port) = @ipc.parse_host_port(listen_addr)
   @async.with_task_group(group => {

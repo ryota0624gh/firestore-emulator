@@ -88,7 +88,7 @@ async fn transaction_isolation_smoke_begin(
 }
 
 ///|
-/// End-to-end CORE-005 smoke check over real protobuf bytes and router/worker IPC.
+/// End-to-end transaction isolation smoke check over real protobuf bytes and router/worker IPC.
 pub async fn run_transaction_isolation_smoke(listen_addr : String) -> Unit {
   let (host, port) = @ipc.parse_host_port(listen_addr)
   @async.with_task_group(group => {
@@ -108,7 +108,10 @@ pub async fn run_transaction_isolation_smoke(listen_addr : String) -> Unit {
     let created = document_crud_smoke_decode_document(create_messages[0])
     let create_time = match created.update_time {
       Some(timestamp) => timestamp
-      None => raise Failure::Failure("CORE-005 smoke: create_time is missing")
+      None =>
+        raise Failure::Failure(
+          "transaction isolation smoke: create_time is missing",
+        )
     }
 
     let first = transaction_isolation_smoke_begin(

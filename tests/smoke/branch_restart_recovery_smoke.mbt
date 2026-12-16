@@ -1,5 +1,5 @@
 ///|
-/// BRANCH-001-followup smoke checks for cross-worker baseline consistency,
+/// Branch restart recovery smoke checks for cross-worker baseline consistency,
 /// restart recovery, and the deterministic freeze boundary.
 
 ///|
@@ -8,7 +8,7 @@ fn branch_restart_recovery_expect(
   message : String,
 ) -> Unit raise {
   if !condition {
-    raise Failure::Failure("BRANCH-036 smoke: \{message}")
+    raise Failure::Failure("branch restart recovery smoke: \{message}")
   }
 }
 
@@ -95,7 +95,7 @@ async fn branch_restart_recovery_worker_replication_state(
     }
   }
   raise Failure::Failure(
-    "BRANCH-036 smoke: replication-state RPC did not finish",
+    "branch restart recovery smoke: replication-state RPC did not finish",
   )
 }
 
@@ -182,13 +182,13 @@ async fn branch_restart_recovery_reset_with_retry(
     }
     if status != @moonrpc.Status::Internal.code() {
       raise Failure::Failure(
-        "BRANCH-036 smoke: ResetBranch failed with status \{status}: \{message}",
+        "branch restart recovery smoke: ResetBranch failed with status \{status}: \{message}",
       )
     }
     @async.sleep(30)
   }
   raise Failure::Failure(
-    "BRANCH-036 smoke: ResetBranch did not succeed after worker restart",
+    "branch restart recovery smoke: ResetBranch did not succeed after worker restart",
   )
 }
 
@@ -241,7 +241,7 @@ async fn branch_restart_recovery_expect_not_found_with_retry(
     @async.sleep(30)
   }
   raise Failure::Failure(
-    "BRANCH-036 smoke: crash-in-flight document returned status \{last_status}: \{last_message}",
+    "branch restart recovery smoke: crash-in-flight document returned status \{last_status}: \{last_message}",
   )
 }
 
@@ -553,7 +553,7 @@ pub async fn run_branch_restart_recovery_smoke(
     let crash_worker_id = @string.parse_int(crash_worker_text) catch {
       _ =>
         raise Failure::Failure(
-          "BRANCH-036 smoke: crash branch worker was not numeric: \{crash_worker_text}",
+          "branch restart recovery smoke: crash branch worker was not numeric: \{crash_worker_text}",
         )
     }
     let crash_old_pid = read_worker_pid(socket_dir, crash_worker_id)
@@ -760,7 +760,7 @@ pub async fn run_branch_restart_recovery_smoke(
     let explicit_worker_id = @string.parse_int(explicit_worker_before) catch {
       _ =>
         raise Failure::Failure(
-          "BRANCH-036 smoke: explicit branch worker was not numeric: \{explicit_worker_before}",
+          "branch restart recovery smoke: explicit branch worker was not numeric: \{explicit_worker_before}",
         )
     }
     let reset_restart_old_pid = read_worker_pid(socket_dir, explicit_worker_id)
@@ -1011,7 +1011,7 @@ pub async fn run_branch_restart_recovery_smoke(
     ) catch {
       _ =>
         raise Failure::Failure(
-          "BRANCH-036 smoke: write/reset race worker was not numeric",
+          "branch restart recovery smoke: write/reset race worker was not numeric",
         )
     }
     let write_reset_old_pid = read_worker_pid(socket_dir, write_reset_worker)

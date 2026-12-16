@@ -5,7 +5,7 @@ fn smoke_metadata(branch : String) -> Array[@header.Header] {
 
 ///|
 fn smoke_fail(message : String) -> Failure {
-  Failure::Failure("CORE-002 smoke: \{message}")
+  Failure::Failure("router worker smoke: \{message}")
 }
 
 ///|

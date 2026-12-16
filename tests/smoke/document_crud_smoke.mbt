@@ -101,7 +101,7 @@ fn document_crud_smoke_transform_commit() -> @firestore.CommitRequest {
 ///|
 fn document_crud_smoke_expect(condition : Bool, message : String) -> Unit raise {
   if !condition {
-    raise Failure::Failure("CORE-003 smoke: \{message}")
+    raise Failure::Failure("document CRUD smoke: \{message}")
   }
 }
 
@@ -134,7 +134,7 @@ fn document_crud_smoke_decode_commit(
 }
 
 ///|
-/// End-to-end CORE-003 smoke check. It expects a running router and exercises
+/// End-to-end document CRUD smoke check. It expects a running router and exercises
 /// real protobuf bytes through router/worker IPC, including success and gRPC
 /// error status propagation.
 pub async fn run_document_crud_smoke(listen_addr : String) -> Unit {

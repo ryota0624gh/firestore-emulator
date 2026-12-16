@@ -1,5 +1,5 @@
 ///|
-/// IMPORT-001 seed loading and frozen-main export. JSON fixtures are an
+/// Seed loading and frozen-main export. JSON fixtures are an
 /// emulator-local deterministic format; official emulator exports are decoded
 /// through the Datastore-v3/LevelDB format implemented in seed_export_format.
 

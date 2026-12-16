@@ -278,10 +278,7 @@ fn reset_branch_for_replay(
   seed : Int64,
   log : OperationLog,
 ) -> Unit raise {
-  require_argument(
-    branch != "main",
-    "main seed replay is outside SIM-001 scope",
-  )
+  require_argument(branch != "main", "main seed replay is not supported")
   let branch_fault_rules = match store.branches.get(branch) {
     Some(current) => current.fault_rules.copy()
     None => []
