@@ -17,10 +17,17 @@ priv struct RevisionChange {
 }
 
 ///|
+priv struct ListenTargetSnapshot {
+  documents : Map[String, @firestore.Document]
+  ordered_names : Array[String]
+}
+
+///|
 priv struct ListenTargetState {
   target_id : Int32
   target : @firestore.Target
   mut matched_documents : Map[String, @firestore.Document]
+  mut ordered_names : Array[String]
 }
 
 ///|
@@ -293,7 +300,7 @@ async fn evaluate_query_target(
   branch : String,
   parent : String,
   query : @firestore.StructuredQuery,
-) -> Map[String, @firestore.Document] {
+) -> ListenTargetSnapshot {
   let request : @firestore.RunQueryRequest = Default::default()
   request.parent = parent
   request.query_type = @firestore.RunQueryRequest_QueryType::StructuredQuery(
@@ -305,13 +312,17 @@ async fn evaluate_query_target(
     store.branch_clock_millis(branch),
   )
   let documents : Map[String, @firestore.Document] = Map([])
+  let ordered_names : Array[String] = []
   for response in responses {
     match response.document {
-      Some(document) => documents[document.name] = clone_document(document)
+      Some(document) => {
+        documents[document.name] = clone_document(document)
+        ordered_names.push(document.name)
+      }
       None => ()
     }
   }
-  documents
+  ListenTargetSnapshot::{ documents, ordered_names, }
 }
 
 ///|
@@ -403,14 +414,18 @@ async fn initial_target_documents(
   store : DocumentStore,
   branch : String,
   target : @firestore.Target,
-) -> Map[String, @firestore.Document] {
+) -> ListenTargetSnapshot {
   let state = store.branch(branch)
   let documents : Map[String, @firestore.Document] = Map([])
+  let ordered_names : Array[String] = []
   match target.target_type {
     @firestore.Target_TargetType::Documents(document_target) =>
       for name in document_target.documents {
         match state.documents.get(name) {
-          Some(document) => documents[name] = clone_document(document)
+          Some(document) => {
+            documents[name] = clone_document(document)
+            ordered_names.push(name)
+          }
           None => ()
         }
       }
@@ -427,7 +442,7 @@ async fn initial_target_documents(
       }
     @firestore.Target_TargetType::NotSet => ()
   }
-  documents
+  ListenTargetSnapshot::{ documents, ordered_names, }
 }
 
 ///|
@@ -636,11 +651,13 @@ async fn add_listen_target(
       )
     None => ()
   }
-  let current_documents = initial_target_documents(store, client.branch, target)
+  let current_snapshot = initial_target_documents(store, client.branch, target)
+  let current_documents = current_snapshot.documents
   let target_state = ListenTargetState::{
     target_id,
     target,
     matched_documents: current_documents,
+    ordered_names: current_snapshot.ordered_names,
   }
   client.targets[target_id] = target_state
   let responses : Array[@firestore.ListenResponse] = []
@@ -658,7 +675,7 @@ async fn add_listen_target(
         responses, state, target, target_id, value, current_documents,
       )
     None =>
-      for name in sorted_string_keys(current_documents) {
+      for name in target_state.ordered_names {
         responses.push(
           document_change_response(current_documents[name], target_id),
         )
@@ -821,8 +838,8 @@ async fn publish_query_target_changes(
             query_target.parent,
             query,
           )
-          for name in sorted_string_keys(current) {
-            let document = current[name]
+          for name in current.ordered_names {
+            let document = current.documents[name]
             if !target_documents_equal(
                 target_state.matched_documents.get(name),
                 Some(document),
@@ -833,7 +850,7 @@ async fn publish_query_target_changes(
             }
           }
           for name in sorted_string_keys(target_state.matched_documents) {
-            if current.get(name) is None {
+            if current.documents.get(name) is None {
               if state.documents.get(name) is Some(_) {
                 responses.push(
                   document_remove_response(
@@ -853,7 +870,8 @@ async fn publish_query_target_changes(
               }
             }
           }
-          target_state.matched_documents = current
+          target_state.matched_documents = current.documents
+          target_state.ordered_names = current.ordered_names
         }
         @firestore.Target_QueryTarget_QueryType::NotSet => ()
       }

@@ -182,11 +182,20 @@ fn listen001_documents_target(
 fn listen001_query_target(
   target_id : Int32,
   resume_token : Bytes,
+  ordered : Bool,
 ) -> @firestore.Target {
   let selector : @firestore.StructuredQuery_CollectionSelector = Default::default()
   selector.collection_id = "users"
   let query : @firestore.StructuredQuery = Default::default()
   query.from.push(selector)
+  if ordered {
+    let field : @firestore.StructuredQuery_FieldReference = Default::default()
+    field.field_path = "score"
+    let order : @firestore.StructuredQuery_Order = Default::default()
+    order.field = Some(field)
+    order.direction = @firestore.StructuredQuery_Direction::DESCENDING
+    query.order_by.push(order)
+  }
   let query_target : @firestore.Target_QueryTarget = Default::default()
   query_target.parent = listen001_parent()
   query_target.query_type = @firestore.Target_QueryTarget_QueryType::StructuredQuery(
@@ -604,7 +613,9 @@ pub async fn run_listen001_smoke(listen_addr : String) -> Unit {
     )
 
     listen.send(
-      listen001_encode(listen001_add_request(listen001_query_target(2, b""))),
+      listen001_encode(
+        listen001_add_request(listen001_query_target(2, b"", false)),
+      ),
     )
     ignore(
       listen001_expect_target_change(
@@ -725,7 +736,7 @@ pub async fn run_listen001_smoke(listen_addr : String) -> Unit {
 
     resumed.send(
       listen001_encode(
-        listen001_add_request(listen001_query_target(2, resume_token)),
+        listen001_add_request(listen001_query_target(2, resume_token, false)),
       ),
     )
     ignore(
@@ -768,6 +779,47 @@ pub async fn run_listen001_smoke(listen_addr : String) -> Unit {
         @firestore.TargetChange_TargetChangeType::CURRENT,
         2,
         "query resume CURRENT",
+      ),
+    )
+
+    resumed.send(
+      listen001_encode(
+        listen001_add_request(listen001_query_target(3, b"", true)),
+      ),
+    )
+    ignore(
+      listen001_expect_target_change(
+        listen001_recv(resumed, "ordered query ADD"),
+        @firestore.TargetChange_TargetChangeType::ADD,
+        3,
+        "ordered query ADD",
+      ),
+    )
+    for ordered_name in ["alice", "carol", "bob"] {
+      ignore(
+        listen001_expect_document_change(
+          listen001_recv(resumed, "ordered query initial \{ordered_name}"),
+          3,
+          listen001_document(ordered_name),
+          "ordered query initial \{ordered_name}",
+        ),
+      )
+    }
+    ignore(
+      listen001_expect_target_change(
+        listen001_recv(resumed, "ordered query CURRENT"),
+        @firestore.TargetChange_TargetChangeType::CURRENT,
+        3,
+        "ordered query CURRENT",
+      ),
+    )
+    resumed.send(listen001_encode(listen001_remove_request(3)))
+    ignore(
+      listen001_expect_target_change(
+        listen001_recv(resumed, "ordered query REMOVE"),
+        @firestore.TargetChange_TargetChangeType::REMOVE,
+        3,
+        "ordered query REMOVE",
       ),
     )
 
