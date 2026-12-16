@@ -179,10 +179,15 @@ async fn forward_responses(
           }
         }
       ResponseEnd(status~, message~) => {
+        if forward_to_client && status == fault_disconnect_status {
+          st.finished = true
+          st.live.conn.close()
+          return
+        }
         if forward_to_client {
           st.finished = true
           send_end(st.live, st.stream_id, status, message)
-        } else if status != 0 {
+        } else if status != 0 && status != fault_disconnect_status {
           raise Failure::Failure("replicated worker failed: \{message}")
         }
         return
@@ -587,14 +592,15 @@ async fn supervise_worker(
   socket_dir : String,
   worker_id : Int32,
   socket_path : String,
+  fault_scenario : String,
 ) -> Unit {
   for ;; {
-    let process = @process.spawn(
-      group,
-      self_exe,
-      ["worker", worker_id.to_string(), socket_path],
-      no_wait=true,
-    )
+    let args = if fault_scenario == "" {
+      ["worker", worker_id.to_string(), socket_path]
+    } else {
+      ["worker", worker_id.to_string(), socket_path, fault_scenario]
+    }
+    let process = @process.spawn(group, self_exe, args, no_wait=true)
     @fs.write_file(
       worker_pid_path(socket_dir, worker_id),
       process.pid.to_string(),
@@ -636,7 +642,11 @@ pub async fn run_router(
   listen_addr : String,
   worker_count : Int32,
   socket_dir : String,
+  fault_scenario : String,
 ) -> Unit {
+  if fault_scenario != "" {
+    ignore(load_fault_scenario_file(fault_scenario))
+  }
   let workers = if worker_count <= 0 { cpu_count() } else { worker_count }
   if workers <= 0 {
     raise Failure::Failure("worker count must be positive")
@@ -658,6 +668,7 @@ pub async fn run_router(
           socket_dir,
           i,
           worker_paths[i.to_int()],
+          fault_scenario,
         )
       })
     }
@@ -795,9 +806,18 @@ async fn worker_connection(
 }
 
 ///|
-pub async fn run_worker(worker_id : Int32, socket_path : String) -> Unit {
+pub async fn run_worker(
+  worker_id : Int32,
+  socket_path : String,
+  fault_scenario : String,
+) -> Unit {
+  let fault_rules = if fault_scenario == "" {
+    []
+  } else {
+    load_fault_scenario_file(fault_scenario)
+  }
   let listener = UnixListener::listen(socket_path)
-  let store = DocumentStore::new()
+  let store = DocumentStore::new_with_fault_rules(fault_rules)
   defer listener.close()
   println(
     "mode=worker worker-id=\{worker_id} status=serving socket=\{socket_path}",

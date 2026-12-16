@@ -305,6 +305,11 @@ pub fn DocumentStore::encode_branch_state(
   buf.write_int64_be(state.next_transaction_id)
   buf.write_int64_be(state.revision)
   buf.write_byte(if state.copy_on_write { b'\x01' } else { b'\x00' })
+  buf.write_int64_be(state.fault_rng_state)
+  buf.write_int_be(state.fault_hits.length())
+  for hits in state.fault_hits {
+    buf.write_int64_be(hits)
+  }
 
   let document_names = sorted_string_keys(state.documents)
   buf.write_int_be(document_names.length())
@@ -429,6 +434,8 @@ fn reset_branch_for_replay(
     next_transaction_id: 0L,
     operation_log: [],
     replaying_operation_log: false,
+    fault_rng_state: fault_initial_rng_state(branch),
+    fault_hits: fault_initial_hits(store.fault_rules.length()),
     rpc_lock: @async.Mutex::Mutex(),
   }
 }
@@ -506,8 +513,38 @@ async fn execute_simulation_payload(
     let now = store.advance_branch_clock(branch, delta)
     return [encode_clock_value(now)]
   }
-  let now = store.tick_branch_clock(branch)
-  dispatch_document_rpc_async(store, branch, path, payload, now)
+  let mut now = store.tick_branch_clock(branch)
+  let mut after_commit_message : String? = None
+  if store.fault_rules.length() > 0 &&
+    path.has_prefix("/google.firestore.v1.Firestore/") {
+    let context = decode_fault_request_context(store, branch, path, payload)
+    match store.triggered_fault_rule(branch, context) {
+      Some((_, rule)) => {
+        if rule.delay_millis > 0 {
+          now = store.advance_branch_clock(branch, rule.delay_millis.to_int64())
+        }
+        match rule.action {
+          FaultAction::AbortRpc
+          | FaultAction::UnavailableRpc
+          | FaultAction::DeadlineExceededRpc =>
+            raise fault_status_error(rule.action, rule.message)
+          FaultAction::Disconnect => raise FaultDisconnect
+          FaultAction::FailBeforeCommit =>
+            raise fault_before_commit_error(rule.message)
+          FaultAction::FailAfterCommit =>
+            after_commit_message = Some(rule.message)
+          FaultAction::VirtualDelay => ()
+        }
+      }
+      None => ()
+    }
+  }
+  let responses = dispatch_document_rpc_async(store, branch, path, payload, now)
+  match after_commit_message {
+    Some(message) => raise fault_after_commit_error(message)
+    None => ()
+  }
+  responses
 }
 
 ///|
@@ -520,6 +557,11 @@ async fn execute_simulation_rpc_unlocked(
   let mut status = 0
   let mut error_message = ""
   let responses = execute_simulation_payload(store, branch, path, payload) catch {
+    FaultDisconnect => {
+      status = fault_disconnect_status
+      error_message = "injected connection disconnect"
+      []
+    }
     @wire.StatusError(error_status, message) => {
       status = error_status.code()
       error_message = message

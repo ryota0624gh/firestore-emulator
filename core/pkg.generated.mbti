@@ -45,6 +45,8 @@ pub fn encode_operation_log(OperationLog) -> Bytes
 
 pub async fn execute_simulation_rpc_async(DocumentStore, String, String, Bytes) -> OperationLogEntry
 
+pub let fault_disconnect_status : Int32
+
 pub let get_branch_state_path : String
 
 pub let get_document_path : String
@@ -57,9 +59,13 @@ pub fn kill_pid(Int32) -> Unit raise
 
 pub let list_documents_path : String
 
+pub async fn load_fault_scenario_file(String) -> Array[FaultRule]
+
 pub let max_ipc_frame_len : Int32
 
 pub fn now_ns() -> Int64
+
+pub fn parse_fault_scenario(String) -> Array[FaultRule] raise
 
 pub fn parse_launch_args(Array[String]) -> LaunchConfig raise
 
@@ -79,13 +85,15 @@ pub async fn run_core004_smoke(String) -> Unit
 
 pub async fn run_core005_smoke(String) -> Unit
 
+pub async fn run_fault001_smoke(String) -> Unit
+
 pub let run_query_path : String
 
-pub async fn run_router(String, Int32, String) -> Unit
+pub async fn run_router(String, Int32, String, String) -> Unit
 
 pub async fn run_sim001_smoke(String) -> Unit
 
-pub async fn run_worker(Int32, String) -> Unit
+pub async fn run_worker(Int32, String, String) -> Unit
 
 pub fn simulation_initial_clock_millis() -> Int64
 
@@ -106,6 +114,7 @@ pub async fn wait_unix_ready(String) -> Unit
 pub async fn write_frame(UnixConn, IpcFrame) -> Unit
 
 // Errors
+pub suberror FaultDisconnect
 
 // Types and methods
 pub struct BranchAffinity {
@@ -133,11 +142,37 @@ pub fn DocumentStore::encode_branch_state(Self, String) -> Bytes raise
 pub fn DocumentStore::get_document(Self, String, @v1.GetDocumentRequest) -> @v1.Document raise
 pub fn DocumentStore::list_documents(Self, String, @v1.ListDocumentsRequest) -> @v1.ListDocumentsResponse raise
 pub fn DocumentStore::new() -> Self
+pub fn DocumentStore::new_with_fault_rules(Array[FaultRule]) -> Self
 pub fn DocumentStore::operation_log(Self, String) -> OperationLog
 pub async fn DocumentStore::replay_operation_log(Self, OperationLog) -> Array[OperationLogEntry]
 pub fn DocumentStore::rollback_transaction(Self, String, @v1.RollbackRequest) -> Unit raise
 pub async fn DocumentStore::run_query(Self, String, @v1.RunQueryRequest, Int64) -> Array[@v1.RunQueryResponse]
 pub fn DocumentStore::update_document(Self, String, @v1.UpdateDocumentRequest, Int64) -> @v1.Document raise
+
+#derive(Eq, @debug.Debug)
+pub(all) enum FaultAction {
+  AbortRpc
+  UnavailableRpc
+  DeadlineExceededRpc
+  VirtualDelay
+  Disconnect
+  FailBeforeCommit
+  FailAfterCommit
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct FaultRule {
+  branch : String
+  rpc : String
+  collection : String
+  document_path : String
+  first : Int32
+  every : Int32
+  probability : Double
+  action : FaultAction
+  delay_millis : Int32
+  message : String
+}
 
 pub(all) enum IpcFrame {
   Open(path~ : String, branch~ : String, deadline_millis~ : Int32?, metadata~ : Array[(Bytes, Bytes)])
@@ -156,6 +191,7 @@ pub(all) struct LaunchConfig {
   workers : Int32
   socket_dir : String
   worker_socket_path : String?
+  fault_scenario : String
 }
 pub fn LaunchConfig::describe(Self) -> String
 
@@ -169,6 +205,7 @@ pub(all) enum Mode {
   Core005Smoke
   Branch001Smoke
   Sim001Smoke
+  Fault001Smoke
 }
 
 #derive(Eq, @debug.Debug)
