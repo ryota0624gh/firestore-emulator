@@ -97,7 +97,7 @@ pub fn dispatch_document_rpc(
   } else {
     raise @wire.StatusError(
       @moonrpc.Status::Unimplemented,
-      "Firestore RPC is implemented by CORE-005 and later issues: " + path,
+      "Firestore RPC is not implemented: " + path,
     )
   }
 }

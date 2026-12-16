@@ -36,7 +36,7 @@ fn listen_write_streams_expect(
   message : String,
 ) -> Unit raise {
   if !condition {
-    raise Failure::Failure("LISTEN-001 smoke: \{message}")
+    raise Failure::Failure("listen write streams smoke: \{message}")
   }
 }
 
@@ -66,11 +66,11 @@ async fn listen_write_streams_recv(
     Some(Some(payload)) => listen_write_streams_decode(payload)
     Some(None) =>
       raise Failure::Failure(
-        "LISTEN-001 smoke: Listen stream ended before \{context}",
+        "listen write streams smoke: Listen stream ended before \{context}",
       )
     None =>
       raise Failure::Failure(
-        "LISTEN-001 smoke: timed out waiting for \{context}",
+        "listen write streams smoke: timed out waiting for \{context}",
       )
   }
 }
@@ -120,7 +120,7 @@ fn listen_write_streams_expect_target_change(
     Some(value) => value
     None =>
       raise Failure::Failure(
-        "LISTEN-001 smoke: \{context} was not a targetChange",
+        "listen write streams smoke: \{context} was not a targetChange",
       )
   }
   listen_write_streams_expect(
@@ -145,7 +145,7 @@ fn listen_write_streams_expect_document_change(
     Some(value) => value
     None =>
       raise Failure::Failure(
-        "LISTEN-001 smoke: \{context} was not a documentChange",
+        "listen write streams smoke: \{context} was not a documentChange",
       )
   }
   listen_write_streams_expect(
@@ -162,7 +162,7 @@ fn listen_write_streams_expect_document_change(
     }
     None =>
       raise Failure::Failure(
-        "LISTEN-001 smoke: \{context} did not contain a document",
+        "listen write streams smoke: \{context} did not contain a document",
       )
   }
 }
@@ -351,7 +351,9 @@ async fn listen_write_streams_write_stream_check(
   let handshake_payload = match handshake_item {
     Some(Some(payload)) => payload
     _ =>
-      raise Failure::Failure("LISTEN-001 smoke: Write handshake did not arrive")
+      raise Failure::Failure(
+        "listen write streams smoke: Write handshake did not arrive",
+      )
   }
   let handshake : @firestore.WriteResponse = listen_write_streams_decode(
     handshake_payload,
@@ -379,7 +381,10 @@ async fn listen_write_streams_write_stream_check(
     @async.with_timeout_opt(3000, () => stream.recv()) : Bytes??)
   let written_payload = match written_item {
     Some(Some(payload)) => payload
-    _ => raise Failure::Failure("LISTEN-001 smoke: Write result did not arrive")
+    _ =>
+      raise Failure::Failure(
+        "listen write streams smoke: Write result did not arrive",
+      )
   }
   let written : @firestore.WriteResponse = listen_write_streams_decode(
     written_payload,
@@ -423,7 +428,7 @@ async fn listen_write_streams_write_stream_check(
     Some(Some(payload)) => payload
     _ =>
       raise Failure::Failure(
-        "LISTEN-001 smoke: resumed Write handshake did not arrive",
+        "listen write streams smoke: resumed Write handshake did not arrive",
       )
   }
   let resumed_handshake : @firestore.WriteResponse = listen_write_streams_decode(
@@ -454,7 +459,7 @@ async fn listen_write_streams_write_stream_check(
     Some(Some(payload)) => payload
     _ =>
       raise Failure::Failure(
-        "LISTEN-001 smoke: resumed Write result did not arrive",
+        "listen write streams smoke: resumed Write result did not arrive",
       )
   }
   let followup_written : @firestore.WriteResponse = listen_write_streams_decode(
@@ -483,7 +488,7 @@ async fn listen_write_streams_write_stream_check(
 }
 
 ///|
-/// End-to-end LISTEN-001 smoke check through real h2c/gRPC framing and
+/// End-to-end listen write streams smoke check through real h2c/gRPC framing and
 /// router/worker IPC. It covers document and query listeners, disconnect
 /// resume, branch isolation, removeTarget, and the Write stream state machine.
 pub async fn run_listen_write_streams_smoke(listen_addr : String) -> Unit {

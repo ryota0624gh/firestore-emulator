@@ -1,6 +1,6 @@
 ///|
 async test "evented unix domain socket round trip" {
-  let path = "/tmp/core006-test-\{now_ns()}.sock"
+  let path = "/tmp/evented-unix-socket-test-\{now_ns()}.sock"
   let listener = UnixListener::listen(path)
   @async.with_task_group(group => {
     defer listener.close()
@@ -24,7 +24,7 @@ async test "evented unix domain socket round trip" {
 
 ///|
 async test "evented unix listener accepts multiple connections" {
-  let path = "/tmp/core006-multi-\{now_ns()}.sock"
+  let path = "/tmp/evented-unix-socket-multi-\{now_ns()}.sock"
   let listener = UnixListener::listen(path)
   @async.with_task_group(group => {
     defer listener.close()
@@ -54,7 +54,7 @@ async test "evented unix listener accepts multiple connections" {
 
 ///|
 async test "connect waits when listener backlog is full" {
-  let path = "/tmp/core006-backlog-\{now_ns()}.sock"
+  let path = "/tmp/evented-unix-socket-backlog-\{now_ns()}.sock"
   let listener = UnixListener::listen(path, backlog=1)
   let fillers : Array[Int32] = []
   for _ in 0..<4 {

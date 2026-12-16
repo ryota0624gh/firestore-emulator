@@ -6,7 +6,7 @@ fn seed_import_export_document_name() -> String {
 ///|
 fn seed_import_export_expect(condition : Bool, message : String) -> Unit raise {
   if !condition {
-    raise Failure::Failure("IMPORT-001 smoke: \{message}")
+    raise Failure::Failure("seed import export smoke: \{message}")
   }
 }
 
@@ -127,11 +127,13 @@ fn seed_import_export_verify_document(
             _ => ""
           }
           raise Failure::Failure(
-            "IMPORT-001 smoke: field \{name} mismatch" + detail,
+            "seed import export smoke: field \{name} mismatch" + detail,
           )
         }
       None =>
-        raise Failure::Failure("IMPORT-001 smoke: field \{name} is missing")
+        raise Failure::Failure(
+          "seed import export smoke: field \{name} is missing",
+        )
     }
   }
 }
@@ -166,7 +168,7 @@ fn seed_import_export_expect_field(
       )
     None =>
       raise Failure::Failure(
-        "IMPORT-001 smoke: captured field \{name} is missing",
+        "seed import export smoke: captured field \{name} is missing",
       )
   }
 }
@@ -270,7 +272,7 @@ pub async fn run_seed_import_export_smoke(
         early_status == @moonrpc.Status::FailedPrecondition.code(),
         "ExportMain before freeze returned status \{early_status}, expected FAILED_PRECONDITION",
       )
-      // First non-main Firestore access freezes logical main under BRANCH-001.
+      // First non-main Firestore access freezes logical main.
       // Export must not depend on which worker materialized that branch.
       let frozen_copy = seed_import_export_get_document(
         channel, "seed-import-export-freeze",
@@ -295,14 +297,14 @@ pub async fn run_seed_import_export_smoke(
         "/firestore_export/firestore_export.overall_export_metadata",
       )
       seed_import_export_compare_exported_fields(exported)
-      println("IMPORT001_SMOKE_OK phase=json exported=1")
+      println("SEED_IMPORT_EXPORT_SMOKE_OK phase=json exported=1")
     } else if phase == "official" {
-      println("IMPORT001_SMOKE_OK phase=official")
+      println("SEED_IMPORT_EXPORT_SMOKE_OK phase=official")
     } else if phase == "captured" {
       seed_import_export_verify_captured_official_fixture(channel)
-      println("IMPORT001_SMOKE_OK phase=captured")
+      println("SEED_IMPORT_EXPORT_SMOKE_OK phase=captured")
     } else {
-      raise Failure::Failure("IMPORT-001 smoke: unknown phase \{phase}")
+      raise Failure::Failure("seed import export smoke: unknown phase \{phase}")
     }
   })
 }

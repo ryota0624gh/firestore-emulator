@@ -70,7 +70,7 @@ fn timestamp_precision_smoke_expect(
   message : String,
 ) -> Unit raise {
   if !condition {
-    raise Failure::Failure("CORE-034 smoke: \{message}")
+    raise Failure::Failure("timestamp precision smoke: \{message}")
   }
 }
 
@@ -95,7 +95,10 @@ fn timestamp_precision_smoke_assert_timestamp(
         "." +
         nanos.to_string(),
       )
-    _ => raise Failure::Failure("CORE-034 smoke: \{label} was not a timestamp")
+    _ =>
+      raise Failure::Failure(
+        "timestamp precision smoke: \{label} was not a timestamp",
+      )
   }
 }
 
@@ -115,10 +118,13 @@ fn timestamp_precision_smoke_assert_nested_timestamp(
           )
         None =>
           raise Failure::Failure(
-            "CORE-034 smoke: \{label} did not contain nested.inner",
+            "timestamp precision smoke: \{label} did not contain nested.inner",
           )
       }
-    _ => raise Failure::Failure("CORE-034 smoke: \{label} was not a map")
+    _ =>
+      raise Failure::Failure(
+        "timestamp precision smoke: \{label} was not a map",
+      )
   }
 }
 
@@ -142,7 +148,10 @@ fn timestamp_precision_smoke_assert_first_array_timestamp(
         label,
       )
     }
-    _ => raise Failure::Failure("CORE-034 smoke: \{label} was not an array")
+    _ =>
+      raise Failure::Failure(
+        "timestamp precision smoke: \{label} was not an array",
+      )
   }
 }
 
@@ -157,7 +166,10 @@ fn timestamp_precision_smoke_assert_empty_array(
         array.values.length() == 0,
         label + " array length was not 0",
       )
-    _ => raise Failure::Failure("CORE-034 smoke: \{label} was not an array")
+    _ =>
+      raise Failure::Failure(
+        "timestamp precision smoke: \{label} was not an array",
+      )
   }
 }
 

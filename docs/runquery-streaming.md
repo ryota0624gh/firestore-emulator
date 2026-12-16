@@ -1,6 +1,6 @@
 # RunQuery streaming and buffering design note
 
-Status: deliberate full-response buffering as of CORE-004-followup.
+Status: deliberate full-response buffering in the current implementation.
 
 ## Current execution shape
 

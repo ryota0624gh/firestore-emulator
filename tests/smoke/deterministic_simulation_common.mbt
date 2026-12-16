@@ -1,5 +1,5 @@
 ///|
-/// Shared SIM-001 request builders used by both whitebox tests and the
+/// Shared deterministic-simulation request builders used by both whitebox tests and the
 /// executable smoke mode.
 
 ///|

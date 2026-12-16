@@ -56,7 +56,7 @@ current 31-bit generator.
 ## Branch-scoped fault rules
 
 `CreateBranch.fault_rules` is a repeated structured `FaultRule` message whose
-fields mirror the FAULT-001 JSON object schema. `probability` is a
+fields mirror the fault-injection JSON object schema. `probability` is a
 `google.protobuf.DoubleValue` because proto3 needs to distinguish an omitted
 value (the JSON default, `1.0`) from an explicit zero. The rules are owned by
 the created branch rather than inherited by later children: they are evaluated

@@ -1,4 +1,4 @@
-name: GATE-002 protobuf spike
+name: Protobuf generation spike
 
 on:
   push:

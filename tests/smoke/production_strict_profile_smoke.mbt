@@ -4,7 +4,7 @@ fn production_strict_profile_smoke_expect(
   message : String,
 ) -> Unit raise {
   if !condition {
-    raise Failure::Failure("STRICT-001 smoke: \{message}")
+    raise Failure::Failure("production strict profile smoke: \{message}")
   }
 }
 
@@ -217,7 +217,7 @@ fn production_strict_profile_smoke_ttl_create() -> @firestore.CreateDocumentRequ
 }
 
 ///|
-/// End-to-end STRICT-001 smoke check through the real router/worker path. It
+/// End-to-end production strict profile smoke check through the real router/worker path. It
 /// verifies runtime compat/strict switching, document-size rejection,
 /// explicit composite-index management, build delay, hot-document
 /// throttling, and delayed TTL deletion.

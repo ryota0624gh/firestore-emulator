@@ -9,7 +9,7 @@ fn fault_injection_smoke_expect(
   message : String,
 ) -> Unit raise {
   if !condition {
-    raise Failure::Failure("FAULT-001 smoke: \{message}")
+    raise Failure::Failure("fault injection smoke: \{message}")
   }
 }
 
@@ -47,7 +47,7 @@ fn fault_injection_smoke_single_response(
 }
 
 ///|
-/// End-to-end FAULT-001 smoke check. CI starts the router with a scenario file;
+/// End-to-end fault injection smoke check. CI starts the router with a scenario file;
 /// this mode verifies first-N errors, commit-after-failure visibility, virtual
 /// delay, deterministic replay, and client-visible disconnect behavior across
 /// real router/worker IPC.

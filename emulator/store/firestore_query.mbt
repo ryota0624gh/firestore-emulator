@@ -1,5 +1,5 @@
 ///|
-/// StructuredQuery evaluation for CORE-004 RunQuery.
+/// StructuredQuery evaluation for Firestore RunQuery.
 
 ///|
 priv struct QueryEntry {
@@ -1156,7 +1156,7 @@ pub async fn DocumentStore::run_query(
   if request.explain_options is Some(_) {
     raise @wire.StatusError(
       @moonrpc.Status::Unimplemented,
-      "RunQuery explain options are outside CORE-004 scope",
+      "RunQuery explain options are not implemented",
     )
   }
   let query = match request.query_type {
@@ -1171,7 +1171,7 @@ pub async fn DocumentStore::run_query(
   if query.find_nearest is Some(_) {
     raise @wire.StatusError(
       @moonrpc.Status::Unimplemented,
-      "find_nearest vector queries are outside CORE-004 scope",
+      "find_nearest vector queries are not implemented",
     )
   }
   require_argument(

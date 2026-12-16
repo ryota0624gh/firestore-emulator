@@ -9,7 +9,7 @@ fn deterministic_simulation_smoke_expect(
   message : String,
 ) -> Unit raise {
   if !condition {
-    raise Failure::Failure("SIM-001 smoke: \{message}")
+    raise Failure::Failure("deterministic simulation smoke: \{message}")
   }
 }
 
@@ -48,7 +48,7 @@ fn deterministic_simulation_smoke_single_response(
 }
 
 ///|
-/// End-to-end SIM-001 smoke check. Firestore protobuf RPCs and emulator-internal
+/// End-to-end deterministic simulation smoke check. Firestore protobuf RPCs and emulator-internal
 /// binary control RPCs both cross the real router/worker IPC path.
 pub async fn run_deterministic_simulation_smoke(listen_addr : String) -> Unit {
   let (host, port) = @ipc.parse_host_port(listen_addr)
@@ -142,7 +142,9 @@ pub async fn run_deterministic_simulation_smoke(listen_addr : String) -> Unit {
           "server timestamp did not follow the branch virtual clock",
         )
       _ =>
-        raise Failure::Failure("SIM-001 smoke: serverTime was not a timestamp")
+        raise Failure::Failure(
+          "deterministic simulation smoke: serverTime was not a timestamp",
+        )
     }
 
     ignore(

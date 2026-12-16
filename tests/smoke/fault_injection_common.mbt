@@ -1,5 +1,5 @@
 ///|
-/// Shared FAULT-001 request builders used by whitebox tests and the executable
+/// Shared fault-injection request builders used by whitebox tests and the executable
 /// smoke mode.
 
 ///|
