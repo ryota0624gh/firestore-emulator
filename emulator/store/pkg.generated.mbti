@@ -4,6 +4,7 @@ package "ryota0624gh/firestore-emulator/emulator/store"
 import {
   "moonbitstack/moonrpc/wire",
   "ryota0624gh/firestore-emulator/emulator/control_wire",
+  "ryota0624gh/firestore-emulator/emulator/delivery",
   "ryota0624gh/firestore-emulator/emulator/fault",
   "ryota0624gh/firestore-emulator/emulator/simulation_types",
   "ryota0624gh/firestore-emulator/emulator/store_internal",
@@ -370,6 +371,7 @@ pub(all) struct DocumentStore {
   fault_rules : Array[@fault.FaultRule]
   mut production_strict : Bool
   mut pitr_enabled : Bool
+  delivery_states : Map[String, @delivery.DeliveryState]
 }
 pub fn DocumentStore::apply_pitr_runtime_config(Self, Bool) -> Unit
 pub fn DocumentStore::apply_replayed_pitr_transition(Self, String, Bool) -> Unit
@@ -379,6 +381,7 @@ pub fn DocumentStore::begin_transaction(Self, String, @v1.BeginTransactionReques
 pub fn DocumentStore::branch(Self, String) -> @store_internal.BranchDocuments
 pub fn DocumentStore::capture_main_seed_baseline(Self) -> Unit
 pub fn DocumentStore::commit_documents(Self, String, @v1.CommitRequest, Int64) -> @v1.CommitResponse raise
+pub fn DocumentStore::configure_delivery_subscription(Self, String, @delivery.DeliverySubscription) -> Unit
 pub fn DocumentStore::create_branch(Self, String, String, Int64) -> Unit raise
 pub fn DocumentStore::create_branch_with_fault_rules(Self, String, String, Int64, Array[@fault.FaultRule]) -> Unit raise
 pub fn DocumentStore::create_document(Self, String, @v1.CreateDocumentRequest, Int64) -> @v1.Document raise
@@ -387,6 +390,7 @@ pub fn DocumentStore::delete_branch(Self, String) -> Unit raise
 pub fn DocumentStore::delete_branch_allow_missing(Self, String) -> Unit raise
 pub fn DocumentStore::delete_document(Self, String, @v1.DeleteDocumentRequest, Int64) -> Unit raise
 pub fn DocumentStore::delete_index(Self, String, @control_wire.DeleteIndexRequest) -> Unit raise
+pub fn DocumentStore::delivery_state(Self, String) -> @delivery.DeliveryState
 pub fn DocumentStore::get_document(Self, String, @v1.GetDocumentRequest) -> @v1.Document raise
 pub fn DocumentStore::has_non_main_branch(Self) -> Bool
 pub fn DocumentStore::is_pitr_enabled(Self) -> Bool
@@ -398,6 +402,7 @@ pub fn DocumentStore::new_with_fault_rules(Array[@fault.FaultRule]) -> Self
 pub fn DocumentStore::reset_branch(Self, String, String, Int64) -> Unit raise
 pub fn DocumentStore::reset_branch_with_fault_rules(Self, String, String, Int64, Array[@fault.FaultRule]) -> Unit raise
 pub fn DocumentStore::reset_branch_with_fault_rules_allow_missing(Self, String, String, Int64, Array[@fault.FaultRule]) -> Unit raise
+pub fn DocumentStore::reset_delivery_state_for_replay(Self, String) -> Unit
 pub fn DocumentStore::reset_main_to_seed_baseline(Self) -> Unit
 pub fn DocumentStore::rollback_transaction(Self, String, @v1.RollbackRequest) -> Unit raise
 pub async fn DocumentStore::run_query(Self, String, @v1.RunQueryRequest, Int64) -> Array[@v1.RunQueryResponse]

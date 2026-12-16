@@ -1,0 +1,97 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/firestore-emulator/emulator/delivery"
+
+import {
+  "moonbitlang/core/debug",
+  "ryota0624gh/firestore_v1_proto/google/firestore/v1",
+}
+
+// Values
+pub fn default_delivery_subscription() -> DeliverySubscription
+
+pub fn encode_delivery_state_json(DeliveryState) -> String
+
+pub fn enqueue_document_mutation(DeliveryState, @v1.Document?, @v1.Document?, Int64) -> Unit
+
+pub fn parse_delivery_subscription(String) -> DeliverySubscription raise
+
+pub async fn process_due_deliveries(DeliveryState, Int64) -> Unit
+
+pub fn validate_delivery_subscription(DeliverySubscription) -> Unit raise
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct DeliveryAttempt {
+  message_id : String
+  subscription_id : String
+  ordering_key : String
+  attempt : Int32
+  scheduled_at_millis : Int64
+  outcome : String
+  duplicate : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DeliveryMessage {
+  id : String
+  subscription_id : String
+  event_type : String
+  ordering_key : String
+  document_name : String
+  payload : String
+  enqueue_time_millis : Int64
+  mut due_time_millis : Int64
+  mut ack_deadline_time_millis : Int64
+  mut attempt_count : Int32
+  mut status : DeliveryMessageStatus
+  mut duplicate_sent : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DeliveryMessageStatus {
+  Pending
+  InFlight
+  Acked
+  DeadLettered
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DeliveryPushResult {
+  PushAck
+  PushNack
+  PushTransportError
+}
+
+pub(all) struct DeliveryState {
+  branch : String
+  mut subscriptions : Map[String, DeliverySubscription]
+  messages : Array[DeliveryMessage]
+  attempts : Array[DeliveryAttempt]
+  dead_letters : Array[DeliveryMessage]
+  delivered_payloads : Array[String]
+  mut next_sequence : Int64
+  mut rng_state : Int64
+}
+pub fn DeliveryState::new(String, Int64) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DeliverySubscription {
+  id : String
+  endpoint : String
+  ordering_key : String
+  ack_deadline_millis : Int64
+  retry_initial_backoff_millis : Int64
+  retry_max_backoff_millis : Int64
+  max_attempts : Int32
+  duplicate_probability : Double
+  reorder_probability : Double
+  nack_probability : Double
+  ack_timeout_probability : Double
+  delay_millis : Int64
+}
+
+// Type aliases
+
+// Traits

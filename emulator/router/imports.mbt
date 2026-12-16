@@ -68,11 +68,14 @@ using @fault {type FaultCrashAfterCommit}
 ///|
 using @simulation {
   advance_virtual_clock_path,
+  configure_delivery_path,
   debug_echo_path,
   execute_simulation_rpc_async,
   get_branch_state_path,
   get_main_replication_state_path,
+  get_delivery_state_path,
   get_operation_log_path,
+  process_delivery_path,
   replay_main_baseline_path,
   replay_operation_log_path,
   should_record_operation,

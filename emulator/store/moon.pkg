@@ -6,6 +6,7 @@ import {
   "ryota0624gh/firestore-emulator/emulator/store_internal",
   "ryota0624gh/firestore-emulator/emulator/strict",
   "ryota0624gh/firestore-emulator/emulator/simulation_state",
+  "ryota0624gh/firestore-emulator/emulator/delivery",
   "ryota0624gh/firestore-emulator/emulator/ipc",
   "ryota0624gh/firestore_v1_proto/google/firestore/v1" @firestore,
   "ryota0624gh/firestore_v1_proto/google/type" @latlng,

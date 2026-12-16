@@ -1,6 +1,6 @@
 # Deterministic simulation
 
-[README overview](../README.md) | [Seed import and frozen-main export](seed-import-export.md) | [Fault injection](fault-injection.md) | [Production strict profile](production-strict-profile.md)
+[README overview](../README.md) | [Seed import and frozen-main export](seed-import-export.md) | [Fault injection](fault-injection.md) | [Eventarc delivery](eventarc-delivery.md) | [Production strict profile](production-strict-profile.md)
 
 ## Virtual clock and seeded randomness
 

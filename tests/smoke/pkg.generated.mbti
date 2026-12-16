@@ -14,6 +14,8 @@ pub async fn run_deterministic_simulation_smoke(String) -> Unit
 
 pub async fn run_document_crud_smoke(String) -> Unit
 
+pub async fn run_eventarc_delivery_smoke(String) -> Unit
+
 pub async fn run_fault_injection_smoke(String) -> Unit
 
 pub async fn run_listen_write_streams_smoke(String) -> Unit

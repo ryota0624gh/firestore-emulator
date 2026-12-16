@@ -11,6 +11,7 @@ pub(all) struct DocumentStore {
   fault_rules : Array[FaultRule]
   mut production_strict : Bool
   mut pitr_enabled : Bool
+  delivery_states : Map[String, @delivery.DeliveryState]
 }
 
 ///|
@@ -30,6 +31,7 @@ pub fn DocumentStore::new_with_fault_rules(
     fault_rules,
     production_strict: false,
     pitr_enabled: false,
+    delivery_states: Map([]),
   }
 }
 
@@ -233,6 +235,69 @@ pub fn DocumentStore::branch(
       state
     }
   }
+}
+
+///|
+/// Return the branch-scoped delivery runtime, creating it from the branch's
+/// deterministic seed on first use. Subscriptions are simulation input and live
+/// outside document snapshots; delivery queue state is reset when a branch is
+/// reset or replayed.
+pub fn DocumentStore::delivery_state(
+  self : DocumentStore,
+  branch : String,
+) -> @delivery.DeliveryState {
+  match self.delivery_states.get(branch) {
+    Some(state) => state
+    None => {
+      let state = @delivery.DeliveryState::new(
+        branch,
+        self.branch(branch).initial_seed,
+      )
+      self.delivery_states[branch] = state
+      state
+    }
+  }
+}
+
+///|
+pub fn DocumentStore::configure_delivery_subscription(
+  self : DocumentStore,
+  branch : String,
+  subscription : @delivery.DeliverySubscription,
+) -> Unit {
+  self.delivery_state(branch).subscriptions[subscription.id] = subscription
+}
+
+///|
+/// Reset volatile queue/attempt state for replay while preserving the
+/// subscriptions that are deterministic execution input.
+pub fn DocumentStore::reset_delivery_state_for_replay(
+  self : DocumentStore,
+  branch : String,
+) -> Unit {
+  let current = self.delivery_state(branch)
+  let reset = @delivery.DeliveryState::new(
+    branch,
+    self.branch(branch).initial_seed,
+  )
+  reset.subscriptions = current.subscriptions
+  self.delivery_states[branch] = reset
+}
+
+///|
+fn DocumentStore::record_delivery_mutation(
+  self : DocumentStore,
+  branch : String,
+  before : @firestore.Document?,
+  after : @firestore.Document?,
+  now_millis : Int64,
+) -> Unit {
+  @delivery.enqueue_document_mutation(
+    self.delivery_state(branch),
+    before,
+    after,
+    now_millis,
+  )
 }
 
 ///|
@@ -477,6 +542,7 @@ pub fn DocumentStore::delete_branch(
   require_argument(branch != "main", "main is reserved and cannot be deleted")
   ignore(self.existing_branch(branch))
   self.branches.remove(branch)
+  self.delivery_states.remove(branch)
   self.remove_branch_transactions(branch)
 }
 
@@ -491,6 +557,7 @@ pub fn DocumentStore::delete_branch_allow_missing(
   validate_branch_id(branch)
   require_argument(branch != "main", "main is reserved and cannot be deleted")
   self.branches.remove(branch)
+  self.delivery_states.remove(branch)
   self.remove_branch_transactions(branch)
 }
 
@@ -549,6 +616,7 @@ pub fn DocumentStore::reset_branch_with_fault_rules_allow_missing(
     fault_rules,
     self.pitr_enabled,
   )
+  self.delivery_states.remove(branch)
   self.remove_branch_transactions(branch)
 }
 
@@ -871,6 +939,49 @@ fn write_document_name(write : @firestore.Write) -> String {
 }
 
 ///|
+fn delivery_write_names(writes : Array[@firestore.Write]) -> Array[String] {
+  let names : Array[String] = []
+  for write in writes {
+    let name = write_document_name(write)
+    if name != "" {
+      push_unique(names, name)
+    }
+  }
+  names
+}
+
+///|
+fn capture_delivery_preimages(
+  state : BranchDocuments,
+  names : Array[String],
+) -> Array[@firestore.Document?] {
+  let befores : Array[@firestore.Document?] = []
+  for name in names {
+    befores.push(state.documents.get(name))
+  }
+  befores
+}
+
+///|
+fn DocumentStore::record_commit_delivery_events(
+  self : DocumentStore,
+  branch : String,
+  names : Array[String],
+  befores : Array[@firestore.Document?],
+  now_millis : Int64,
+) -> Unit {
+  let state = self.branch(branch)
+  for index, name in names {
+    self.record_delivery_mutation(
+      branch,
+      befores[index],
+      state.documents.get(name),
+      now_millis,
+    )
+  }
+}
+
+///|
 fn check_precondition(
   precondition : @firestore.Precondition?,
   existing : @firestore.Document?,
@@ -1029,6 +1140,7 @@ pub fn DocumentStore::create_document(
   state.documents[name] = stored
   record_document_revision(state, name, Some(stored), now_millis)
   record_hot_document_write(self.production_strict, state, name, now_millis)
+  self.record_delivery_mutation(branch, None, Some(stored), now_millis)
   apply_read_mask(stored, request.mask)
 }
 
@@ -1132,6 +1244,7 @@ pub fn DocumentStore::update_document(
   }
   validate_document_name(input.name)
   let state = self.writable_branch(branch)
+  let before_document = state.documents.get(input.name)
   let (updated, _, _) = update_document_in_state(
     state,
     input,
@@ -1140,6 +1253,12 @@ pub fn DocumentStore::update_document(
     [],
     now_millis,
     self.production_strict,
+  )
+  self.record_delivery_mutation(
+    branch,
+    before_document,
+    Some(updated),
+    now_millis,
   )
   apply_read_mask(updated, request.mask)
 }
@@ -1164,6 +1283,7 @@ pub fn DocumentStore::delete_document(
   state.documents.remove(request.name)
   if existing is Some(_) {
     record_document_revision(state, request.name, None, now_millis)
+    self.record_delivery_mutation(branch, existing, None, now_millis)
   }
   record_hot_document_write(
     self.production_strict,
@@ -2057,6 +2177,8 @@ fn DocumentStore::commit_transaction(
   }
   transaction.active = false
   self.transactions.remove(transaction_key(request.transaction))
+  let delivery_names = delivery_write_names(request.writes)
+  let delivery_befores = capture_delivery_preimages(state, delivery_names)
   let working_state = clone_branch(state)
   let working = DocumentStore::new()
   working.production_strict = self.production_strict
@@ -2066,6 +2188,9 @@ fn DocumentStore::commit_transaction(
     results.push(working.apply_write(branch, write, now_millis))
   }
   adopt_working_branch(state, working_state)
+  self.record_commit_delivery_events(
+    branch, delivery_names, delivery_befores, now_millis,
+  )
   let response : @firestore.CommitResponse = Default::default()
   response.write_results = results
   response.commit_time = Some(timestamp_from_unix_millis(now_millis))
@@ -2109,6 +2234,8 @@ pub fn DocumentStore::commit_documents(
     "CommitRequest.writes must not be empty",
   )
   let state = self.branch(branch)
+  let delivery_names = delivery_write_names(request.writes)
+  let delivery_befores = capture_delivery_preimages(state, delivery_names)
   let working_state = clone_branch(state)
   let working = DocumentStore::new()
   working.production_strict = self.production_strict
@@ -2119,6 +2246,9 @@ pub fn DocumentStore::commit_documents(
     results.push(working.apply_write(branch, write, now_millis))
   }
   adopt_working_branch(state, working_state)
+  self.record_commit_delivery_events(
+    branch, delivery_names, delivery_befores, now_millis,
+  )
   let response : @firestore.CommitResponse = Default::default()
   response.write_results = results
   response.commit_time = Some(timestamp_from_unix_millis(now_millis))

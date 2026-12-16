@@ -15,6 +15,7 @@ let firestore_rpc_paths : Array[String] = [
   reset_branch_path, list_branches_path, set_strict_mode_path, get_strict_mode_path,
   set_production_profile_path, get_production_profile_path, set_pitr_config_path,
   get_pitr_config_path, create_index_path, delete_index_path, list_indexes_path,
+  configure_delivery_path, get_delivery_state_path, process_delivery_path,
 ]
 
 ///|

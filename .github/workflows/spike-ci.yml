@@ -119,6 +119,7 @@ jobs:
           "$smoke_exe" deterministic-simulation-smoke "127.0.0.1:$port"
           "$smoke_exe" fault-injection-smoke "127.0.0.1:$port"
           "$smoke_exe" production-strict-profile-smoke "127.0.0.1:$port"
+          "$smoke_exe" eventarc-delivery-smoke "127.0.0.1:$port"
 
           # Branch restart recovery uses its own mutable-main seed phase, so run it
           # against a fresh router before the import/export checks.
@@ -205,6 +206,6 @@ jobs:
 
       - name: Generated interfaces and formatting are clean
         run: |
-          moon info emulator/firestore_wire emulator/simulation_types emulator/fault emulator/control_wire emulator/store_internal emulator/strict emulator/simulation_state emulator/store emulator/listen emulator/fault_injection emulator/seed emulator/branch_control emulator/rpc_dispatch emulator/simulation tests/smoke emulator/router emulator/ipc emulator/branch emulator/launch cmd/firestore-emulator tests/firestore-emulator-smoke
-          moon fmt emulator/firestore_wire emulator/simulation_types emulator/fault emulator/control_wire emulator/store_internal emulator/strict emulator/simulation_state emulator/store emulator/listen emulator/fault_injection emulator/seed emulator/branch_control emulator/rpc_dispatch emulator/simulation tests/smoke emulator/router emulator/ipc emulator/branch emulator/launch cmd/firestore-emulator tests/firestore-emulator-smoke
+          moon info emulator/firestore_wire emulator/simulation_types emulator/fault emulator/control_wire emulator/store_internal emulator/strict emulator/simulation_state emulator/store emulator/delivery emulator/listen emulator/fault_injection emulator/seed emulator/branch_control emulator/rpc_dispatch emulator/simulation tests/smoke emulator/router emulator/ipc emulator/branch emulator/launch cmd/firestore-emulator tests/firestore-emulator-smoke
+          moon fmt emulator/firestore_wire emulator/simulation_types emulator/fault emulator/control_wire emulator/store_internal emulator/strict emulator/simulation_state emulator/store emulator/delivery emulator/listen emulator/fault_injection emulator/seed emulator/branch_control emulator/rpc_dispatch emulator/simulation tests/smoke emulator/router emulator/ipc emulator/branch emulator/launch cmd/firestore-emulator tests/firestore-emulator-smoke
           git diff --exit-code

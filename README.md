@@ -70,6 +70,9 @@ fault rules, parent branch, and idle TTL.
 - [Deterministic simulation](docs/deterministic-simulation.md): branch virtual
   clocks, seeded randomness, operation logs, replay, fingerprints, MVCC, and
   PITR validation.
+- [Eventarc delivery](docs/eventarc-delivery.md): CloudEvents push delivery,
+  virtual-time retry/backoff, ordering keys, dead letters, and deterministic
+  duplicate/reorder/ack-deadline injection.
 - [Production strict profile](docs/production-strict-profile.md): document
   limits, hot-document write limits, composite-index requirements, and delayed
   TTL deletion.

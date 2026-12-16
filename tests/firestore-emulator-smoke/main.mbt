@@ -26,6 +26,7 @@ fn usage() -> String {
     #|  fault-injection-smoke <listen>
     #|  listen-write-streams-smoke <listen>
     #|  production-strict-profile-smoke <listen>
+    #|  eventarc-delivery-smoke <listen>
     #|  seed-import-export-smoke <listen> <output-dir> <json|official|captured>
     #|  deterministic-restart-replay-smoke <listen> <work-dir> <record|replay>
     #|
@@ -59,6 +60,8 @@ async fn run_smoke(args : Array[String]) -> Unit {
       @smoke.run_listen_write_streams_smoke(listen_addr)
     ["production-strict-profile-smoke", listen_addr] =>
       @smoke.run_production_strict_profile_smoke(listen_addr)
+    ["eventarc-delivery-smoke", listen_addr] =>
+      @smoke.run_eventarc_delivery_smoke(listen_addr)
     ["seed-import-export-smoke", listen_addr, output_dir, phase] =>
       @smoke.run_seed_import_export_smoke(listen_addr, output_dir, phase)
     ["deterministic-restart-replay-smoke", listen_addr, work_dir, phase] =>

@@ -3,6 +3,7 @@ import {
   "ryota0624gh/firestore-emulator/emulator/simulation",
   "ryota0624gh/firestore-emulator/emulator/simulation_types",
   "ryota0624gh/firestore-emulator/emulator/simulation_state",
+  "ryota0624gh/firestore-emulator/emulator/delivery",
   "ryota0624gh/firestore-emulator/emulator/fault",
   "ryota0624gh/firestore-emulator/emulator/control_wire",
   "ryota0624gh/firestore-emulator/emulator/branch_control",
@@ -22,10 +23,12 @@ import {
   "moonbitlang/core/json",
   "moonbitlang/async",
   "moonbitlang/async/fs",
+  "moonbitlang/async/socket",
   "moonbitstack/moonrpc",
   "moonbitstack/moonrpc/wire",
   "moonbitstack/moonrpc/net",
   "moonbitstack/moonhttp/header",
+  "moonbitstack/moonnet/tcp",
 }
 
 supported_targets = "native"
