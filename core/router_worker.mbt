@@ -12,8 +12,10 @@ let firestore_rpc_paths : Array[String] = [
   "/google.firestore.v1.Firestore/Listen", "/google.firestore.v1.Firestore/ListDocuments",
   "/google.firestore.v1.Firestore/ListCollectionIds", "/google.firestore.v1.Firestore/BatchWrite",
   advance_virtual_clock_path, get_operation_log_path, replay_operation_log_path,
-  get_branch_state_path, debug_echo_path, create_branch_path, delete_branch_path,
+  get_branch_state_path, export_main_path, debug_echo_path, create_branch_path, delete_branch_path,
   reset_branch_path, list_branches_path, set_strict_mode_path, get_strict_mode_path,
+  set_production_profile_path, get_production_profile_path, set_pitr_config_path,
+  get_pitr_config_path, create_index_path, delete_index_path, list_indexes_path,
 ]
 
 ///|
@@ -92,6 +94,7 @@ priv struct ProxyStream {
   deadline_millis : Int32?
   metadata : Array[(Bytes, Bytes)]
   inbound : @async.Queue[InboundEvent]
+  requires_baseline_sync : Bool
   mut next_req_index : Int32
   mut halfclose_sent : Bool
   mut cancel_sent : Bool
@@ -206,7 +209,14 @@ async fn forward_responses(
 
 ///|
 fn replicate_main_rpc(branch : String, path : String) -> Bool {
-  branch == "main" && path.has_prefix("/google.firestore.v1.Firestore/")
+  branch == "main" &&
+  path != listen_stream_path &&
+  (
+    path.has_prefix("/google.firestore.v1.Firestore/") ||
+    path == advance_virtual_clock_path ||
+    path == create_index_path ||
+    path == delete_index_path
+  )
 }
 
 ///|
@@ -241,11 +251,682 @@ fn close_worker_connections(conns : Array[UnixConn]) -> Unit {
 }
 
 ///|
+priv struct WorkerRpcOutcome {
+  status : Int32
+  message : String
+  responses : Array[Bytes]
+}
+
+///|
+fn worker_outcomes_equal(
+  left : WorkerRpcOutcome,
+  right : WorkerRpcOutcome,
+) -> Bool {
+  if left.status != right.status || left.message != right.message {
+    return false
+  }
+  if left.responses.length() != right.responses.length() {
+    return false
+  }
+  for i in 0..<left.responses.length() {
+    if left.responses[i] != right.responses[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+async fn read_worker_outcome(conn : UnixConn) -> WorkerRpcOutcome {
+  let responses : Array[Bytes] = []
+  for ;; {
+    match read_frame(conn) {
+      ResponseMessage(payload) => responses.push(payload)
+      ResponseEnd(status~, message~) =>
+        return WorkerRpcOutcome::{ status, message, responses, }
+      _ => ()
+    }
+  }
+  raise Failure::Failure("worker RPC ended without a response")
+}
+
+///|
+async fn write_worker_unary(
+  conn : UnixConn,
+  st : ProxyStream,
+  production_strict : Bool,
+  pitr_enabled : Bool,
+  payload : Bytes,
+) -> Unit {
+  write_frame(
+    conn,
+    Open(
+      path=st.path,
+      branch=st.branch,
+      deadline_millis=st.deadline_millis,
+      metadata=metadata_with_router_runtime(
+        st.metadata,
+        production_strict,
+        pitr_enabled,
+      ),
+    ),
+  )
+  write_frame(conn, Message(payload))
+  write_frame(conn, HalfClose)
+}
+
+///|
+/// Execute one accepted main RPC on every worker and require byte-identical
+/// outcomes. Main seed RPCs are unary in the implemented Firestore surface;
+/// completing the client stream before dispatch lets the router define the
+/// freeze boundary in completed-RPC order.
+async fn execute_replicated_main_rpc(
+  server : RouterServer,
+  st : ProxyStream,
+  payload : Bytes,
+) -> WorkerRpcOutcome {
+  let worker_ids = replication_worker_ids(server, st.worker_id, true)
+  let conns : Array[UnixConn] = []
+  let opened = try {
+    for worker_id in worker_ids {
+      let conn = UnixConn::connect(server.worker_paths[worker_id.to_int()])
+      write_worker_unary(
+        conn,
+        st,
+        server.production_strict,
+        server.pitr_enabled,
+        payload,
+      )
+      conns.push(conn)
+    }
+    true
+  } catch {
+    _ => false
+  }
+  if !opened {
+    close_worker_connections(conns)
+    raise Failure::Failure("replicated worker is unavailable")
+  }
+  defer close_worker_connections(conns)
+  let outcomes : Array[WorkerRpcOutcome] = []
+  for conn in conns {
+    outcomes.push(read_worker_outcome(conn))
+  }
+  let primary = outcomes[0]
+  for i in 1..<outcomes.length() {
+    if !worker_outcomes_equal(primary, outcomes[i]) {
+      raise Failure::Failure(
+        "replicated worker outcome diverged on worker \{worker_ids[i]}",
+      )
+    }
+  }
+  primary
+}
+
+///|
+async fn open_replicated_write_stream(
+  server : RouterServer,
+  st : ProxyStream,
+) -> Array[UnixConn] {
+  let worker_ids = replication_worker_ids(server, st.worker_id, true)
+  let conns : Array[UnixConn] = []
+  let opened = try {
+    for worker_id in worker_ids {
+      let conn = UnixConn::connect(server.worker_paths[worker_id.to_int()])
+      write_frame(
+        conn,
+        Open(
+          path=st.path,
+          branch=st.branch,
+          deadline_millis=st.deadline_millis,
+          metadata=metadata_with_router_runtime(
+            st.metadata,
+            server.production_strict,
+            server.pitr_enabled,
+          ),
+        ),
+      )
+      conns.push(conn)
+    }
+    true
+  } catch {
+    _ => false
+  }
+  if !opened {
+    close_worker_connections(conns)
+    raise Failure::Failure("replicated worker is unavailable")
+  }
+  conns
+}
+
+///|
+/// Read the single response produced for one normalized WriteRequest. Unlike
+/// unary RPCs, a successful Write stream stays open, so ResponseEnd is only
+/// expected for stream errors or after the client half-closes.
+async fn read_write_stream_outcome(conn : UnixConn) -> WorkerRpcOutcome {
+  let responses : Array[Bytes] = []
+  for ;; {
+    match read_frame(conn) {
+      ResponseMessage(payload) => {
+        responses.push(payload)
+        return WorkerRpcOutcome::{ status: 0, message: "", responses, }
+      }
+      ResponseEnd(status~, message~) =>
+        return WorkerRpcOutcome::{ status, message, responses, }
+      _ => ()
+    }
+  }
+  raise Failure::Failure("worker Write stream ended without a response")
+}
+
+///|
+async fn execute_replicated_write_message(
+  server : RouterServer,
+  st : ProxyStream,
+  conns : Array[UnixConn],
+  write_state : WriteStreamState,
+  payload : Bytes,
+) -> WorkerRpcOutcome {
+  server.baseline_lock.acquire()
+  defer server.baseline_lock.release()
+  if server.main_frozen {
+    raise failed_precondition("main is frozen and accepts no writes")
+  }
+  let normalized = normalize_write_stream_request(
+    write_state,
+    st.worker_id,
+    st.branch,
+    payload,
+  )
+  server.main_seed_journal.push(OperationLogEntry::{
+    path: st.path,
+    payload: normalized,
+    status: 0,
+    message: "",
+    responses: [],
+  })
+  for conn in conns {
+    write_frame(conn, Message(normalized))
+  }
+  let outcomes : Array[WorkerRpcOutcome] = []
+  for conn in conns {
+    outcomes.push(read_write_stream_outcome(conn))
+  }
+  let primary = outcomes[0]
+  for i in 1..<outcomes.length() {
+    if !worker_outcomes_equal(primary, outcomes[i]) {
+      raise Failure::Failure("replicated worker Write stream outcome diverged")
+    }
+  }
+  primary
+}
+
+///|
+async fn close_replicated_write_stream(
+  conns : Array[UnixConn],
+) -> WorkerRpcOutcome {
+  for conn in conns {
+    write_frame(conn, HalfClose)
+  }
+  let outcomes : Array[WorkerRpcOutcome] = []
+  for conn in conns {
+    outcomes.push(read_write_stream_outcome(conn))
+  }
+  let primary = outcomes[0]
+  for i in 1..<outcomes.length() {
+    if !worker_outcomes_equal(primary, outcomes[i]) {
+      raise Failure::Failure("replicated worker Write stream close diverged")
+    }
+  }
+  primary
+}
+
+///|
+async fn cancel_replicated_write_stream(conns : Array[UnixConn]) -> Unit {
+  for conn in conns {
+    write_frame(conn, Cancel) catch {
+      _ => ()
+    }
+  }
+}
+
+///|
+/// Proxy a main-branch Write stream in lockstep across every worker. Each
+/// client message is normalized once by the router, journaled before dispatch,
+/// and then executed on all replicas so generated stream IDs and virtual-clock
+/// advancements remain byte-identical. Listen is intentionally excluded from
+/// main replication because target lifecycle messages do not consume the
+/// simulation clock or mutate documents.
+async fn proxy_replicated_main_write_stream(
+  server : RouterServer,
+  st : ProxyStream,
+) -> Unit {
+  let conns = open_replicated_write_stream(server, st) catch {
+    _ => {
+      st.finished = true
+      send_end(
+        st.live,
+        st.stream_id,
+        status_unavailable(),
+        "replicated worker is unavailable",
+      )
+      return
+    }
+  }
+  defer close_worker_connections(conns)
+  let write_state = WriteStreamState::new()
+  for ;; {
+    let event = st.inbound.get() catch {
+      _ => {
+        cancel_replicated_write_stream(conns)
+        return
+      }
+    }
+    match event {
+      InboundMessage(payload) => {
+        let mut recovered_after_error = false
+        let outcome = execute_replicated_write_message(
+          server, st, conns, write_state, payload,
+        ) catch {
+          error => {
+            match error {
+              @wire.StatusError(status, message) => {
+                st.finished = true
+                send_end(st.live, st.stream_id, status.code(), message)
+                return
+              }
+              _ => ()
+            }
+            recovered_after_error = true
+            try {
+              ensure_main_replicas(server)
+              latest_main_journal_outcome(server)
+            } catch {
+              recovery_error => {
+                st.finished = true
+                send_end(
+                  st.live,
+                  st.stream_id,
+                  status_unavailable(),
+                  "Write stream replication failed and recovery was incomplete: \{recovery_error}",
+                )
+                return
+              }
+            }
+          }
+        }
+        if outcome.status == fault_disconnect_status {
+          st.finished = true
+          st.live.conn.close()
+          return
+        }
+        if outcome.responses.length() > 0 {
+          send_frames(
+            st.live,
+            st.live.engine.push(st.stream_id, outcome.responses),
+          ) catch {
+            _ => return
+          }
+        }
+        if recovered_after_error {
+          st.finished = true
+          send_end(
+            st.live,
+            st.stream_id,
+            status_unavailable(),
+            "Write stream replication was interrupted after replica recovery",
+          )
+          return
+        }
+        if outcome.status != 0 {
+          st.finished = true
+          send_end(st.live, st.stream_id, outcome.status, outcome.message)
+          return
+        }
+      }
+      InboundHalfClose => {
+        let outcome = close_replicated_write_stream(conns) catch {
+          _ => {
+            st.finished = true
+            send_end(
+              st.live,
+              st.stream_id,
+              status_unavailable(),
+              "replicated worker Write stream close failed",
+            )
+            return
+          }
+        }
+        st.finished = true
+        send_end(st.live, st.stream_id, outcome.status, outcome.message)
+        return
+      }
+      InboundCancel => {
+        cancel_replicated_write_stream(conns)
+        return
+      }
+    }
+  }
+}
+
+///|
+async fn try_worker_control_rpc(
+  server : RouterServer,
+  worker_id : Int32,
+  path : String,
+  branch : String,
+  payload : Bytes,
+) -> (Int32, Bytes, String)? {
+  Some(worker_control_rpc(server, worker_id, path, branch, payload)) catch {
+    _ => None
+  }
+}
+
+///|
+fn encode_main_seed_journal(server : RouterServer) -> Bytes {
+  encode_operation_log(OperationLog::{
+    branch: "main",
+    seed: simulation_seed_for_branch("main"),
+    initial_clock_millis: simulation_initial_clock_millis(),
+    baseline_kind: OperationLogBaselineKind::Main,
+    baseline_fingerprint: "router-seed-journal",
+    baseline_snapshot: b"",
+    entries: server.main_seed_journal.copy(),
+  })
+}
+
+///|
+async fn replay_main_journal_on_worker(
+  server : RouterServer,
+  worker_id : Int32,
+  payload : Bytes,
+) -> Unit {
+  let mut last_error = "worker is unavailable"
+  for _ in 0..<150 {
+    match
+      try_worker_control_rpc(
+        server, worker_id, replay_main_baseline_path, "main", payload,
+      ) {
+      Some((0, _, _)) => return
+      Some((_, _, message)) => last_error = message
+      None => ()
+    }
+    @async.sleep(20)
+  }
+  raise failed_precondition(
+    "worker " +
+    worker_id.to_string() +
+    " could not replay the main seed journal: " +
+    last_error,
+  )
+}
+
+///|
+priv struct MainReplicationState {
+  state : Bytes
+  journal_entries : Int64
+}
+
+///|
+fn decode_main_replication_state(payload : Bytes) -> MainReplicationState raise {
+  require_argument(
+    payload.length() >= 8,
+    "main replication state payload is truncated",
+  )
+  let mut journal_entries = 0L
+  for i in 0..<8 {
+    journal_entries = journal_entries * 256L +
+      payload[payload.length() - 8 + i].to_int().to_int64()
+  }
+  MainReplicationState::{
+    state: payload[:payload.length() - 8].to_owned(),
+    journal_entries,
+  }
+}
+
+///|
+async fn read_worker_main_replication_state(
+  server : RouterServer,
+  worker_id : Int32,
+) -> MainReplicationState? {
+  match
+    try_worker_control_rpc(
+      server, worker_id, get_main_replication_state_path, "main", b"",
+    ) {
+    Some((0, payload, _)) =>
+      Some(decode_main_replication_state(payload)) catch {
+        _ => None
+      }
+    _ => None
+  }
+}
+
+///|
+/// Verify that every worker has the same canonical main state and the same
+/// number of journaled seed operations accepted by this router. The operation
+/// count detects simultaneous worker restarts whose empty states would
+/// otherwise be equal to each other.
+async fn verify_main_replicas_locked(server : RouterServer) -> Unit {
+  let expected_entries = server.main_seed_journal.length().to_int64()
+  let mut reference : Bytes? = None
+  for worker_id in 0..<server.worker_paths.length() {
+    match read_worker_main_replication_state(server, worker_id) {
+      Some(replication_state) => {
+        if replication_state.journal_entries != expected_entries {
+          raise failed_precondition(
+            "worker " +
+            worker_id.to_string() +
+            " main seed journal length diverged",
+          )
+        }
+        match reference {
+          Some(expected) =>
+            if replication_state.state != expected {
+              raise failed_precondition(
+                "worker " +
+                worker_id.to_string() +
+                " main baseline replication state diverged",
+              )
+            }
+          None => reference = Some(replication_state.state)
+        }
+      }
+      None =>
+        raise failed_precondition(
+          "worker " +
+          worker_id.to_string() +
+          " is unavailable for baseline verification",
+        )
+    }
+  }
+}
+
+///|
+/// Rebuild every worker's main branch from its captured post-import baseline
+/// plus the router-owned journal, then verify canonical replication state.
+/// Replaying all replicas avoids deciding which replica is authoritative after
+/// a partial failure: the accepted journal is authoritative.
+async fn recover_main_replicas_locked(server : RouterServer) -> Unit {
+  let journal = encode_main_seed_journal(server)
+  for worker_id in 0..<server.worker_paths.length() {
+    replay_main_journal_on_worker(server, worker_id, journal)
+  }
+  verify_main_replicas_locked(server)
+}
+
+///|
+async fn ensure_main_replicas_locked(server : RouterServer) -> Unit {
+  let consistent = try {
+    verify_main_replicas_locked(server)
+    true
+  } catch {
+    _ => false
+  }
+  if !consistent {
+    recover_main_replicas_locked(server)
+  }
+}
+
+///|
+async fn ensure_main_replicas(server : RouterServer) -> Unit {
+  server.baseline_lock.acquire()
+  defer server.baseline_lock.release()
+  ensure_main_replicas_locked(server)
+}
+
+///|
+async fn wait_main_replication_quiet(server : RouterServer) -> Unit {
+  for ;; {
+    if server.main_replication_pending == 0 {
+      return
+    }
+    @async.sleep(1)
+  }
+}
+
+///|
+async fn collect_replicated_main_payload(st : ProxyStream) -> Bytes {
+  let payloads : Array[Bytes] = []
+  for ;; {
+    match st.inbound.get() {
+      InboundMessage(payload) => payloads.push(payload)
+      InboundHalfClose => break
+      InboundCancel =>
+        raise Failure::Failure("replicated main RPC was cancelled")
+    }
+  }
+  if payloads.length() != 1 {
+    raise invalid_argument("expected exactly one protobuf request message")
+  }
+  payloads[0]
+}
+
+///|
+async fn send_proxy_outcome(
+  st : ProxyStream,
+  outcome : WorkerRpcOutcome,
+) -> Unit {
+  if outcome.status == fault_disconnect_status {
+    st.finished = true
+    st.live.conn.close()
+    return
+  }
+  if outcome.responses.length() > 0 {
+    send_frames(st.live, st.live.engine.push(st.stream_id, outcome.responses)) catch {
+      _ => return
+    }
+  }
+  st.finished = true
+  send_end(st.live, st.stream_id, outcome.status, outcome.message)
+}
+
+///|
+async fn latest_main_journal_outcome(server : RouterServer) -> WorkerRpcOutcome {
+  for worker_id in 0..<server.worker_paths.length() {
+    match
+      try_worker_control_rpc(
+        server, worker_id, get_operation_log_path, "main", b"",
+      ) {
+      Some((0, payload, _)) => {
+        let log = decode_operation_log(payload)
+        if log.entries.length() > 0 {
+          let entry = log.entries[log.entries.length() - 1]
+          return WorkerRpcOutcome::{
+            status: entry.status,
+            message: entry.message,
+            responses: entry.responses,
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  raise Failure::Failure("no recovered main operation outcome is available")
+}
+
+///|
+async fn proxy_replicated_main_stream(
+  server : RouterServer,
+  st : ProxyStream,
+) -> Unit {
+  let payload = collect_replicated_main_payload(st) catch {
+    error => {
+      st.finished = true
+      send_end(
+        st.live,
+        st.stream_id,
+        status_invalid_argument(),
+        "invalid replicated main RPC: \{error}",
+      )
+      return
+    }
+  }
+  server.baseline_lock.acquire()
+  defer server.baseline_lock.release()
+  server.main_seed_journal.push(OperationLogEntry::{
+    path: st.path,
+    payload,
+    status: 0,
+    message: "",
+    responses: [],
+  })
+  let outcome = execute_replicated_main_rpc(server, st, payload) catch {
+    _ =>
+      try {
+        recover_main_replicas_locked(server)
+        latest_main_journal_outcome(server)
+      } catch {
+        recovery_error => {
+          st.finished = true
+          send_end(
+            st.live,
+            st.stream_id,
+            status_unavailable(),
+            "main baseline replication failed and recovery was incomplete: \{recovery_error}",
+          )
+          return
+        }
+      }
+  }
+  send_proxy_outcome(st, outcome)
+}
+
+///|
+fn finish_main_replication(server : RouterServer) -> Unit {
+  server.main_replication_pending = server.main_replication_pending - 1
+}
+
+///|
 async fn proxy_stream(server : RouterServer, st : ProxyStream) -> Unit {
   defer st.live.proxies.remove(st.stream_id)
   defer st.inbound.close()
   let replicate = replicate_main_rpc(st.branch, st.path)
-  let worker_ids = replication_worker_ids(server, st.worker_id, replicate)
+  if replicate {
+    if st.path == write_stream_path {
+      proxy_replicated_main_write_stream(server, st)
+    } else {
+      defer finish_main_replication(server)
+      proxy_replicated_main_stream(server, st)
+    }
+    return
+  }
+  if st.requires_baseline_sync {
+    wait_main_replication_quiet(server)
+    ensure_main_replicas(server) catch {
+      error => {
+        st.finished = true
+        send_end(
+          st.live,
+          st.stream_id,
+          status_unavailable(),
+          "main baseline replicas are unavailable: \{error}",
+        )
+        return
+      }
+    }
+    server.baseline_synced_branches[st.branch] = true
+  }
+  let worker_ids = replication_worker_ids(server, st.worker_id, false)
   let conns : Array[UnixConn] = []
   let mut connected = true
   for worker_id in worker_ids {
@@ -277,7 +958,11 @@ async fn proxy_stream(server : RouterServer, st : ProxyStream) -> Unit {
           path=st.path,
           branch=st.branch,
           deadline_millis=st.deadline_millis,
-          metadata=st.metadata,
+          metadata=metadata_with_router_runtime(
+            st.metadata,
+            server.production_strict,
+            server.pitr_enabled,
+          ),
         ),
       )
     }
@@ -326,6 +1011,109 @@ async fn cancel_proxy(live : Live, stream_id : Int32) -> Unit {
 }
 
 ///|
+let production_profile_metadata_key : String = "x-emulator-production-profile"
+
+///|
+fn production_profile_name(strict : Bool) -> String {
+  if strict {
+    "strict"
+  } else {
+    "compat"
+  }
+}
+
+///|
+fn parse_production_profile(profile : String) -> Bool raise {
+  if profile == "strict" {
+    true
+  } else if profile == "compat" {
+    false
+  } else {
+    raise invalid_argument("production profile must be 'compat' or 'strict'")
+  }
+}
+
+///|
+fn metadata_bytes_text(value : Bytes) -> String {
+  @utf8.decode_lossy(value[:])
+}
+
+///|
+fn metadata_with_production_profile(
+  metadata : Array[(Bytes, Bytes)],
+  strict : Bool,
+) -> Array[(Bytes, Bytes)] {
+  let result : Array[(Bytes, Bytes)] = []
+  for pair in metadata {
+    if metadata_bytes_text(pair.0) != production_profile_metadata_key {
+      result.push(pair)
+    }
+  }
+  result.push(
+    (
+      @utf8.encode(production_profile_metadata_key),
+      @utf8.encode(production_profile_name(strict)),
+    ),
+  )
+  result
+}
+
+///|
+fn production_strict_from_metadata(metadata : Array[(Bytes, Bytes)]) -> Bool {
+  for pair in metadata {
+    if metadata_bytes_text(pair.0) == production_profile_metadata_key {
+      return metadata_bytes_text(pair.1) == "strict"
+    }
+  }
+  false
+}
+
+///|
+let pitr_config_metadata_key : String = "x-emulator-pitr-enabled"
+
+///|
+fn metadata_with_pitr_config(
+  metadata : Array[(Bytes, Bytes)],
+  enabled : Bool,
+) -> Array[(Bytes, Bytes)] {
+  let result : Array[(Bytes, Bytes)] = []
+  for pair in metadata {
+    if metadata_bytes_text(pair.0) != pitr_config_metadata_key {
+      result.push(pair)
+    }
+  }
+  result.push(
+    (
+      @utf8.encode(pitr_config_metadata_key),
+      @utf8.encode(if enabled { "true" } else { "false" }),
+    ),
+  )
+  result
+}
+
+///|
+fn pitr_enabled_from_metadata(metadata : Array[(Bytes, Bytes)]) -> Bool {
+  for pair in metadata {
+    if metadata_bytes_text(pair.0) == pitr_config_metadata_key {
+      return metadata_bytes_text(pair.1) == "true"
+    }
+  }
+  false
+}
+
+///|
+fn metadata_with_router_runtime(
+  metadata : Array[(Bytes, Bytes)],
+  production_strict : Bool,
+  pitr_enabled : Bool,
+) -> Array[(Bytes, Bytes)] {
+  metadata_with_pitr_config(
+    metadata_with_production_profile(metadata, production_strict),
+    pitr_enabled,
+  )
+}
+
+///|
 fn branch_from_metadata(ctx : @moonrpc.RpcContext) -> String {
   match ctx.metadata_get(b"x-emulator-branch") {
     Some(value) => {
@@ -354,7 +1142,9 @@ fn main_write_path(path : String) -> Bool {
   path == delete_document_path ||
   path == commit_path ||
   path == "/google.firestore.v1.Firestore/BatchWrite" ||
-  path == "/google.firestore.v1.Firestore/Write"
+  path == "/google.firestore.v1.Firestore/Write" ||
+  path == create_index_path ||
+  path == delete_index_path
 }
 
 ///|
@@ -367,7 +1157,19 @@ async fn worker_control_rpc(
 ) -> (Int32, Bytes, String) {
   let conn = UnixConn::connect(server.worker_paths[worker_id.to_int()])
   defer conn.close()
-  write_frame(conn, Open(path~, branch~, deadline_millis=None, metadata=[]))
+  write_frame(
+    conn,
+    Open(
+      path~,
+      branch~,
+      deadline_millis=None,
+      metadata=metadata_with_router_runtime(
+        [],
+        server.production_strict,
+        server.pitr_enabled,
+      ),
+    ),
+  )
   write_frame(conn, Message(payload))
   write_frame(conn, HalfClose)
   let responses : Array[Bytes] = []
@@ -447,12 +1249,16 @@ async fn router_create_branch(server : RouterServer, payload : Bytes) -> Bytes {
   let parent = control_parent_branch(request)
   if parent != "main" {
     ignore(require_registered_branch(server, parent))
+    if !server.branch_worker_state_valid(parent) {
+      raise failed_precondition("parent " + invalidated_branch_message(parent))
+    }
   }
   require_argument(request.seed >= 0L, "seed must not be negative")
   require_argument(
     request.seed < 2147483648L,
     "seed must fit the 31-bit generator",
   )
+  ignore(parse_branch_fault_rules(request.branch_id, request.fault_rules))
   let effective_seed = if request.seed == 0L {
     simulation_seed_for_branch(request.branch_id)
   } else {
@@ -463,7 +1269,7 @@ async fn router_create_branch(server : RouterServer, payload : Bytes) -> Bytes {
     branch_id: request.branch_id,
     parent_branch: parent,
     seed: effective_seed,
-    fault_rules: copy_strings(request.fault_rules),
+    fault_rules: copy_branch_fault_rules(request.fault_rules),
     idle_ttl_seconds: request.idle_ttl_seconds,
     created_at_unix_ms: now,
     last_accessed_at_unix_ms: now,
@@ -473,6 +1279,9 @@ async fn router_create_branch(server : RouterServer, payload : Bytes) -> Bytes {
     info.idle_ttl_seconds >= 0,
     "idle_ttl_seconds must not be negative",
   )
+  server.main_frozen = true
+  wait_main_replication_quiet(server)
+  ensure_main_replicas(server)
   let worker_id = match server.affinity.assignment(parent) {
     Some(parent_worker) =>
       server.affinity.assign_worker(info.branch_id, parent_worker)
@@ -482,8 +1291,11 @@ async fn router_create_branch(server : RouterServer, payload : Bytes) -> Bytes {
   errdefer {
     server.branches.remove(info.branch_id)
     server.affinity.release(info.branch_id)
+    server.branch_worker_restarts.remove(info.branch_id)
   }
   send_create_to_worker(server, worker_id, info)
+  server.record_branch_worker_state(info.branch_id, worker_id)
+  server.baseline_synced_branches[info.branch_id] = true
   server.main_frozen = true
   encode_control_message(info)
 }
@@ -497,19 +1309,23 @@ async fn router_delete_branch(server : RouterServer, payload : Bytes) -> Bytes {
     Some(worker) => worker
     None => raise failed_precondition("branch has no worker assignment")
   }
-  let key = BranchKey::{ branch_id: info.branch_id, }
-  let (status, _response, message) = worker_control_rpc(
-    server,
-    worker_id,
-    delete_branch_path,
-    info.branch_id,
-    encode_control_message(key),
-  )
-  if status != 0 {
-    raise failed_precondition("worker rejected DeleteBranch: " + message)
+  if server.branch_worker_state_valid(info.branch_id) {
+    let key = BranchKey::{ branch_id: info.branch_id, }
+    let (status, _response, message) = worker_control_rpc(
+      server,
+      worker_id,
+      delete_branch_path,
+      info.branch_id,
+      encode_control_message(key),
+    )
+    if status != 0 && status != status_not_found() {
+      raise failed_precondition("worker rejected DeleteBranch: " + message)
+    }
   }
   server.branches.remove(info.branch_id)
   server.affinity.release(info.branch_id)
+  server.branch_worker_restarts.remove(info.branch_id)
+  server.baseline_synced_branches.remove(info.branch_id)
   b""
 }
 
@@ -520,7 +1336,14 @@ async fn router_reset_branch(server : RouterServer, payload : Bytes) -> Bytes {
   let info = require_registered_branch(server, request.branch_id)
   if info.parent_branch != "main" {
     ignore(require_registered_branch(server, info.parent_branch))
+    if !server.branch_worker_state_valid(info.parent_branch) {
+      raise failed_precondition(
+        "parent " + invalidated_branch_message(info.parent_branch),
+      )
+    }
   }
+  wait_main_replication_quiet(server)
+  ensure_main_replicas(server)
   let worker_id = match server.affinity.assignment(info.branch_id) {
     Some(worker) => worker
     None => raise failed_precondition("branch has no worker assignment")
@@ -529,7 +1352,7 @@ async fn router_reset_branch(server : RouterServer, payload : Bytes) -> Bytes {
     branch_id: info.branch_id,
     parent_branch: info.parent_branch,
     seed: info.seed,
-    fault_rules: copy_strings(info.fault_rules),
+    fault_rules: copy_branch_fault_rules(info.fault_rules),
     idle_ttl_seconds: info.idle_ttl_seconds,
     created_at_unix_ms: info.created_at_unix_ms,
     last_accessed_at_unix_ms: info.last_accessed_at_unix_ms,
@@ -545,6 +1368,7 @@ async fn router_reset_branch(server : RouterServer, payload : Bytes) -> Bytes {
   if status != 0 {
     raise failed_precondition("worker rejected ResetBranch: " + message)
   }
+  server.record_branch_worker_state(info.branch_id, worker_id)
   let now = @async.now()
   info.created_at_unix_ms = now
   info.last_accessed_at_unix_ms = now
@@ -561,11 +1385,54 @@ fn router_list_branches(server : RouterServer) -> Bytes raise {
 }
 
 ///|
+async fn broadcast_production_profile(
+  server : RouterServer,
+  strict : Bool,
+) -> Unit {
+  let request = ProductionProfile::{ profile: production_profile_name(strict), }
+  let payload = encode_control_message(request)
+  for worker_id in 0..<server.worker_paths.length() {
+    let (status, _response, message) = worker_control_rpc(
+      server, worker_id, set_production_profile_path, "main", payload,
+    )
+    if status != 0 {
+      raise failed_precondition(
+        "worker " +
+        worker_id.to_string() +
+        " rejected SetProductionProfile: " +
+        message,
+      )
+    }
+  }
+}
+
+///|
+async fn broadcast_pitr_config(server : RouterServer, enabled : Bool) -> Unit {
+  let request = PitrConfig::{ enabled, }
+  let payload = encode_control_message(request)
+  for worker_id in 0..<server.worker_paths.length() {
+    let (status, _response, message) = worker_control_rpc(
+      server, worker_id, set_pitr_config_path, "main", payload,
+    )
+    if status != 0 {
+      raise failed_precondition(
+        "worker " +
+        worker_id.to_string() +
+        " rejected SetPitrConfig: " +
+        message,
+      )
+    }
+  }
+}
+
+///|
 async fn dispatch_router_control_rpc(
   server : RouterServer,
   path : String,
   payload : Bytes,
 ) -> Bytes {
+  server.control_lock.acquire()
+  defer server.control_lock.release()
   if path == create_branch_path {
     router_create_branch(server, payload)
   } else if path == delete_branch_path {
@@ -580,6 +1447,29 @@ async fn dispatch_router_control_rpc(
     encode_control_message(request)
   } else if path == get_strict_mode_path {
     let response = StrictMode::{ enabled: server.strict_mode, }
+    encode_control_message(response)
+  } else if path == set_production_profile_path {
+    let request : ProductionProfile = decode_control_message(payload)
+    let strict = parse_production_profile(request.profile)
+    broadcast_production_profile(server, strict)
+    server.production_strict = strict
+    let response = ProductionProfile::{
+      profile: production_profile_name(server.production_strict),
+    }
+    encode_control_message(response)
+  } else if path == get_production_profile_path {
+    let response = ProductionProfile::{
+      profile: production_profile_name(server.production_strict),
+    }
+    encode_control_message(response)
+  } else if path == set_pitr_config_path {
+    let request : PitrConfig = decode_control_message(payload)
+    broadcast_pitr_config(server, request.enabled)
+    server.pitr_enabled = request.enabled
+    let response = PitrConfig::{ enabled: server.pitr_enabled, }
+    encode_control_message(response)
+  } else if path == get_pitr_config_path {
+    let response = PitrConfig::{ enabled: server.pitr_enabled, }
     encode_control_message(response)
   } else {
     raise @wire.StatusError(
@@ -649,6 +1539,8 @@ async fn expire_idle_branches(server : RouterServer) -> Unit {
       let worker_id = server.affinity.assignment(branch)
       server.branches.remove(branch)
       server.affinity.release(branch)
+      server.branch_worker_restarts.remove(branch)
+      server.baseline_synced_branches.remove(branch)
       match worker_id {
         Some(worker) => {
           let key = BranchKey::{ branch_id: branch, }
@@ -683,7 +1575,7 @@ async fn scan_proxy_streams(
   for stream_id in stream_ids {
     match live.engine.streams.get(stream_id) {
       Some(stream) => {
-        if branch_control_path(stream.path) {
+        if router_control_path(stream.path) {
           if stream.headers_complete &&
             stream.end_stream_recv &&
             !stream.response_ended &&
@@ -695,14 +1587,22 @@ async fn scan_proxy_streams(
           }
           continue
         }
+        let branch = branch_from_metadata(stream.ctx)
+        let replicated_main = replicate_main_rpc(branch, stream.path)
+        let replicated_write_stream = replicated_main &&
+          stream.path == write_stream_path
+        let proxy_ready = !replicated_main ||
+          replicated_write_stream ||
+          stream.end_stream_recv
         if live.proxies.get(stream_id) is None &&
           stream.headers_complete &&
+          proxy_ready &&
           !stream.response_ended &&
           !(stream.state is @stream.Closed) {
-          let branch = branch_from_metadata(stream.ctx)
           let now = @async.now()
           let mut allowed = true
           let mut worker_id = 0
+          let mut branch_state_invalid = false
           if branch == "main" {
             worker_id = server.affinity.assign(branch)
           } else {
@@ -716,12 +1616,16 @@ async fn scan_proxy_streams(
                     Some(worker) => worker
                     None => server.affinity.assign(branch)
                   }
+                  branch_state_invalid = !server.branch_worker_state_valid(
+                    branch,
+                  )
                 }
               None =>
                 if server.strict_mode {
                   allowed = false
                 } else {
                   worker_id = server.affinity.assign(branch)
+                  server.record_branch_worker_state(branch, worker_id)
                   server.branches[branch] = BranchInfo::{
                     branch_id: branch,
                     parent_branch: "main",
@@ -742,11 +1646,27 @@ async fn scan_proxy_streams(
               status_not_found(),
               "branch is not explicitly created: " + branch,
             )
+          } else if branch_state_invalid && stream.path != debug_echo_path {
+            send_end(
+              live,
+              stream_id,
+              status_failed_precondition(),
+              invalidated_branch_message(branch),
+            )
           } else {
             if branch != "main" && stream.path != debug_echo_path {
               server.main_frozen = true
             }
             if branch == "main" &&
+              stream.path == export_main_path &&
+              !server.main_frozen {
+              send_end(
+                live,
+                stream_id,
+                status_failed_precondition(),
+                "main is not frozen; ExportMain rejected",
+              )
+            } else if branch == "main" &&
               server.main_frozen &&
               main_write_path(stream.path) {
               send_end(
@@ -769,12 +1689,19 @@ async fn scan_proxy_streams(
                 deadline_millis: stream.ctx.deadline_millis,
                 metadata,
                 inbound: @async.Queue(kind=Unbounded),
+                requires_baseline_sync: branch != "main" &&
+                stream.path != debug_echo_path &&
+                server.baseline_synced_branches.get(branch) is None,
                 next_req_index: 0,
                 halfclose_sent: false,
                 cancel_sent: false,
                 finished: false,
               }
               live.proxies[stream_id] = st
+              if replicated_main && !replicated_write_stream {
+                server.main_replication_pending = server.main_replication_pending +
+                  1
+              }
               group.spawn_bg(allow_failure=true, () => proxy_stream(server, st))
             }
           }
@@ -863,27 +1790,103 @@ async fn drive_connection(
 pub struct RouterServer {
   worker_paths : Array[String]
   affinity : BranchAffinity
+  priv worker_supervisor : WorkerSupervisor?
+  priv branch_worker_restarts : Map[String, Int32]
   priv mut listener : @tcp.Listener?
   priv mut next_conn : Int32
   priv mut main_frozen : Bool
   priv branches : Map[String, BranchInfo]
+  priv control_lock : @async.Mutex
   priv mut strict_mode : Bool
+  priv mut production_strict : Bool
+  priv mut pitr_enabled : Bool
+  priv baseline_lock : @async.Mutex
+  priv main_seed_journal : Array[OperationLogEntry]
+  priv mut main_replication_pending : Int32
+  priv baseline_synced_branches : Map[String, Bool]
 }
 
 ///|
-pub fn RouterServer::new(worker_paths : Array[String]) -> RouterServer raise {
+fn router_server(
+  worker_paths : Array[String],
+  worker_supervisor : WorkerSupervisor?,
+) -> RouterServer raise {
   if worker_paths.length() == 0 {
     raise Failure::Failure("at least one worker is required")
   }
   RouterServer::{
     worker_paths,
     affinity: BranchAffinity::new(worker_paths.length()),
+    worker_supervisor,
+    branch_worker_restarts: Map([]),
     listener: None,
     next_conn: 0,
     main_frozen: false,
     branches: Map([]),
+    control_lock: @async.Mutex::Mutex(),
     strict_mode: false,
+    production_strict: false,
+    pitr_enabled: false,
+    baseline_lock: @async.Mutex::Mutex(),
+    main_seed_journal: [],
+    main_replication_pending: 0,
+    baseline_synced_branches: Map([]),
   }
+}
+
+///|
+pub fn RouterServer::new(worker_paths : Array[String]) -> RouterServer raise {
+  router_server(worker_paths, None)
+}
+
+///|
+fn RouterServer::new_supervised(
+  worker_paths : Array[String],
+  worker_supervisor : WorkerSupervisor,
+) -> RouterServer raise {
+  router_server(worker_paths, Some(worker_supervisor))
+}
+
+///|
+fn RouterServer::worker_restart_count(
+  self : RouterServer,
+  worker_id : Int32,
+) -> Int32 {
+  match self.worker_supervisor {
+    Some(supervisor) => supervisor.restart_count(worker_id)
+    None => 0
+  }
+}
+
+///|
+fn RouterServer::record_branch_worker_state(
+  self : RouterServer,
+  branch : String,
+  worker_id : Int32,
+) -> Unit {
+  self.branch_worker_restarts[branch] = self.worker_restart_count(worker_id)
+}
+
+///|
+fn RouterServer::branch_worker_state_valid(
+  self : RouterServer,
+  branch : String,
+) -> Bool {
+  match self.affinity.assignment(branch) {
+    Some(worker_id) =>
+      match self.branch_worker_restarts.get(branch) {
+        Some(restart_count) =>
+          restart_count == self.worker_restart_count(worker_id)
+        None => false
+      }
+    None => false
+  }
+}
+
+///|
+fn invalidated_branch_message(branch : String) -> String {
+  "branch state was invalidated by a worker restart; reset the branch or delete and recreate it before retrying: " +
+  branch
 }
 
 ///|
@@ -980,13 +1983,16 @@ async fn supervise_worker(
   worker_id : Int32,
   socket_path : String,
   fault_scenario : String,
+  seed_import : String,
 ) -> Unit {
   for ;; {
-    let args = if fault_scenario == "" {
-      ["worker", worker_id.to_string(), socket_path]
-    } else {
-      ["worker", worker_id.to_string(), socket_path, fault_scenario]
-    }
+    let args = [
+      "worker",
+      worker_id.to_string(),
+      socket_path,
+      fault_scenario,
+      seed_import,
+    ]
     let process = @process.spawn(group, self_exe, args, no_wait=true)
     @fs.write_file(
       worker_pid_path(socket_dir, worker_id),
@@ -1030,9 +2036,16 @@ pub async fn run_router(
   worker_count : Int32,
   socket_dir : String,
   fault_scenario : String,
+  production_profile : String,
+  seed_import : String,
 ) -> Unit {
+  let initial_production_strict = parse_production_profile(production_profile)
   if fault_scenario != "" {
     ignore(load_fault_scenario_file(fault_scenario))
+  }
+  if seed_import != "" {
+    let validation_store = DocumentStore::new()
+    ignore(load_seed_import_file(validation_store, seed_import))
   }
   let workers = if worker_count <= 0 { cpu_count() } else { worker_count }
   if workers <= 0 {
@@ -1056,13 +2069,17 @@ pub async fn run_router(
           i,
           worker_paths[i.to_int()],
           fault_scenario,
+          seed_import,
         )
       })
     }
     for path in worker_paths {
       wait_unix_ready(path)
     }
-    let server = RouterServer::new(worker_paths)
+    let server = RouterServer::new_supervised(worker_paths, supervisor)
+    broadcast_production_profile(server, initial_production_strict)
+    server.production_strict = initial_production_strict
+    ensure_main_replicas(server)
     let (host, port) = parse_host_port(listen_addr)
     let bound = server.bind(host~, port~)
     println(
@@ -1147,7 +2164,9 @@ async fn worker_connection(
   defer conn.close()
   let first = read_frame(conn) catch { _ => return }
   match first {
-    Open(path~, branch~, deadline_millis~, ..) => {
+    Open(path~, branch~, deadline_millis~, metadata~) => {
+      store.set_production_strict(production_strict_from_metadata(metadata))
+      store.set_pitr_enabled(pitr_enabled_from_metadata(metadata))
       let started = @async.now()
       let request_payloads : Array[Bytes] = []
       let listen_client = if path == listen_stream_path {
@@ -1303,15 +2322,21 @@ pub async fn run_worker(
   worker_id : Int32,
   socket_path : String,
   fault_scenario : String,
+  seed_import : String,
 ) -> Unit {
   let fault_rules = if fault_scenario == "" {
     []
   } else {
     load_fault_scenario_file(fault_scenario)
   }
-  let listener = UnixListener::listen(socket_path)
   let store = DocumentStore::new_with_fault_rules(fault_rules)
   let listen_registry = ListenRegistry::new()
+  if seed_import != "" {
+    let imported = load_seed_import_file(store, seed_import)
+    println("worker \{worker_id} imported \{imported} seed documents")
+  }
+  store.capture_main_seed_baseline()
+  let listener = UnixListener::listen(socket_path)
   defer listener.close()
   println(
     "mode=worker worker-id=\{worker_id} status=serving socket=\{socket_path}",

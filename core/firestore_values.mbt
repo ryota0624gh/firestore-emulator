@@ -28,6 +28,11 @@ fn aborted(message : String) -> @wire.StatusError {
 }
 
 ///|
+fn resource_exhausted(message : String) -> @wire.StatusError {
+  @wire.StatusError(@moonrpc.Status::ResourceExhausted, message)
+}
+
+///|
 fn require_argument(condition : Bool, message : String) -> Unit raise {
   if !condition {
     raise invalid_argument(message)
@@ -400,6 +405,58 @@ fn clone_value(value : @firestore.Value) -> @firestore.Value {
 }
 
 ///|
+/// Firestore document timestamps are stored at microsecond precision. Query
+/// operands deliberately do not use this normalization: they keep the client's
+/// original nanosecond value.
+fn truncate_timestamp_to_micros(
+  timestamp : @wellknown.Timestamp,
+) -> @wellknown.Timestamp {
+  let truncated : @wellknown.Timestamp = Default::default()
+  truncated.seconds = timestamp.seconds
+  truncated.nanos = timestamp.nanos - timestamp.nanos % 1000
+  truncated
+}
+
+///|
+fn normalize_document_value(value : @firestore.Value) -> @firestore.Value {
+  match value.value_type {
+    @firestore.Value_ValueType::TimestampValue(timestamp) => {
+      let normalized : @firestore.Value = Default::default()
+      normalized.value_type = @firestore.Value_ValueType::TimestampValue(
+        truncate_timestamp_to_micros(timestamp),
+      )
+      normalized
+    }
+    @firestore.Value_ValueType::ArrayValue(array) => {
+      let values : Array[@firestore.Value] = []
+      for item in array.values {
+        values.push(normalize_document_value(item))
+      }
+      array_value(values)
+    }
+    @firestore.Value_ValueType::MapValue(map) => {
+      let fields : Map[String, @firestore.Value] = Map([])
+      for key, item in map.fields {
+        fields[key] = normalize_document_value(item)
+      }
+      map_value(fields)
+    }
+    _ => clone_value(value)
+  }
+}
+
+///|
+fn normalize_document_fields(
+  fields : Map[String, @firestore.Value],
+) -> Map[String, @firestore.Value] {
+  let normalized : Map[String, @firestore.Value] = Map([])
+  for key, value in fields {
+    normalized[key] = normalize_document_value(value)
+  }
+  normalized
+}
+
+///|
 pub fn clone_document(document : @firestore.Document) -> @firestore.Document {
   let cloned : @firestore.Document = Default::default()
   cloned.name = document.name
@@ -596,6 +653,67 @@ fn value_equal(left : @firestore.Value, right : @firestore.Value) -> Bool {
 }
 
 ///|
+/// Storage equality detects whether a write actually changed the document.
+/// Unlike transform operand equality, integer and double values are different
+/// types even when numerically equivalent; NaN is the same stored value as
+/// NaN so repeated transforms do not look like mutations.
+fn stored_value_equal(
+  left : @firestore.Value,
+  right : @firestore.Value,
+) -> Bool {
+  match (left.value_type, right.value_type) {
+    (
+      @firestore.Value_ValueType::DoubleValue(left_double),
+      @firestore.Value_ValueType::DoubleValue(right_double),
+    ) =>
+      if left_double.is_nan() && right_double.is_nan() {
+        true
+      } else {
+        left_double == right_double
+      }
+    (
+      @firestore.Value_ValueType::ArrayValue(left_array),
+      @firestore.Value_ValueType::ArrayValue(right_array),
+    ) => {
+      if left_array.values.length() != right_array.values.length() {
+        return false
+      }
+      for i in 0..<left_array.values.length() {
+        if !stored_value_equal(left_array.values[i], right_array.values[i]) {
+          return false
+        }
+      }
+      true
+    }
+    (
+      @firestore.Value_ValueType::MapValue(left_map),
+      @firestore.Value_ValueType::MapValue(right_map),
+    ) => stored_fields_equal(left_map.fields, right_map.fields)
+    (left_type, right_type) => left_type == right_type
+  }
+}
+
+///|
+fn stored_fields_equal(
+  left : Map[String, @firestore.Value],
+  right : Map[String, @firestore.Value],
+) -> Bool {
+  if left.length() != right.length() {
+    return false
+  }
+  for key, left_value in left {
+    match right.get(key) {
+      Some(right_value) =>
+        if !stored_value_equal(left_value, right_value) {
+          return false
+        }
+      None => return false
+    }
+  }
+  true
+}
+
+///|
 fn array_contains(
   values : Array[@firestore.Value],
   needle : @firestore.Value,
@@ -656,6 +774,98 @@ fn numeric_increment(
 }
 
 ///|
+fn compare_transform_int_double(left : Int64, right : Double) -> Int32 {
+  if left == 0L && right == 0.0 {
+    return 0
+  }
+  compare_int_double(left, right)
+}
+
+///|
+fn compare_transform_doubles(left : Double, right : Double) -> Int32 {
+  if left == 0.0 && right == 0.0 {
+    0
+  } else if left < right {
+    -1
+  } else if left > right {
+    1
+  } else {
+    0
+  }
+}
+
+///|
+fn compare_transform_numbers(
+  left : @firestore.Value,
+  right : @firestore.Value,
+) -> Int32 {
+  match (left.value_type, right.value_type) {
+    (
+      @firestore.Value_ValueType::IntegerValue(left_value),
+      @firestore.Value_ValueType::IntegerValue(right_value),
+    ) => compare_int64(left_value, right_value)
+    (
+      @firestore.Value_ValueType::IntegerValue(left_value),
+      @firestore.Value_ValueType::DoubleValue(right_value),
+    ) => compare_transform_int_double(left_value, right_value)
+    (
+      @firestore.Value_ValueType::DoubleValue(left_value),
+      @firestore.Value_ValueType::IntegerValue(right_value),
+    ) => -compare_transform_int_double(right_value, left_value)
+    (
+      @firestore.Value_ValueType::DoubleValue(left_value),
+      @firestore.Value_ValueType::DoubleValue(right_value),
+    ) => compare_transform_doubles(left_value, right_value)
+    _ => 0
+  }
+}
+
+///|
+fn is_double_nan(value : @firestore.Value) -> Bool {
+  match value.value_type {
+    @firestore.Value_ValueType::DoubleValue(double) => double.is_nan()
+    _ => false
+  }
+}
+
+///|
+fn numeric_minimum_maximum(
+  current : @firestore.Value?,
+  operand : @firestore.Value,
+  maximum : Bool,
+) -> @firestore.Value raise {
+  match operand.value_type {
+    @firestore.Value_ValueType::IntegerValue(_)
+    | @firestore.Value_ValueType::DoubleValue(_) => ()
+    _ => raise invalid_argument("Input must be int64 or double.")
+  }
+  match current {
+    Some(existing) =>
+      match existing.value_type {
+        @firestore.Value_ValueType::IntegerValue(_)
+        | @firestore.Value_ValueType::DoubleValue(_) => {
+          if is_double_nan(existing) || is_double_nan(operand) {
+            return if is_double_nan(existing) {
+              clone_value(existing)
+            } else {
+              clone_value(operand)
+            }
+          }
+          let compared = compare_transform_numbers(existing, operand)
+          let use_operand = if maximum { compared < 0 } else { compared > 0 }
+          if use_operand {
+            clone_value(operand)
+          } else {
+            clone_value(existing)
+          }
+        }
+        _ => clone_value(operand)
+      }
+    None => clone_value(operand)
+  }
+}
+
+///|
 fn current_array(current : @firestore.Value?) -> Array[@firestore.Value] {
   match current {
     Some(existing) =>
@@ -709,8 +919,9 @@ fn apply_field_transform(
       let values = current_array(current)
       let result : @firestore.Value = Default::default()
       for element in elements.values {
-        if !array_contains(values, element) {
-          values.push(clone_value(element))
+        let normalized_element = normalize_document_value(element)
+        if !array_contains(values, normalized_element) {
+          values.push(normalized_element)
         }
       }
       result.value_type = @firestore.Value_ValueType::ArrayValue({ values, })
@@ -725,10 +936,14 @@ fn apply_field_transform(
       elements,
     ) => {
       let existing = current_array(current)
+      let removals : Array[@firestore.Value] = []
+      for element in elements.values {
+        removals.push(normalize_document_value(element))
+      }
       let values : Array[@firestore.Value] = []
       for element in existing {
         let mut remove = false
-        for removal in elements.values {
+        for removal in removals {
           if value_equal(element, removal) {
             remove = true
             break
@@ -747,16 +962,16 @@ fn apply_field_transform(
       )
       null_result
     }
-    @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(_) =>
-      raise @wire.StatusError(
-        @moonrpc.Status::Unimplemented,
-        "maximum transform is outside CORE-003 scope",
-      )
-    @firestore.DocumentTransform_FieldTransform_TransformType::Minimum(_) =>
-      raise @wire.StatusError(
-        @moonrpc.Status::Unimplemented,
-        "minimum transform is outside CORE-003 scope",
-      )
+    @firestore.DocumentTransform_FieldTransform_TransformType::Maximum(operand) => {
+      let result = numeric_minimum_maximum(current, operand, true)
+      set_field(document, transform.field_path, result)
+      result
+    }
+    @firestore.DocumentTransform_FieldTransform_TransformType::Minimum(operand) => {
+      let result = numeric_minimum_maximum(current, operand, false)
+      set_field(document, transform.field_path, result)
+      result
+    }
     @firestore.DocumentTransform_FieldTransform_TransformType::NotSet =>
       raise invalid_argument("field transform type is required")
   }

@@ -26,6 +26,8 @@ async fn run_config(config : @core.LaunchConfig) -> Unit {
         config.workers,
         runtime_socket_dir(config),
         config.fault_scenario,
+        config.production_profile,
+        config.seed_import,
       )
     @core.Mode::Worker =>
       match config.worker_id {
@@ -36,6 +38,7 @@ async fn run_config(config : @core.LaunchConfig) -> Unit {
               "/tmp/firestore-emulator-worker-\{worker_id}.sock",
             ),
             config.fault_scenario,
+            config.seed_import,
           )
         None => raise Failure::Failure("worker-id is required")
       }
@@ -44,11 +47,27 @@ async fn run_config(config : @core.LaunchConfig) -> Unit {
     @core.Mode::Core003Smoke => @core.run_core003_smoke(config.listen_addr)
     @core.Mode::Core004Smoke => @core.run_core004_smoke(config.listen_addr)
     @core.Mode::Core005Smoke => @core.run_core005_smoke(config.listen_addr)
+    @core.Mode::Core034Smoke => @core.run_core034_smoke(config.listen_addr)
     @core.Mode::Branch001Smoke => @core.run_branch001_smoke(config.listen_addr)
     @core.Mode::Branch002Smoke => @core.run_branch002_smoke(config.listen_addr)
+    @core.Mode::Branch036Smoke =>
+      @core.run_branch036_smoke(config.listen_addr, config.socket_dir)
     @core.Mode::Sim001Smoke => @core.run_sim001_smoke(config.listen_addr)
     @core.Mode::Fault001Smoke => @core.run_fault001_smoke(config.listen_addr)
     @core.Mode::Listen001Smoke => @core.run_listen001_smoke(config.listen_addr)
+    @core.Mode::Strict001Smoke => @core.run_strict001_smoke(config.listen_addr)
+    @core.Mode::Import001Smoke =>
+      @core.run_import001_smoke(
+        config.listen_addr,
+        config.socket_dir,
+        config.worker_socket_path.unwrap_or("json"),
+      )
+    @core.Mode::Sim001RestartSmoke =>
+      @core.run_sim001_restart_smoke(
+        config.listen_addr,
+        config.socket_dir,
+        config.worker_socket_path.unwrap_or("record"),
+      )
   }
 }
 

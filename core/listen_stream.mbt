@@ -623,7 +623,7 @@ async fn add_listen_target(
     @firestore.Target_ResumeType::ResumeToken(token) =>
       decode_listen_resume_token(token)
     @firestore.Target_ResumeType::ReadTime(read_time) => {
-      validate_read_time(read_time)
+      validate_read_time(state, read_time)
       Some(revision_at_read_time(state, read_time))
     }
     @firestore.Target_ResumeType::NotSet => None

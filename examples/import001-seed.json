@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "project": "e2e",
+  "database": "(default)",
+  "documents": [
+    {
+      "path": "items/imported",
+      "fields": {
+        "name": "imported",
+        "score": 42,
+        "ratio": { "$double": "1.25" },
+        "precise_int": { "$integer": "9223372036854775807" },
+        "flag": true,
+        "missing": null,
+        "when": { "$timestamp": { "seconds": "1700000000", "nanos": 123456000 } },
+        "location": { "$geoPoint": { "latitude": 35.681236, "longitude": 139.767125 } },
+        "owner": { "$reference": "users/owner" },
+        "payload": { "$bytes": "AAEC/w==" },
+        "labels": ["alpha", 2, false],
+        "nested": { "leaf": "nested-value" }
+      }
+    }
+  ]
+}

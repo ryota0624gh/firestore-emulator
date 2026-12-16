@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package firestore.emulator.control.v1;
 
+import "google/protobuf/wrappers.proto";
+
 // BranchControl is an emulator-local API. It is not part of the Google
 // Firestore API surface.
 service BranchControl {
@@ -11,9 +13,37 @@ service BranchControl {
   rpc ListBranches(ListBranchesRequest) returns (ListBranchesResponse);
   rpc SetStrictMode(SetStrictModeRequest) returns (StrictMode);
   rpc GetStrictMode(GetStrictModeRequest) returns (StrictMode);
+  rpc SetProductionProfile(SetProductionProfileRequest) returns (ProductionProfile);
+  rpc GetProductionProfile(GetProductionProfileRequest) returns (ProductionProfile);
+  rpc SetPitrConfig(SetPitrConfigRequest) returns (PitrConfig);
+  rpc GetPitrConfig(GetPitrConfigRequest) returns (PitrConfig);
+  // Index administration is branch-scoped. Unlike the lifecycle RPCs above,
+  // these RPCs use the x-emulator-branch metadata header as their target.
+  rpc CreateIndex(CreateIndexRequest) returns (Index);
+  rpc DeleteIndex(DeleteIndexRequest) returns (Empty);
+  rpc ListIndexes(ListIndexesRequest) returns (ListIndexesResponse);
 }
 
 message Empty {}
+
+// FaultRule mirrors the emulator-local FAULT-001 JSON object schema.
+// Branch ownership comes from CreateBranch: rules are evaluated only for the
+// branch that carries them. The optional branch selector below must therefore
+// be empty, "*", or the owning branch ID.
+message FaultRule {
+  string branch = 1;
+  string rpc = 2;
+  string collection = 3;
+  string document_path = 4;
+  int32 first = 5;
+  int32 every = 6;
+  // Omitted means the JSON schema default, 1.0. The wrapper preserves an
+  // explicit zero probability.
+  google.protobuf.DoubleValue probability = 7;
+  string action = 8;
+  int32 delay_millis = 9;
+  string message = 10;
+}
 
 message CreateBranchRequest {
   string branch_id = 1;
@@ -22,7 +52,7 @@ message CreateBranchRequest {
   // Zero derives the seed from branch_id. Positive values must be smaller
   // than 2^31 in the current deterministic generator.
   int64 seed = 3;
-  repeated string fault_rules = 4;
+  repeated FaultRule fault_rules = 4;
   // Zero disables idle TTL expiration.
   int64 idle_ttl_seconds = 5;
 }
@@ -32,7 +62,7 @@ message Branch {
   string parent_branch = 2;
   // Effective seed after applying the zero-default derivation rule.
   int64 seed = 3;
-  repeated string fault_rules = 4;
+  repeated FaultRule fault_rules = 4;
   int64 idle_ttl_seconds = 5;
   int64 created_at_unix_ms = 6;
   int64 last_accessed_at_unix_ms = 7;
@@ -61,4 +91,64 @@ message GetStrictModeRequest {}
 
 message StrictMode {
   bool enabled = 1;
+}
+
+message SetProductionProfileRequest {
+  // Either "compat" or "strict".
+  string profile = 1;
+}
+
+message GetProductionProfileRequest {}
+
+message ProductionProfile {
+  string profile = 1;
+}
+
+message SetPitrConfigRequest {
+  bool enabled = 1;
+}
+
+message GetPitrConfigRequest {}
+
+// PitrConfig is database-wide emulator runtime configuration. When enabled,
+// read_time validation uses the Firestore PITR whole-minute/seven-day shape.
+message PitrConfig {
+  bool enabled = 1;
+}
+
+// IndexField is the emulator-local equivalent of one indexed field. When
+// array_contains is true the field represents ARRAY_CONTAINS indexing and
+// descending must be false; otherwise it is an ordered field.
+message IndexField {
+  string field_path = 1;
+  bool descending = 2;
+  bool array_contains = 3;
+}
+
+message CreateIndexRequest {
+  string collection_id = 1;
+  bool all_descendants = 2;
+  repeated IndexField fields = 3;
+}
+
+// Index names are emulator-local canonical identifiers assigned by the
+// emulator. state is either BUILDING or READY. ready_at_virtual_millis is on
+// the target branch virtual clock.
+message Index {
+  string name = 1;
+  string collection_id = 2;
+  bool all_descendants = 3;
+  repeated IndexField fields = 4;
+  string state = 5;
+  int64 ready_at_virtual_millis = 6;
+}
+
+message DeleteIndexRequest {
+  string name = 1;
+}
+
+message ListIndexesRequest {}
+
+message ListIndexesResponse {
+  repeated Index indexes = 1;
 }

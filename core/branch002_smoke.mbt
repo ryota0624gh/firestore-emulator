@@ -38,6 +38,27 @@ fn branch002_key(branch : String) -> BranchKey {
 }
 
 ///|
+fn branch002_metadata_fault_rule() -> BranchFaultRule {
+  let rule : BranchFaultRule = Default::default()
+  rule.rpc = "RunQuery"
+  rule.first = 1
+  rule.action = "unavailable"
+  rule.message = "branch002 metadata rule"
+  rule
+}
+
+///|
+fn branch002_get_fault_rule(first : Int32) -> BranchFaultRule {
+  let rule : BranchFaultRule = Default::default()
+  rule.rpc = "GetDocument"
+  rule.collection = "missing"
+  rule.first = first
+  rule.action = "unavailable"
+  rule.message = "branch002 injected get"
+  rule
+}
+
+///|
 fn branch002_create_request(
   branch : String,
   parent : String,
@@ -47,7 +68,7 @@ fn branch002_create_request(
     branch_id: branch,
     parent_branch: parent,
     seed: 42L,
-    fault_rules: ["abort-before-commit"],
+    fault_rules: [branch002_metadata_fault_rule()],
     idle_ttl_seconds: ttl_seconds,
     created_at_unix_ms: 0L,
     last_accessed_at_unix_ms: 0L,
@@ -86,6 +107,46 @@ async fn branch002_set_strict(
     ),
   )
   branch002_expect(response.enabled == enabled, "strict mode response mismatch")
+}
+
+///|
+fn branch002_increment_commit(
+  document_id : String,
+  amount : Int64,
+) -> @firestore.CommitRequest {
+  let increment : @firestore.DocumentTransform_FieldTransform = Default::default()
+  increment.field_path = "score"
+  increment.transform_type = @firestore.DocumentTransform_FieldTransform_TransformType::Increment(
+    integer_value(amount),
+  )
+  let transform : @firestore.DocumentTransform = Default::default()
+  transform.document = branch001_smoke_document_name(document_id)
+  transform.field_transforms.push(increment)
+  let write : @firestore.Write = Default::default()
+  write.operation = @firestore.Write_Operation::Transform(transform)
+  let request : @firestore.CommitRequest = Default::default()
+  request.database = core003_smoke_database()
+  request.writes.push(write)
+  request
+}
+
+///|
+async fn branch002_branch_single(
+  channel : @net.MuxChannel,
+  branch : String,
+  path : String,
+  payload : Bytes,
+  operation : String,
+) -> Bytes {
+  let (status, messages, message) = core003_smoke_rpc(
+    channel, branch, path, payload,
+  )
+  branch002_expect(
+    status == 0,
+    "\{operation} failed with status \{status}: \{message}",
+  )
+  branch002_expect(messages.length() == 1, "\{operation} returned no response")
+  messages[0]
 }
 
 ///|
@@ -145,7 +206,7 @@ pub async fn run_branch002_smoke(listen_addr : String) -> Unit {
     branch002_expect(created.explicit, "created branch is not marked explicit")
     branch002_expect(created.seed == 42L, "fixed seed was not returned")
     branch002_expect(
-      created.fault_rules == ["abort-before-commit"],
+      created.fault_rules == [branch002_metadata_fault_rule()],
       "fault rules were not returned",
     )
 
@@ -199,6 +260,60 @@ pub async fn run_branch002_smoke(listen_addr : String) -> Unit {
       "reset did not restore the parent snapshot",
     )
 
+    let fault_create = branch002_create_request("branch002-fault", "main", 0L)
+    fault_create.fault_rules = [branch002_get_fault_rule(1)]
+    ignore(
+      branch002_control_unary(
+        channel,
+        create_branch_path,
+        encode_control_message(fault_create),
+      ),
+    )
+    let missing_payload = core003_smoke_encode(
+      fault001_get_request("missing", "doc"),
+    )
+    let (fault_first_status, _, fault_first_message) = core003_smoke_rpc(
+      channel, "branch002-fault", get_document_path, missing_payload,
+    )
+    branch002_expect(
+      fault_first_status == @moonrpc.Status::Unavailable.code(),
+      "branch-scoped fault first GetDocument returned status \{fault_first_status}: \{fault_first_message}",
+    )
+    let (fault_second_status, _, fault_second_message) = core003_smoke_rpc(
+      channel, "branch002-fault", get_document_path, missing_payload,
+    )
+    branch002_expect(
+      fault_second_status == @moonrpc.Status::NotFound.code(),
+      "branch-scoped fault second GetDocument returned status \{fault_second_status}: \{fault_second_message}",
+    )
+    let (fault_other_status, _, fault_other_message) = core003_smoke_rpc(
+      channel, "branch002-explicit", get_document_path, missing_payload,
+    )
+    branch002_expect(
+      fault_other_status == @moonrpc.Status::NotFound.code(),
+      "branch-scoped fault affected another branch: status \{fault_other_status}: \{fault_other_message}",
+    )
+    let fault_log = branch002_branch_single(
+      channel, "branch002-fault", get_operation_log_path, b"", "fault GetOperationLog",
+    )
+    let fault_state_before = branch002_branch_single(
+      channel, "branch002-fault", get_branch_state_path, b"", "fault GetBranchState before replay",
+    )
+    let fault_replayed_log = branch002_branch_single(
+      channel, "branch002-fault", replay_operation_log_path, fault_log, "fault ReplayOperationLog",
+    )
+    branch002_expect(
+      fault_replayed_log == fault_log,
+      "branch-scoped fault replayed response sequence differed",
+    )
+    let fault_state_after = branch002_branch_single(
+      channel, "branch002-fault", get_branch_state_path, b"", "fault GetBranchState after replay",
+    )
+    branch002_expect(
+      fault_state_after == fault_state_before,
+      "branch-scoped fault replay state fingerprint differed",
+    )
+
     let parent_create = branch002_create_request("branch002-parent", "main", 0L)
     ignore(
       branch002_control_unary(
@@ -236,6 +351,56 @@ pub async fn run_branch002_smoke(listen_addr : String) -> Unit {
       "child did not snapshot its explicit parent",
     )
 
+    // The child replay baseline must stay at the create-time parent snapshot
+    // even after the parent advances. Incrementing the inherited score makes
+    // an incorrect live-parent baseline visible in the replayed result.
+    let post_create_parent_update = branch001_smoke_score_update("shared", 44L)
+    let (post_create_status, _, post_create_message) = core003_smoke_rpc(
+      channel,
+      "branch002-parent",
+      update_document_path,
+      core003_smoke_encode(post_create_parent_update),
+    )
+    branch002_expect(
+      post_create_status == 0,
+      "post-create parent update failed with status \{post_create_status}: \{post_create_message}",
+    )
+    let (increment_status, _, increment_message) = core003_smoke_rpc(
+      channel,
+      "branch002-child",
+      commit_path,
+      core003_smoke_encode(branch002_increment_commit("shared", 2L)),
+    )
+    branch002_expect(
+      increment_status == 0,
+      "child increment commit failed with status \{increment_status}: \{increment_message}",
+    )
+    branch002_expect(
+      branch001_smoke_get_score(channel, "branch002-child", "shared") ==
+      integer_value(35L),
+      "child increment did not use the create-time parent snapshot",
+    )
+    let child_log = branch002_branch_single(
+      channel, "branch002-child", get_operation_log_path, b"", "child GetOperationLog",
+    )
+    let child_state_before = branch002_branch_single(
+      channel, "branch002-child", get_branch_state_path, b"", "child GetBranchState before replay",
+    )
+    let child_replayed_log = branch002_branch_single(
+      channel, "branch002-child", replay_operation_log_path, child_log, "child ReplayOperationLog",
+    )
+    branch002_expect(
+      child_replayed_log == child_log,
+      "mutable-parent replayed response sequence differed",
+    )
+    let child_state_after = branch002_branch_single(
+      channel, "branch002-child", get_branch_state_path, b"", "child GetBranchState after replay",
+    )
+    branch002_expect(
+      child_state_after == child_state_before,
+      "mutable-parent replay state fingerprint differed",
+    )
+
     branch002_set_strict(channel, true)
     let strict_response : StrictMode = decode_control_message(
       branch002_control_unary(channel, get_strict_mode_path, b""),
@@ -263,6 +428,7 @@ pub async fn run_branch002_smoke(listen_addr : String) -> Unit {
     )
 
     let ttl_create = branch002_create_request("branch002-ttl", "main", 1L)
+    ttl_create.fault_rules = [branch002_get_fault_rule(1)]
     ignore(
       branch002_control_unary(
         channel,
@@ -274,10 +440,31 @@ pub async fn run_branch002_smoke(listen_addr : String) -> Unit {
       branch002_find(branch002_list(channel), "branch002-ttl") is Some(_),
       "TTL branch missing from initial list",
     )
+    let (ttl_first_status, _, ttl_first_message) = core003_smoke_rpc(
+      channel, "branch002-ttl", get_document_path, missing_payload,
+    )
+    branch002_expect(
+      ttl_first_status == @moonrpc.Status::Unavailable.code(),
+      "TTL branch fault first GetDocument returned status \{ttl_first_status}: \{ttl_first_message}",
+    )
     @async.sleep(1300)
     branch002_expect(
       branch002_find(branch002_list(channel), "branch002-ttl") is None,
       "TTL branch was not automatically discarded",
+    )
+    ignore(
+      branch002_control_unary(
+        channel,
+        create_branch_path,
+        encode_control_message(ttl_create),
+      ),
+    )
+    let (ttl_recreated_status, _, ttl_recreated_message) = core003_smoke_rpc(
+      channel, "branch002-ttl", get_document_path, missing_payload,
+    )
+    branch002_expect(
+      ttl_recreated_status == @moonrpc.Status::Unavailable.code(),
+      "recreated TTL branch did not restart its fault hit counter: status \{ttl_recreated_status}: \{ttl_recreated_message}",
     )
 
     let listed = branch002_list(channel)
@@ -290,7 +477,7 @@ pub async fn run_branch002_smoke(listen_addr : String) -> Unit {
       Some(info) => {
         branch002_expect(info.seed == 42L, "listed seed mismatch")
         branch002_expect(
-          info.fault_rules == ["abort-before-commit"],
+          info.fault_rules == [branch002_metadata_fault_rule()],
           "listed fault rules mismatch",
         )
       }

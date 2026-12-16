@@ -179,7 +179,10 @@ fn listen001_documents_target(
 }
 
 ///|
-fn listen001_query_target(target_id : Int32) -> @firestore.Target {
+fn listen001_query_target(
+  target_id : Int32,
+  resume_token : Bytes,
+) -> @firestore.Target {
   let selector : @firestore.StructuredQuery_CollectionSelector = Default::default()
   selector.collection_id = "users"
   let query : @firestore.StructuredQuery = Default::default()
@@ -192,6 +195,9 @@ fn listen001_query_target(target_id : Int32) -> @firestore.Target {
   let target : @firestore.Target = Default::default()
   target.target_id = target_id
   target.target_type = @firestore.Target_TargetType::Query(query_target)
+  if resume_token.length() > 0 {
+    target.resume_type = @firestore.Target_ResumeType::ResumeToken(resume_token)
+  }
   target
 }
 
@@ -309,6 +315,7 @@ async fn listen001_expect_no_message(
 async fn listen001_write_stream_check(
   channel : @net.MuxChannel,
   branch : String,
+  document_name : String,
 ) -> Unit {
   let stream = channel.open_bidi(
     write_stream_path,
@@ -340,9 +347,7 @@ async fn listen001_write_stream_check(
 
   let second : @firestore.WriteRequest = Default::default()
   second.stream_token = handshake.stream_token
-  second.writes.push(
-    listen001_update_document_write(listen001_document("streamed"), 9L),
-  )
+  second.writes.push(listen001_update_document_write(document_name, 9L))
   stream.send(listen001_encode(second))
   let written_item = (
     @async.with_timeout_opt(3000, () => stream.recv()) : Bytes??)
@@ -374,6 +379,77 @@ async fn listen001_write_stream_check(
     stream.reply().grpc_status == 0,
     "Write stream ended with non-OK status",
   )
+
+  let resumed = channel.open_bidi(
+    write_stream_path,
+    metadata=listen001_metadata(branch),
+  )
+  let resume_first : @firestore.WriteRequest = Default::default()
+  resume_first.database = listen001_database()
+  resume_first.stream_id = handshake.stream_id
+  resume_first.stream_token = written.stream_token
+  resumed.send(listen001_encode(resume_first))
+  let resumed_handshake_item = (
+    @async.with_timeout_opt(3000, () => resumed.recv()) : Bytes??)
+  let resumed_handshake_payload = match resumed_handshake_item {
+    Some(Some(payload)) => payload
+    _ =>
+      raise Failure::Failure(
+        "LISTEN-001 smoke: resumed Write handshake did not arrive",
+      )
+  }
+  let resumed_handshake : @firestore.WriteResponse = listen001_decode(
+    resumed_handshake_payload,
+  )
+  listen001_expect(
+    resumed_handshake.stream_id == handshake.stream_id,
+    "resumed Write handshake did not preserve the stream ID",
+  )
+  listen001_expect(
+    resumed_handshake.stream_token.length() > 0,
+    "resumed Write handshake did not return a stream token",
+  )
+  listen001_expect(
+    resumed_handshake.write_results.length() == 0,
+    "resumed Write handshake unexpectedly contained write results",
+  )
+
+  let followup : @firestore.WriteRequest = Default::default()
+  followup.stream_token = resumed_handshake.stream_token
+  followup.writes.push(listen001_update_document_write(document_name, 10L))
+  resumed.send(listen001_encode(followup))
+  let followup_item = (
+    @async.with_timeout_opt(3000, () => resumed.recv()) : Bytes??)
+  let followup_payload = match followup_item {
+    Some(Some(payload)) => payload
+    _ =>
+      raise Failure::Failure(
+        "LISTEN-001 smoke: resumed Write result did not arrive",
+      )
+  }
+  let followup_written : @firestore.WriteResponse = listen001_decode(
+    followup_payload,
+  )
+  listen001_expect(
+    followup_written.write_results.length() == 1,
+    "resumed Write response returned \{followup_written.write_results.length()} write results",
+  )
+  listen001_expect(
+    followup_written.stream_token.length() > 0 &&
+    followup_written.stream_token != resumed_handshake.stream_token,
+    "resumed Write response did not advance the stream token",
+  )
+  resumed.close_send()
+  let resumed_end_item = (
+    @async.with_timeout_opt(3000, () => resumed.recv()) : Bytes??)
+  listen001_expect(
+    resumed_end_item is Some(None),
+    "resumed Write stream did not end cleanly after half-close",
+  )
+  listen001_expect(
+    resumed.reply().grpc_status == 0,
+    "resumed Write stream ended with non-OK status",
+  )
 }
 
 ///|
@@ -387,6 +463,81 @@ pub async fn run_listen001_smoke(listen_addr : String) -> Unit {
     let isolated_branch = "listen001-isolated"
     let channel = connect_smoke_channel(host, port)
     let pump = group.spawn(allow_failure=true, () => channel.read_pump())
+
+    let main_document = listen001_parent() + "/stream-seed/main"
+    let main_listen = channel.open_bidi(
+      listen_stream_path,
+      metadata=listen001_metadata("main"),
+    )
+    main_listen.send(
+      listen001_encode(
+        listen001_add_request(
+          listen001_documents_target(91, main_document, b""),
+        ),
+      ),
+    )
+    ignore(
+      listen001_expect_target_change(
+        listen001_recv(main_listen, "main initial ADD"),
+        @firestore.TargetChange_TargetChangeType::ADD,
+        91,
+        "main initial ADD",
+      ),
+    )
+    ignore(
+      listen001_expect_target_change(
+        listen001_recv(main_listen, "main initial CURRENT"),
+        @firestore.TargetChange_TargetChangeType::CURRENT,
+        91,
+        "main initial CURRENT",
+      ),
+    )
+    listen001_write_stream_check(channel, "main", main_document)
+    ignore(
+      listen001_expect_document_change(
+        listen001_recv(main_listen, "main live document push"),
+        91,
+        main_document,
+        "main live document push",
+      ),
+    )
+    ignore(
+      listen001_expect_target_change(
+        listen001_recv(main_listen, "main live NO_CHANGE"),
+        @firestore.TargetChange_TargetChangeType::NO_CHANGE,
+        91,
+        "main live NO_CHANGE",
+      ),
+    )
+    let resumed_main_document = listen001_expect_document_change(
+      listen001_recv(main_listen, "main resumed Write push"),
+      91,
+      main_document,
+      "main resumed Write push",
+    )
+    listen001_expect(
+      resumed_main_document.fields.get("score") == Some(integer_value(10L)),
+      "main resumed Write push did not contain score=10",
+    )
+    ignore(
+      listen001_expect_target_change(
+        listen001_recv(main_listen, "main resumed NO_CHANGE"),
+        @firestore.TargetChange_TargetChangeType::NO_CHANGE,
+        91,
+        "main resumed NO_CHANGE",
+      ),
+    )
+    main_listen.close_send()
+    let main_listen_end = (
+      @async.with_timeout_opt(3000, () => main_listen.recv()) : Bytes??)
+    listen001_expect(
+      main_listen_end is Some(None),
+      "main Listen stream did not end cleanly after half-close",
+    )
+    listen001_expect(
+      main_listen.reply().grpc_status == 0,
+      "main Listen stream ended with non-OK status",
+    )
 
     let listen = channel.open_bidi(
       listen_stream_path,
@@ -418,6 +569,19 @@ pub async fn run_listen001_smoke(listen_addr : String) -> Unit {
       "initial CURRENT did not include a resume token",
     )
 
+    let replicated_get : @firestore.GetDocumentRequest = Default::default()
+    replicated_get.name = main_document
+    let (replicated_status, _, replicated_message) = listen001_rpc(
+      channel,
+      branch,
+      get_document_path,
+      listen001_encode(replicated_get),
+    )
+    listen001_expect(
+      replicated_status == 0,
+      "main Write stream document was not replicated into the branch baseline: status \{replicated_status}: \{replicated_message}",
+    )
+
     listen001_create(channel, branch, "alice", 1L)
     ignore(
       listen001_expect_document_change(
@@ -440,7 +604,7 @@ pub async fn run_listen001_smoke(listen_addr : String) -> Unit {
     )
 
     listen.send(
-      listen001_encode(listen001_add_request(listen001_query_target(2))),
+      listen001_encode(listen001_add_request(listen001_query_target(2, b""))),
     )
     ignore(
       listen001_expect_target_change(
@@ -559,6 +723,54 @@ pub async fn run_listen001_smoke(listen_addr : String) -> Unit {
       ),
     )
 
+    resumed.send(
+      listen001_encode(
+        listen001_add_request(listen001_query_target(2, resume_token)),
+      ),
+    )
+    ignore(
+      listen001_expect_target_change(
+        listen001_recv(resumed, "query resume ADD"),
+        @firestore.TargetChange_TargetChangeType::ADD,
+        2,
+        "query resume ADD",
+      ),
+    )
+    ignore(
+      listen001_expect_document_change(
+        listen001_recv(resumed, "query resume bob"),
+        2,
+        listen001_document("bob"),
+        "query resume bob",
+      ),
+    )
+    ignore(
+      listen001_expect_document_change(
+        listen001_recv(resumed, "query resume carol"),
+        2,
+        listen001_document("carol"),
+        "query resume carol",
+      ),
+    )
+    let resumed_query_alice = listen001_expect_document_change(
+      listen001_recv(resumed, "query resume alice"),
+      2,
+      listen001_document("alice"),
+      "query resume alice",
+    )
+    listen001_expect(
+      resumed_query_alice.fields.get("score") == Some(integer_value(4L)),
+      "query resume alice did not contain the disconnected update",
+    )
+    ignore(
+      listen001_expect_target_change(
+        listen001_recv(resumed, "query resume CURRENT"),
+        @firestore.TargetChange_TargetChangeType::CURRENT,
+        2,
+        "query resume CURRENT",
+      ),
+    )
+
     resumed.send(listen001_encode(listen001_remove_request(1)))
     ignore(
       listen001_expect_target_change(
@@ -580,7 +792,11 @@ pub async fn run_listen001_smoke(listen_addr : String) -> Unit {
       "Listen stream ended with non-OK status",
     )
 
-    listen001_write_stream_check(resumed_channel, branch)
+    listen001_write_stream_check(
+      resumed_channel,
+      branch,
+      listen001_document("streamed"),
+    )
     let get_request : @firestore.GetDocumentRequest = Default::default()
     get_request.name = listen001_document("streamed")
     let (get_status, get_messages, get_message) = listen001_rpc(
@@ -595,8 +811,8 @@ pub async fn run_listen001_smoke(listen_addr : String) -> Unit {
     )
     let streamed : @firestore.Document = listen001_decode(get_messages[0])
     listen001_expect(
-      streamed.fields.get("score") == Some(integer_value(9L)),
-      "Write stream document did not contain score=9",
+      streamed.fields.get("score") == Some(integer_value(10L)),
+      "Write stream document did not contain score=10",
     )
 
     resumed_channel.close()

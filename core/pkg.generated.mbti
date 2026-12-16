@@ -30,6 +30,8 @@ pub let create_branch_path : String
 
 pub let create_document_path : String
 
+pub let create_index_path : String
+
 pub let debug_echo_path : String
 
 pub fn[T : @moonbitlang/protobuf.Read] decode_control_message(Bytes) -> T raise
@@ -41,6 +43,8 @@ pub fn decode_operation_log(Bytes) -> OperationLog raise
 pub let delete_branch_path : String
 
 pub let delete_document_path : String
+
+pub let delete_index_path : String
 
 pub fn dispatch_branch_control_rpc(DocumentStore, String, String, Bytes) -> Array[Bytes] raise
 
@@ -58,6 +62,8 @@ pub fn encode_operation_log(OperationLog) -> Bytes
 
 pub async fn execute_simulation_rpc_async(DocumentStore, String, String, Bytes) -> OperationLogEntry
 
+pub let export_main_path : String
+
 pub let fault_disconnect_status : Int32
 
 pub let get_branch_state_path : String
@@ -66,7 +72,13 @@ pub let get_document_path : String
 
 pub let get_operation_log_path : String
 
+pub let get_pitr_config_path : String
+
+pub let get_production_profile_path : String
+
 pub let get_strict_mode_path : String
+
+pub fn index_control_path(String) -> Bool
 
 pub fn integer_value(Int64) -> @v1.Value
 
@@ -76,7 +88,11 @@ pub let list_branches_path : String
 
 pub let list_documents_path : String
 
+pub let list_indexes_path : String
+
 pub async fn load_fault_scenario_file(String) -> Array[FaultRule]
+
+pub async fn load_seed_import_file(DocumentStore, String) -> Int32
 
 pub let max_ipc_frame_len : Int32
 
@@ -86,7 +102,11 @@ pub fn parse_fault_scenario(String) -> Array[FaultRule] raise
 
 pub fn parse_launch_args(Array[String]) -> LaunchConfig raise
 
+pub fn parse_seed_fixture(String) -> Array[@v1.Document] raise
+
 pub async fn read_frame(UnixConn) -> IpcFrame
+
+pub async fn read_official_seed_export(String) -> Array[@v1.Document]
 
 pub let replay_operation_log_path : String
 
@@ -94,9 +114,13 @@ pub let reset_branch_path : String
 
 pub let rollback_path : String
 
+pub fn router_control_path(String) -> Bool
+
 pub async fn run_branch001_smoke(String) -> Unit
 
 pub async fn run_branch002_smoke(String) -> Unit
+
+pub async fn run_branch036_smoke(String, String) -> Unit
 
 pub async fn run_core002_smoke(String, String) -> Unit
 
@@ -106,17 +130,29 @@ pub async fn run_core004_smoke(String) -> Unit
 
 pub async fn run_core005_smoke(String) -> Unit
 
+pub async fn run_core034_smoke(String) -> Unit
+
 pub async fn run_fault001_smoke(String) -> Unit
+
+pub async fn run_import001_smoke(String, String, String) -> Unit
 
 pub async fn run_listen001_smoke(String) -> Unit
 
 pub let run_query_path : String
 
-pub async fn run_router(String, Int32, String, String) -> Unit
+pub async fn run_router(String, Int32, String, String, String, String) -> Unit
+
+pub async fn run_sim001_restart_smoke(String, String, String) -> Unit
 
 pub async fn run_sim001_smoke(String) -> Unit
 
-pub async fn run_worker(Int32, String, String) -> Unit
+pub async fn run_strict001_smoke(String) -> Unit
+
+pub async fn run_worker(Int32, String, String, String) -> Unit
+
+pub let set_pitr_config_path : String
+
+pub let set_production_profile_path : String
 
 pub let set_strict_mode_path : String
 
@@ -138,6 +174,8 @@ pub async fn wait_unix_ready(String) -> Unit
 
 pub async fn write_frame(UnixConn, IpcFrame) -> Unit
 
+pub async fn write_official_seed_export(Array[@v1.Document], String, Int64) -> Int32
+
 // Errors
 pub suberror FaultDisconnect
 
@@ -155,11 +193,29 @@ pub fn BranchAffinity::release(Self, String) -> Unit
 pub fn BranchAffinity::worker_count(Self) -> Int32
 
 #derive(Eq, @debug.Debug)
+pub(all) struct BranchFaultRule {
+  mut branch : String
+  mut rpc : String
+  mut collection : String
+  mut document_path : String
+  mut first : Int32
+  mut every : Int32
+  mut probability : @moonbitlang/protobuf/google/protobuf.DoubleValue?
+  mut action : String
+  mut delay_millis : Int32
+  mut message : String
+}
+pub impl Default for BranchFaultRule
+pub impl @moonbitlang/protobuf.Read for BranchFaultRule
+pub impl @moonbitlang/protobuf.Sized for BranchFaultRule
+pub impl @moonbitlang/protobuf.Write for BranchFaultRule
+
+#derive(Eq, @debug.Debug)
 pub(all) struct BranchInfo {
   mut branch_id : String
   mut parent_branch : String
   mut seed : Int64
-  mut fault_rules : Array[String]
+  mut fault_rules : Array[BranchFaultRule]
   mut idle_ttl_seconds : Int64
   mut created_at_unix_ms : Int64
   mut last_accessed_at_unix_ms : Int64
@@ -186,6 +242,58 @@ pub impl Default for BranchList
 pub impl @moonbitlang/protobuf.Read for BranchList
 pub impl @moonbitlang/protobuf.Write for BranchList
 
+#derive(Eq, @debug.Debug)
+pub(all) struct CompositeIndex {
+  mut name : String
+  mut collection_id : String
+  mut all_descendants : Bool
+  mut fields : Array[CompositeIndexField]
+  mut state : String
+  mut ready_at_virtual_millis : Int64
+}
+pub impl Default for CompositeIndex
+pub impl @moonbitlang/protobuf.Read for CompositeIndex
+pub impl @moonbitlang/protobuf.Sized for CompositeIndex
+pub impl @moonbitlang/protobuf.Write for CompositeIndex
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CompositeIndexField {
+  mut field_path : String
+  mut descending : Bool
+  mut array_contains : Bool
+}
+pub impl Default for CompositeIndexField
+pub impl @moonbitlang/protobuf.Read for CompositeIndexField
+pub impl @moonbitlang/protobuf.Sized for CompositeIndexField
+pub impl @moonbitlang/protobuf.Write for CompositeIndexField
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CompositeIndexList {
+  mut indexes : Array[CompositeIndex]
+}
+pub impl Default for CompositeIndexList
+pub impl @moonbitlang/protobuf.Read for CompositeIndexList
+pub impl @moonbitlang/protobuf.Write for CompositeIndexList
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CreateIndexRequest {
+  mut collection_id : String
+  mut all_descendants : Bool
+  mut fields : Array[CompositeIndexField]
+}
+pub impl Default for CreateIndexRequest
+pub impl @moonbitlang/protobuf.Read for CreateIndexRequest
+pub impl @moonbitlang/protobuf.Sized for CreateIndexRequest
+pub impl @moonbitlang/protobuf.Write for CreateIndexRequest
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DeleteIndexRequest {
+  mut name : String
+}
+pub impl Default for DeleteIndexRequest
+pub impl @moonbitlang/protobuf.Read for DeleteIndexRequest
+pub impl @moonbitlang/protobuf.Write for DeleteIndexRequest
+
 pub struct DocumentStore {
   // private fields
 }
@@ -196,19 +304,30 @@ pub fn DocumentStore::begin_transaction(Self, String, @v1.BeginTransactionReques
 pub fn DocumentStore::branch_clock_millis(Self, String) -> Int64
 pub fn DocumentStore::commit_documents(Self, String, @v1.CommitRequest, Int64) -> @v1.CommitResponse raise
 pub fn DocumentStore::create_branch(Self, String, String, Int64) -> Unit raise
+pub fn DocumentStore::create_branch_with_fault_rules(Self, String, String, Int64, Array[FaultRule]) -> Unit raise
 pub fn DocumentStore::create_document(Self, String, @v1.CreateDocumentRequest, Int64) -> @v1.Document raise
+pub fn DocumentStore::create_index(Self, String, CreateIndexRequest) -> CompositeIndex raise
 pub fn DocumentStore::delete_branch(Self, String) -> Unit raise
 pub fn DocumentStore::delete_document(Self, String, @v1.DeleteDocumentRequest, Int64) -> Unit raise
+pub fn DocumentStore::delete_index(Self, String, DeleteIndexRequest) -> Unit raise
 pub fn DocumentStore::encode_branch_state(Self, String) -> Bytes raise
+pub async fn DocumentStore::export_frozen_main(Self, String) -> Int32
 pub fn DocumentStore::get_document(Self, String, @v1.GetDocumentRequest) -> @v1.Document raise
+pub fn DocumentStore::import_seed_documents(Self, Array[@v1.Document]) -> Int32 raise
+pub fn DocumentStore::is_pitr_enabled(Self) -> Bool
+pub fn DocumentStore::is_production_strict(Self) -> Bool
 pub fn DocumentStore::list_documents(Self, String, @v1.ListDocumentsRequest) -> @v1.ListDocumentsResponse raise
+pub fn DocumentStore::list_indexes(Self, String) -> CompositeIndexList
 pub fn DocumentStore::new() -> Self
 pub fn DocumentStore::new_with_fault_rules(Array[FaultRule]) -> Self
 pub fn DocumentStore::operation_log(Self, String) -> OperationLog
 pub async fn DocumentStore::replay_operation_log(Self, OperationLog) -> Array[OperationLogEntry]
 pub fn DocumentStore::reset_branch(Self, String, String, Int64) -> Unit raise
+pub fn DocumentStore::reset_branch_with_fault_rules(Self, String, String, Int64, Array[FaultRule]) -> Unit raise
 pub fn DocumentStore::rollback_transaction(Self, String, @v1.RollbackRequest) -> Unit raise
 pub async fn DocumentStore::run_query(Self, String, @v1.RunQueryRequest, Int64) -> Array[@v1.RunQueryResponse]
+pub fn DocumentStore::set_pitr_enabled(Self, Bool) -> Unit
+pub fn DocumentStore::set_production_strict(Self, Bool) -> Unit
 pub fn DocumentStore::update_document(Self, String, @v1.UpdateDocumentRequest, Int64) -> @v1.Document raise
 
 #derive(Eq, @debug.Debug)
@@ -254,6 +373,8 @@ pub(all) struct LaunchConfig {
   socket_dir : String
   worker_socket_path : String?
   fault_scenario : String
+  production_profile : String
+  seed_import : String
 }
 pub fn LaunchConfig::describe(Self) -> String
 
@@ -265,11 +386,16 @@ pub(all) enum Mode {
   Core003Smoke
   Core004Smoke
   Core005Smoke
+  Core034Smoke
   Branch001Smoke
   Branch002Smoke
+  Branch036Smoke
   Sim001Smoke
   Fault001Smoke
   Listen001Smoke
+  Strict001Smoke
+  Import001Smoke
+  Sim001RestartSmoke
 }
 
 #derive(Eq, @debug.Debug)
@@ -277,7 +403,16 @@ pub(all) struct OperationLog {
   branch : String
   seed : Int64
   initial_clock_millis : Int64
+  baseline_kind : OperationLogBaselineKind
+  baseline_fingerprint : String
+  baseline_snapshot : Bytes
   entries : Array[OperationLogEntry]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum OperationLogBaselineKind {
+  Main
+  MutableParent
 }
 
 #derive(Eq, @debug.Debug)
@@ -288,6 +423,22 @@ pub(all) struct OperationLogEntry {
   message : String
   responses : Array[Bytes]
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PitrConfig {
+  mut enabled : Bool
+}
+pub impl Default for PitrConfig
+pub impl @moonbitlang/protobuf.Read for PitrConfig
+pub impl @moonbitlang/protobuf.Write for PitrConfig
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ProductionProfile {
+  mut profile : String
+}
+pub impl Default for ProductionProfile
+pub impl @moonbitlang/protobuf.Read for ProductionProfile
+pub impl @moonbitlang/protobuf.Write for ProductionProfile
 
 pub struct RouterServer {
   worker_paths : Array[String]

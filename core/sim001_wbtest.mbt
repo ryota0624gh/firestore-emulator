@@ -117,6 +117,278 @@ async test "operation log replay starts again from the frozen main baseline" {
 }
 
 ///|
+async test "operation log replay rejects a mismatched main baseline explicitly" {
+  let store = DocumentStore::new()
+  ignore(store.create_document("main", sim001_create_request("seeded"), 1000L))
+  let branch = "sim001-baseline-mismatch"
+  let created = execute_simulation_rpc_async(
+    store,
+    branch,
+    create_document_path,
+    core003_smoke_encode(sim001_create_fixed_request()),
+  )
+  assert_eq(created.status, 0)
+  let log = store.operation_log(branch)
+  assert_true(log.baseline_fingerprint.has_prefix("v1-"))
+
+  let replay_store = DocumentStore::new()
+  ignore(
+    replay_store.create_document(
+      "main",
+      sim001_create_request("different"),
+      1000L,
+    ),
+  )
+  let message = try {
+    ignore(replay_store.replay_operation_log(log))
+    ""
+  } catch {
+    @wire.StatusError(_, error_message) => error_message
+    error => "unexpected error type: \{error}"
+  }
+  assert_true(message.contains("operation log baseline mismatch"))
+}
+
+///|
+fn sim001_update_score_request(
+  score : Int64,
+) -> @firestore.UpdateDocumentRequest {
+  let input : @firestore.Document = Default::default()
+  input.name = sim001_fixed_document_name()
+  // Deliberately non-canonical insertion order verifies that embedded baseline
+  // snapshots preserve protobuf map ordering closely enough for byte-identical
+  // replayed read responses.
+  input.fields["zz"] = string_value("last")
+  input.fields["aa"] = string_value("first")
+  input.fields["displayName"] = string_value("Alice")
+  input.fields["score"] = integer_value(score)
+  let request : @firestore.UpdateDocumentRequest = Default::default()
+  request.document = Some(input)
+  request
+}
+
+///|
+async test "mutable parent creation snapshot is the operation log replay baseline" {
+  let store = DocumentStore::new()
+  let base = simulation_initial_clock_millis()
+  let parent = "sim001-mutable-parent-create"
+  let child = "sim001-mutable-child-create"
+  store.create_branch(parent, "main", 11L)
+  ignore(
+    store.create_document(parent, sim001_create_fixed_request(), base + 1L),
+  )
+  ignore(
+    store.update_document(parent, sim001_update_score_request(5L), base + 2L),
+  )
+  store.create_branch(child, parent, 77L)
+
+  // This later parent write must not leak into the child's replay baseline.
+  ignore(
+    store.update_document(parent, sim001_update_score_request(6L), base + 3L),
+  )
+  let commit = execute_simulation_rpc_async(
+    store,
+    child,
+    commit_path,
+    core003_smoke_encode(sim001_server_time_commit()),
+  )
+  assert_eq(commit.status, 0)
+  let get = execute_simulation_rpc_async(
+    store,
+    child,
+    get_document_path,
+    core003_smoke_encode(sim001_get_fixed_request()),
+  )
+  assert_eq(get.status, 0)
+  assert_eq(
+    store.get_document(child, sim001_get_fixed_request()).fields["score"],
+    integer_value(7L),
+  )
+
+  let log = store.operation_log(child)
+  assert_eq(log.baseline_kind, OperationLogBaselineKind::MutableParent)
+  assert_true(log.baseline_snapshot.length() > 0)
+  let decoded = decode_operation_log(encode_operation_log(log))
+  assert_eq(decoded, log)
+  let state_before = store.encode_branch_state(child)
+
+  let replay_store = DocumentStore::new()
+  let replayed = replay_store.replay_operation_log(decoded)
+  assert_eq(replayed, decoded.entries)
+  assert_eq(replay_store.encode_branch_state(child), state_before)
+  assert_eq(
+    replay_store.get_document(child, sim001_get_fixed_request()).fields["score"],
+    integer_value(7L),
+  )
+}
+
+///|
+async test "mutable parent reset snapshot is the operation log replay baseline" {
+  let store = DocumentStore::new()
+  let base = simulation_initial_clock_millis()
+  let parent = "sim001-mutable-parent-reset"
+  let child = "sim001-mutable-child-reset"
+  store.create_branch(parent, "main", 11L)
+  ignore(
+    store.create_document(parent, sim001_create_fixed_request(), base + 1L),
+  )
+  ignore(
+    store.update_document(parent, sim001_update_score_request(5L), base + 2L),
+  )
+  store.create_branch(child, parent, 77L)
+
+  ignore(
+    store.update_document(parent, sim001_update_score_request(8L), base + 3L),
+  )
+  store.reset_branch(child, parent, 88L)
+
+  // The post-reset parent write must not leak into the reset baseline either.
+  ignore(
+    store.update_document(parent, sim001_update_score_request(3L), base + 4L),
+  )
+  let commit = execute_simulation_rpc_async(
+    store,
+    child,
+    commit_path,
+    core003_smoke_encode(sim001_server_time_commit()),
+  )
+  assert_eq(commit.status, 0)
+  let get = execute_simulation_rpc_async(
+    store,
+    child,
+    get_document_path,
+    core003_smoke_encode(sim001_get_fixed_request()),
+  )
+  assert_eq(get.status, 0)
+  assert_eq(
+    store.get_document(child, sim001_get_fixed_request()).fields["score"],
+    integer_value(10L),
+  )
+
+  let log = store.operation_log(child)
+  let state_before = store.encode_branch_state(child)
+  let replay_store = DocumentStore::new()
+  let replayed = replay_store.replay_operation_log(log)
+  assert_eq(replayed, log.entries)
+  assert_eq(replay_store.encode_branch_state(child), state_before)
+  assert_eq(
+    replay_store.get_document(child, sim001_get_fixed_request()).fields["score"],
+    integer_value(10L),
+  )
+}
+
+///|
+async test "mutable parent replay rejects a mismatched embedded baseline explicitly" {
+  let store = DocumentStore::new()
+  let parent = "sim001-mutable-parent-mismatch"
+  let child = "sim001-mutable-child-mismatch"
+  store.create_branch(parent, "main", 11L)
+  ignore(
+    store.create_document(
+      parent,
+      sim001_create_fixed_request(),
+      simulation_initial_clock_millis() + 1L,
+    ),
+  )
+  store.create_branch(child, parent, 77L)
+  let commit = execute_simulation_rpc_async(
+    store,
+    child,
+    commit_path,
+    core003_smoke_encode(sim001_server_time_commit()),
+  )
+  assert_eq(commit.status, 0)
+  let log = store.operation_log(child)
+  let mismatched = OperationLog::{
+    branch: log.branch,
+    seed: log.seed,
+    initial_clock_millis: log.initial_clock_millis,
+    baseline_kind: log.baseline_kind,
+    baseline_fingerprint: log.baseline_fingerprint + "-mismatch",
+    baseline_snapshot: log.baseline_snapshot,
+    entries: log.entries,
+  }
+
+  let replay_store = DocumentStore::new()
+  let message = try {
+    ignore(replay_store.replay_operation_log(mismatched))
+    ""
+  } catch {
+    @wire.StatusError(_, error_message) => error_message
+    error => "unexpected error type: \{error}"
+  }
+  assert_true(message.contains("operation log baseline mismatch"))
+}
+
+///|
+test "legacy FSELOG02 decodes as a main baseline log" {
+  let buf = @buffer.Buffer()
+  buf.write_bytesview(b"FSELOG02"[:])
+  sim_write_len_string(buf, "sim001-legacy-v2")
+  buf.write_int64_be(77L)
+  buf.write_int64_be(simulation_initial_clock_millis())
+  sim_write_len_string(buf, "v1-legacy")
+  buf.write_int_be(0)
+  let decoded = decode_operation_log(buf.to_bytes())
+  assert_eq(decoded.branch, "sim001-legacy-v2")
+  assert_eq(decoded.seed, 77L)
+  assert_eq(decoded.baseline_kind, OperationLogBaselineKind::Main)
+  assert_eq(decoded.baseline_fingerprint, "v1-legacy")
+  assert_eq(decoded.baseline_snapshot, b"")
+  assert_eq(decoded.entries.length(), 0)
+}
+
+///|
+test "legacy FSELOG01 is rejected because it has no baseline binding" {
+  let rejected = try {
+    ignore(decode_operation_log(b"FSELOG01"))
+    false
+  } catch {
+    @wire.StatusError(status, message) =>
+      status == @moonrpc.Status::InvalidArgument &&
+      message.contains("no baseline binding")
+    _ => false
+  }
+  assert_true(rejected)
+}
+
+///|
+test "main baseline fingerprint covers replay-relevant document metadata" {
+  let first_store = DocumentStore::new()
+  let second_store = DocumentStore::new()
+  ignore(
+    first_store.create_document("main", sim001_create_request("seeded"), 1000L),
+  )
+  ignore(
+    second_store.create_document("main", sim001_create_request("seeded"), 1000L),
+  )
+  assert_eq(
+    first_store.main_baseline_fingerprint(),
+    second_store.main_baseline_fingerprint(),
+  )
+
+  let different_timestamp_store = DocumentStore::new()
+  ignore(
+    different_timestamp_store.create_document(
+      "main",
+      sim001_create_request("seeded"),
+      2000L,
+    ),
+  )
+  assert_true(
+    first_store.main_baseline_fingerprint() !=
+    different_timestamp_store.main_baseline_fingerprint(),
+  )
+  ignore(
+    second_store.create_document("main", sim001_create_request("other"), 1000L),
+  )
+  assert_true(
+    first_store.main_baseline_fingerprint() !=
+    second_store.main_baseline_fingerprint(),
+  )
+}
+
+///|
 async test "branch RPC mutex copies share the same branch critical section" {
   let store = DocumentStore::new()
   let state = store.branch("sim001-mutex")
