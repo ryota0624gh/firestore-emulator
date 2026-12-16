@@ -1,5 +1,5 @@
 ///|
-async fn copy_tcp_to_unix(src : @socket.Tcp, dst : UnixConn) -> Unit {
+async fn copy_tcp_to_unix(src : @socket.Tcp, dst : @ipc_unix.UnixConn) -> Unit {
   for ;; {
     match src.read_some(max_len=16384) {
       Some(chunk) => dst.write(chunk)
@@ -9,7 +9,7 @@ async fn copy_tcp_to_unix(src : @socket.Tcp, dst : UnixConn) -> Unit {
 }
 
 ///|
-async fn copy_unix_to_tcp(src : UnixConn, dst : @socket.Tcp) -> Unit {
+async fn copy_unix_to_tcp(src : @ipc_unix.UnixConn, dst : @socket.Tcp) -> Unit {
   for ;; {
     match src.read_some(max_len=16384) {
       Some(chunk) => dst.write(chunk)
@@ -19,7 +19,18 @@ async fn copy_unix_to_tcp(src : UnixConn, dst : @socket.Tcp) -> Unit {
 }
 
 ///|
-async fn echo_connection(conn : UnixConn) -> Unit {
+async fn echo_connection(conn : @ipc_unix.UnixConn) -> Unit {
+  defer conn.close()
+  for ;; {
+    match conn.read_some(max_len=16384) {
+      Some(chunk) => conn.write(chunk)
+      None => break
+    }
+  }
+}
+
+///|
+async fn echo_coop_connection(conn : CoopUnixConn) -> Unit {
   defer conn.close()
   for ;; {
     match conn.read_some(max_len=16384) {
@@ -57,7 +68,7 @@ async fn direct_echo_main(listen_addr : String) -> Unit {
 
 ///|
 async fn worker_main(path : String) -> Unit {
-  let listener = UnixListener::listen(path)
+  let listener = @ipc_unix.UnixListener::listen(path)
   defer listener.close()
   @async.with_task_group(group => {
     for ;; {
@@ -68,9 +79,21 @@ async fn worker_main(path : String) -> Unit {
 }
 
 ///|
+async fn coop_worker_main(path : String) -> Unit {
+  let listener = CoopUnixListener::listen(path)
+  defer listener.close()
+  @async.with_task_group(group => {
+    for ;; {
+      let conn = listener.accept()
+      group.spawn_bg(allow_failure=true, () => echo_coop_connection(conn))
+    }
+  })
+}
+
+///|
 async fn proxy_connection(client : @socket.Tcp, worker_path : String) -> Unit {
   defer client.close()
-  let worker = UnixConn::connect(worker_path)
+  let worker = @ipc_unix.UnixConn::connect(worker_path)
   defer worker.close()
   @async.with_task_group(group => {
     let forward = group.spawn(() => copy_tcp_to_unix(client, worker))
@@ -118,10 +141,10 @@ async fn bench_client(
     ignore(conn.read_exactly(payload.length()))
   }
   for _ in 0..<measured_requests {
-    let start = now_ns()
+    let start = @ipc_unix.now_ns()
     conn.write(payload)
     ignore(conn.read_exactly(payload.length()))
-    let elapsed = now_ns() - start
+    let elapsed = @ipc_unix.now_ns() - start
     latencies_ns.push(elapsed)
   }
 }
@@ -134,17 +157,17 @@ async fn bench_unix_client(
   measured_requests~ : Int32,
   latencies_ns : Array[Int64],
 ) -> Unit {
-  let conn = UnixConn::connect(path)
+  let conn = @ipc_unix.UnixConn::connect(path)
   defer conn.close()
   for _ in 0..<warmup_requests {
     conn.write(payload)
     conn.drop_exactly(payload.length())
   }
   for _ in 0..<measured_requests {
-    let start = now_ns()
+    let start = @ipc_unix.now_ns()
     conn.write(payload)
     conn.drop_exactly(payload.length())
-    latencies_ns.push(now_ns() - start)
+    latencies_ns.push(@ipc_unix.now_ns() - start)
   }
 }
 
@@ -158,7 +181,7 @@ async fn bench_unix_clients(
 ) -> (Double, Int64, Int64, Int64, Int64) {
   let payload = Bytes::make(payload_size.to_int(), b'x')
   let latencies_ns : Array[Int64] = []
-  let started = now_ns()
+  let started = @ipc_unix.now_ns()
   @async.with_task_group(group => {
     for _ in 0..<clients {
       group.spawn_bg(() => {
@@ -172,7 +195,70 @@ async fn bench_unix_clients(
       })
     }
   })
-  let elapsed_ns = now_ns() - started
+  let elapsed_ns = @ipc_unix.now_ns() - started
+  latencies_ns.sort()
+  let total = clients.to_int64() * measured_requests.to_int64()
+  let throughput = if elapsed_ns > 0 {
+    total.to_double() * 1000000000.0 / elapsed_ns.to_double()
+  } else {
+    0.0
+  }
+  (
+    throughput,
+    percentile_sorted(latencies_ns, 50),
+    percentile_sorted(latencies_ns, 99),
+    elapsed_ns / 1000000,
+    total,
+  )
+}
+
+///|
+async fn bench_coop_unix_client(
+  path : String,
+  payload : Bytes,
+  warmup_requests~ : Int32,
+  measured_requests~ : Int32,
+  latencies_ns : Array[Int64],
+) -> Unit {
+  let conn = CoopUnixConn::connect(path)
+  defer conn.close()
+  for _ in 0..<warmup_requests {
+    conn.write(payload)
+    conn.drop_exactly(payload.length())
+  }
+  for _ in 0..<measured_requests {
+    let start = coop_now_ns()
+    conn.write(payload)
+    conn.drop_exactly(payload.length())
+    latencies_ns.push(coop_now_ns() - start)
+  }
+}
+
+///|
+async fn bench_coop_unix_clients(
+  path : String,
+  clients~ : Int32,
+  warmup_requests~ : Int32,
+  measured_requests~ : Int32,
+  payload_size~ : Int32,
+) -> (Double, Int64, Int64, Int64, Int64) {
+  let payload = Bytes::make(payload_size.to_int(), b'x')
+  let latencies_ns : Array[Int64] = []
+  let started = coop_now_ns()
+  @async.with_task_group(group => {
+    for _ in 0..<clients {
+      group.spawn_bg(() => {
+        bench_coop_unix_client(
+          path,
+          payload,
+          warmup_requests~,
+          measured_requests~,
+          latencies_ns,
+        )
+      })
+    }
+  })
+  let elapsed_ns = coop_now_ns() - started
   latencies_ns.sort()
   let total = clients.to_int64() * measured_requests.to_int64()
   let throughput = if elapsed_ns > 0 {
@@ -216,7 +302,7 @@ async fn bench_clients(
   let addr = @socket.Addr::parse(listen_addr)
   let payload = Bytes::make(payload_size.to_int(), b'x')
   let latencies_ns : Array[Int64] = []
-  let started = now_ns()
+  let started = @ipc_unix.now_ns()
   @async.with_task_group(group => {
     for _ in 0..<clients {
       group.spawn_bg(() => {
@@ -230,7 +316,7 @@ async fn bench_clients(
       })
     }
   })
-  let elapsed_ns = now_ns() - started
+  let elapsed_ns = @ipc_unix.now_ns() - started
   latencies_ns.sort()
   let total = clients.to_int64() * measured_requests.to_int64()
   let throughput = if elapsed_ns > 0 {
@@ -270,7 +356,7 @@ async fn wait_tcp_ready(addr : String) -> Unit {
 async fn wait_unix_ready(path : String) -> Unit {
   for _ in 0..<100 {
     let connected = try {
-      let conn = UnixConn::connect(path)
+      let conn = @ipc_unix.UnixConn::connect(path)
       conn.close()
       true
     } catch {
@@ -325,7 +411,7 @@ async fn integrated_main(
     )
   })
   for path in worker_paths {
-    unlink_unix_socket(path)
+    @ipc_unix.unlink_unix_socket(path)
   }
 }
 
@@ -334,12 +420,16 @@ fn usage() -> Unit {
   println("usage:")
   println("  gate003 direct <tcp-addr>")
   println("  gate003 worker <unix-path>")
+  println("  gate003 worker-coop <unix-path>")
   println("  gate003 router <tcp-addr> <unix-path>...")
   println(
     "  gate003 bench <tcp-addr> <clients> <warmup> <requests> <payload-size>",
   )
   println(
     "  gate003 bench-unix <unix-path> <clients> <warmup> <requests> <payload-size>",
+  )
+  println(
+    "  gate003 bench-unix-coop <unix-path> <clients> <warmup> <requests> <payload-size>",
   )
   println(
     "  gate003 integrated <workers> <clients> <warmup> <requests> <payload-size> <port>",
@@ -368,6 +458,7 @@ async fn main {
   match args[1] {
     "direct" => direct_echo_main(parse_arg(args, 2, "tcp-addr"))
     "worker" => worker_main(parse_arg(args, 2, "unix-path"))
+    "worker-coop" => coop_worker_main(parse_arg(args, 2, "unix-path"))
     "router" => {
       if args.length() < 4 {
         usage()
@@ -401,6 +492,22 @@ async fn main {
       let requests = @string.parse_int(parse_arg(args, 5, "requests"))
       let payload_size = @string.parse_int(parse_arg(args, 6, "payload-size"))
       let (throughput, p50, p99, elapsed_ms, total) = bench_unix_clients(
+        args[2],
+        clients~,
+        warmup_requests=warmup,
+        measured_requests=requests,
+        payload_size~,
+      )
+      println(
+        "{\"clients\":\{clients},\"total_requests\":\{total},\"elapsed_ms\":\{elapsed_ms},\"throughput_rps\":\{throughput},\"p50_us\":\{p50.to_double() / 1000.0},\"p99_us\":\{p99.to_double() / 1000.0}}",
+      )
+    }
+    "bench-unix-coop" => {
+      let clients = @string.parse_int(parse_arg(args, 3, "clients"))
+      let warmup = @string.parse_int(parse_arg(args, 4, "warmup"))
+      let requests = @string.parse_int(parse_arg(args, 5, "requests"))
+      let payload_size = @string.parse_int(parse_arg(args, 6, "payload-size"))
+      let (throughput, p50, p99, elapsed_ms, total) = bench_coop_unix_clients(
         args[2],
         clients~,
         warmup_requests=warmup,
