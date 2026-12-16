@@ -58,6 +58,12 @@ priv struct TransactionQueryRead {
 }
 
 ///|
+priv struct TransactionQueryConflictWindow {
+  bounded : Bool
+  boundary_keys : Array[@firestore.Value]
+}
+
+///|
 priv struct TransactionState {
   database : String
   branch : String
@@ -2148,15 +2154,181 @@ fn transaction_query_document_matches(
 }
 
 ///|
+fn compare_query_key_arrays(
+  left : Array[@firestore.Value],
+  right : Array[@firestore.Value],
+  orders : Array[QueryOrderSpec],
+) -> Int32 {
+  for i in 0..<orders.length() {
+    let mut compared = compare_values(left[i], right[i])
+    if orders[i].descending {
+      compared = -compared
+    }
+    if compared != 0 {
+      return compared
+    }
+  }
+  0
+}
+
+///|
+fn transaction_query_snapshot_entries(
+  query_read : TransactionQueryRead,
+  transaction : TransactionState,
+) -> Array[QueryEntry] raise {
+  let entries : Array[QueryEntry] = []
+  for name, document in transaction.snapshot_documents {
+    if !document_matches_collection(
+        name,
+        query_read.parent_parts,
+        query_read.selector,
+      ) {
+      continue
+    }
+    let matches = match query_read.query.where_ {
+      Some(filter) => eval_query_filter(document, filter)
+      None => true
+    }
+    if !matches {
+      continue
+    }
+    match make_query_entry(document, query_read.orders) {
+      Some(entry) =>
+        if entry_after_start_cursor(
+            entry,
+            query_read.query.start_at,
+            query_read.orders,
+          ) &&
+          entry_before_end_cursor(
+            entry,
+            query_read.query.end_at,
+            query_read.orders,
+          ) {
+          entries.push(entry)
+        }
+      None => ()
+    }
+  }
+  entries.sort_by((left, right) => {
+    compare_query_entries(left, right, query_read.orders)
+  })
+  entries
+}
+
+///|
+/// Compute the ordered scan prefix that can affect the originally returned
+/// page. Cursor bounds are absolute query predicates, so they always narrow
+/// validation. Offset and limit are relative pagination operators: when the
+/// original page was full, only the prefix through the end of that page is
+/// validation-critical. A short page is kept unbounded because a later
+/// insertion can append to or extend the page.
+fn transaction_query_conflict_window(
+  query_read : TransactionQueryRead,
+  transaction : TransactionState,
+) -> TransactionQueryConflictWindow raise {
+  let entries = transaction_query_snapshot_entries(query_read, transaction)
+  match query_read.query.limit {
+    Some(limit) => {
+      let window_size = query_read.query.offset + limit.value.to_int()
+      if limit.value > 0 && window_size > 0 && entries.length() >= window_size {
+        TransactionQueryConflictWindow::{
+          bounded: true,
+          boundary_keys: entries[window_size - 1].keys.copy(),
+        }
+      } else {
+        TransactionQueryConflictWindow::{ bounded: false, boundary_keys: [], }
+      }
+    }
+    None =>
+      TransactionQueryConflictWindow::{ bounded: false, boundary_keys: [], }
+  }
+}
+
+///|
+fn transaction_query_document_in_conflict_window(
+  query_read : TransactionQueryRead,
+  window : TransactionQueryConflictWindow,
+  name : String,
+  document : @firestore.Document,
+) -> Bool raise {
+  if !transaction_query_document_matches(query_read, name, document) {
+    return false
+  }
+  match make_query_entry(document, query_read.orders) {
+    Some(entry) => {
+      if !entry_after_start_cursor(
+          entry,
+          query_read.query.start_at,
+          query_read.orders,
+        ) ||
+        !entry_before_end_cursor(
+          entry,
+          query_read.query.end_at,
+          query_read.orders,
+        ) {
+        return false
+      }
+      if !window.bounded {
+        return true
+      }
+      compare_query_key_arrays(
+        entry.keys,
+        window.boundary_keys,
+        query_read.orders,
+      ) <=
+      0
+    }
+    None => false
+  }
+}
+
+///|
+fn transaction_query_optional_document_in_conflict_window(
+  query_read : TransactionQueryRead,
+  window : TransactionQueryConflictWindow,
+  name : String,
+  document : @firestore.Document?,
+) -> Bool raise {
+  match document {
+    Some(value) =>
+      transaction_query_document_in_conflict_window(
+        query_read, window, name, value,
+      )
+    None => false
+  }
+}
+
+///|
+fn transaction_query_endpoint_conflicts(
+  query_read : TransactionQueryRead,
+  window : TransactionQueryConflictWindow,
+  name : String,
+  before : @firestore.Document?,
+  after : @firestore.Document?,
+) -> Bool raise {
+  transaction_query_optional_document_in_conflict_window(
+    query_read, window, name, before,
+  ) ||
+  transaction_query_optional_document_in_conflict_window(
+    query_read, window, name, after,
+  )
+}
+
+///|
 fn transaction_query_revision_conflicts(
   state : BranchDocuments,
   transaction : TransactionState,
 ) -> Bool raise {
+  let windows : Array[TransactionQueryConflictWindow] = []
+  for query_read in transaction.query_reads {
+    windows.push(transaction_query_conflict_window(query_read, transaction))
+  }
   for name, revision in state.document_revisions {
     if revision <= transaction.snapshot_revision {
       continue
     }
-    for query_read in transaction.query_reads {
+    for i in 0..<transaction.query_reads.length() {
+      let query_read = transaction.query_reads[i]
       if !document_matches_collection(
           name,
           query_read.parent_parts,
@@ -2164,19 +2336,42 @@ fn transaction_query_revision_conflicts(
         ) {
         continue
       }
-      match transaction.snapshot_documents.get(name) {
-        Some(before) =>
-          if transaction_query_document_matches(query_read, name, before) {
-            return true
+      let before = transaction.snapshot_documents.get(name)
+      let after = state.documents.get(name)
+      let mut found_post_snapshot_revision = false
+      match state.history.get(name) {
+        Some(revisions) =>
+          for document_revision in revisions {
+            if document_revision.revision <= transaction.snapshot_revision {
+              continue
+            }
+            found_post_snapshot_revision = true
+            if transaction_query_optional_document_in_conflict_window(
+                query_read,
+                windows[i],
+                name,
+                before,
+              ) ||
+              transaction_query_optional_document_in_conflict_window(
+                query_read,
+                windows[i],
+                name,
+                document_revision.document,
+              ) {
+              return true
+            }
           }
         None => ()
       }
-      match state.documents.get(name) {
-        Some(after) =>
-          if transaction_query_document_matches(query_read, name, after) {
-            return true
-          }
-        None => ()
+      if !found_post_snapshot_revision &&
+        transaction_query_endpoint_conflicts(
+          query_read,
+          windows[i],
+          name,
+          before,
+          after,
+        ) {
+        return true
       }
     }
   }

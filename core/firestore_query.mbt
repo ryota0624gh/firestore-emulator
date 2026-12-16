@@ -1561,14 +1561,10 @@ pub async fn DocumentStore::run_query(
     }
   }
   match transaction {
-    Some(active_transaction) => {
+    Some(active_transaction) =>
       active_transaction.query_reads.push(
         make_transaction_query_read(request.parent, selector, query, orders),
       )
-      for entry in entries {
-        active_transaction.read_names[entry.document.name] = true
-      }
-    }
     None => ()
   }
   entries.sort_by((left, right) => compare_query_entries(left, right, orders))
@@ -1591,6 +1587,11 @@ pub async fn DocumentStore::run_query(
     }
     match limit {
       Some(maximum) => if emitted >= maximum { break }
+      None => ()
+    }
+    match transaction {
+      Some(active_transaction) =>
+        active_transaction.read_names[entry.document.name] = true
       None => ()
     }
     let response : @firestore.RunQueryResponse = Default::default()
