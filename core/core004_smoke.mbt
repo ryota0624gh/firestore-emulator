@@ -1,0 +1,176 @@
+///|
+fn[T : @protobuf.Write] core004_smoke_encode(message : T) -> Bytes raise {
+  let writer = @buffer.Buffer()
+  @protobuf.Write::write(message, writer)
+  writer.to_bytes()
+}
+
+///|
+fn[T : @protobuf.Read] core004_smoke_decode(payload : Bytes) -> T raise {
+  @protobuf.BytesReader::from_bytes(payload) |> @protobuf.Read::read
+}
+
+///|
+fn core004_smoke_parent() -> String {
+  "projects/e2e/databases/(default)/documents"
+}
+
+///|
+fn core004_smoke_metadata(branch : String) -> Array[@header.Header] {
+  [{ name: b"x-emulator-branch", value: @utf8.encode(branch), }]
+}
+
+///|
+async fn core004_smoke_rpc(
+  channel : @net.MuxChannel,
+  branch : String,
+  path : String,
+  payload : Bytes,
+) -> (Int32, Array[Bytes], String) {
+  let reply = channel.unary(
+    path,
+    payload,
+    metadata=core004_smoke_metadata(branch),
+    timeout_millis=3000,
+  )
+  (reply.grpc_status, reply.messages, reply.grpc_message)
+}
+
+///|
+fn core004_smoke_create_user(
+  id : String,
+  age : Int64,
+  tag : String,
+) -> @firestore.CreateDocumentRequest {
+  let document : @firestore.Document = Default::default()
+  document.fields["displayName"] = string_value(id)
+  document.fields["age"] = integer_value(age)
+  let tags : @firestore.ArrayValue = Default::default()
+  tags.values.push(string_value(tag))
+  let tags_value : @firestore.Value = Default::default()
+  tags_value.value_type = @firestore.Value_ValueType::ArrayValue(tags)
+  document.fields["tags"] = tags_value
+  let request : @firestore.CreateDocumentRequest = Default::default()
+  request.parent = core004_smoke_parent()
+  request.collection_id = "users"
+  request.document_id = id
+  request.document = Some(document)
+  request
+}
+
+///|
+fn core004_smoke_field_reference(
+  path : String,
+) -> @firestore.StructuredQuery_FieldReference {
+  let reference : @firestore.StructuredQuery_FieldReference = Default::default()
+  reference.field_path = path
+  reference
+}
+
+///|
+fn core004_smoke_run_query() -> @firestore.RunQueryRequest {
+  let field_filter : @firestore.StructuredQuery_FieldFilter = Default::default()
+  field_filter.field = Some(core004_smoke_field_reference("age"))
+  field_filter.op = @firestore.StructuredQuery_FieldFilter_Operator::GREATER_THAN_OR_EQUAL
+  field_filter.value = Some(integer_value(20L))
+  let filter : @firestore.StructuredQuery_Filter = Default::default()
+  filter.filter_type = @firestore.StructuredQuery_Filter_FilterType::FieldFilter(
+    field_filter,
+  )
+  let order : @firestore.StructuredQuery_Order = Default::default()
+  order.field = Some(core004_smoke_field_reference("age"))
+  order.direction = @firestore.StructuredQuery_Direction::ASCENDING
+  let selector : @firestore.StructuredQuery_CollectionSelector = Default::default()
+  selector.collection_id = "users"
+  let query : @firestore.StructuredQuery = Default::default()
+  query.from.push(selector)
+  query.where_ = Some(filter)
+  query.order_by.push(order)
+  let limit : @wellknown.Int32Value = Default::default()
+  limit.value = 2
+  query.limit = Some(limit)
+  let request : @firestore.RunQueryRequest = Default::default()
+  request.parent = core004_smoke_parent()
+  request.query_type = @firestore.RunQueryRequest_QueryType::StructuredQuery(
+    query,
+  )
+  request
+}
+
+///|
+fn core004_smoke_expect(condition : Bool, message : String) -> Unit raise {
+  if !condition {
+    raise Failure::Failure("CORE-004 smoke: \{message}")
+  }
+}
+
+///|
+fn core004_smoke_decode_query_response(
+  payload : Bytes,
+) -> @firestore.RunQueryResponse raise {
+  core004_smoke_decode(payload)
+}
+
+///|
+/// End-to-end CORE-004 smoke check through router/worker IPC.
+pub async fn run_core004_smoke(listen_addr : String) -> Unit {
+  let (host, port) = parse_host_port(listen_addr)
+  @async.with_task_group(group => {
+    let channel = connect_smoke_channel(host, port)
+    let pump = group.spawn(allow_failure=true, () => channel.read_pump())
+    for user in [("alice", 30L, "x"), ("bob", 20L, "x"), ("carol", 40L, "z")] {
+      let (id, age, tag) = user
+      let (status, _, message) = core004_smoke_rpc(
+        channel,
+        "core004-a",
+        create_document_path,
+        core004_smoke_encode(core004_smoke_create_user(id, age, tag)),
+      )
+      core004_smoke_expect(
+        status == 0,
+        "CreateDocument for \{id} failed with status \{status}: \{message}",
+      )
+    }
+
+    let (query_status, query_messages, query_message) = core004_smoke_rpc(
+      channel,
+      "core004-a",
+      run_query_path,
+      core004_smoke_encode(core004_smoke_run_query()),
+    )
+    core004_smoke_expect(
+      query_status == 0,
+      "RunQuery failed with status \{query_status}: \{query_message}",
+    )
+    core004_smoke_expect(
+      query_messages.length() == 2,
+      "RunQuery returned \{query_messages.length()} messages, expected 2",
+    )
+    let first = core004_smoke_decode_query_response(query_messages[0])
+    let second = core004_smoke_decode_query_response(query_messages[1])
+    let first_name = match first.document {
+      Some(document) => document.name
+      None => ""
+    }
+    let second_name = match second.document {
+      Some(document) => document.name
+      None => ""
+    }
+    core004_smoke_expect(
+      first_name == core004_smoke_parent() + "/users/bob",
+      "first RunQuery result was \{first_name}, expected bob",
+    )
+    core004_smoke_expect(
+      second_name == core004_smoke_parent() + "/users/alice",
+      "second RunQuery result was \{second_name}, expected alice",
+    )
+    core004_smoke_expect(
+      first.read_time is Some(_),
+      "RunQuery response did not include read_time",
+    )
+
+    channel.close()
+    pump.cancel()
+    println("core004-smoke status=ok")
+  })
+}

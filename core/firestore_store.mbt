@@ -320,24 +320,23 @@ pub fn DocumentStore::delete_document(
 
 ///|
 fn compare_resource_names(left : String, right : String) -> Int32 {
-  let left_len = left.length()
-  let right_len = right.length()
-  let shared = if left_len < right_len { left_len } else { right_len }
-  for i in 0..<shared {
-    if left[i] < right[i] {
-      return -1
-    }
-    if left[i] > right[i] {
-      return 1
-    }
-  }
-  if left_len < right_len {
-    -1
-  } else if left_len > right_len {
-    1
+  let left_parts = split_resource_name(left)
+  let right_parts = split_resource_name(right)
+  let shared = if left_parts.length() < right_parts.length() {
+    left_parts.length()
   } else {
-    0
+    right_parts.length()
   }
+  for i in 0..<shared {
+    let compared = compare_bytes(
+      @utf8.encode(left_parts[i]),
+      @utf8.encode(right_parts[i]),
+    )
+    if compared != 0 {
+      return compared
+    }
+  }
+  compare_int32(left_parts.length(), right_parts.length())
 }
 
 ///|
@@ -682,6 +681,9 @@ pub let commit_path : String = "/google.firestore.v1.Firestore/Commit"
 pub let list_documents_path : String = "/google.firestore.v1.Firestore/ListDocuments"
 
 ///|
+pub let run_query_path : String = "/google.firestore.v1.Firestore/RunQuery"
+
+///|
 /// Dispatch one unary request payload. BatchGetDocuments is server-streaming,
 /// so every dispatch returns the response messages to write before OK.
 pub fn dispatch_document_rpc(
@@ -726,7 +728,35 @@ pub fn dispatch_document_rpc(
   } else {
     raise @wire.StatusError(
       @moonrpc.Status::Unimplemented,
-      "Firestore RPC is implemented by CORE-004 and later issues: " + path,
+      "Firestore RPC is implemented by CORE-005 and later issues: " + path,
     )
   }
+}
+
+///|
+/// Async dispatch used by worker processes. RunQuery copies a lightweight
+/// snapshot first, then scans/filters/encodes in bounded chunks and yields
+/// between chunks to reduce head-of-line blocking in the worker event loop.
+pub async fn dispatch_document_rpc_async(
+  store : DocumentStore,
+  branch : String,
+  path : String,
+  payload : Bytes,
+  now_millis : Int64,
+) -> Array[Bytes] {
+  if path != run_query_path {
+    return dispatch_document_rpc(store, branch, path, payload, now_millis)
+  }
+  let request = decode_run_query_request(payload)
+  let responses = store.run_query(branch, request, now_millis)
+  let encoded : Array[Bytes] = []
+  let mut count = 0
+  for response in responses {
+    encoded.push(encode_run_query_response(response))
+    count += 1
+    if count % query_scan_chunk == 0 {
+      @async.sleep(0)
+    }
+  }
+  encoded
 }

@@ -111,6 +111,7 @@ jobs:
           router_pid=$!
           "$exe" core002-smoke "127.0.0.1:$port" "$dir"
           "$exe" core003-smoke "127.0.0.1:$port"
+          "$exe" core004-smoke "127.0.0.1:$port"
           "$exe" --help | grep -F "router [--listen host:port]"
           if "$exe" invalid >/tmp/firestore-emulator-out 2>/tmp/firestore-emulator-err; then
             echo "invalid mode unexpectedly succeeded"

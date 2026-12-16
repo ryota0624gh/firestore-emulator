@@ -57,6 +57,46 @@ fn validate_resource_id(id : String, kind : String) -> Unit raise {
 }
 
 ///|
+fn compare_int64(left : Int64, right : Int64) -> Int32 {
+  if left < right {
+    -1
+  } else if left > right {
+    1
+  } else {
+    0
+  }
+}
+
+///|
+fn compare_int32(left : Int32, right : Int32) -> Int32 {
+  if left < right {
+    -1
+  } else if left > right {
+    1
+  } else {
+    0
+  }
+}
+
+///|
+fn compare_bytes(left : Bytes, right : Bytes) -> Int32 {
+  let shared = if left.length() < right.length() {
+    left.length()
+  } else {
+    right.length()
+  }
+  for i in 0..<shared {
+    if left[i] < right[i] {
+      return -1
+    }
+    if left[i] > right[i] {
+      return 1
+    }
+  }
+  compare_int32(left.length(), right.length())
+}
+
+///|
 fn split_resource_name(name : String) -> Array[String] {
   name.split("/").map(part => part.to_owned()).collect()
 }
@@ -175,6 +215,27 @@ fn is_simple_field_char(c : Char, first : Bool) -> Bool {
 }
 
 ///|
+/// Validate and push one field path segment.
+fn push_field_path_segment(
+  parts : Array[String],
+  current : Array[Char],
+  simple_segment : Bool,
+  backquoted : Bool,
+) -> Unit raise {
+  require_argument(current.length() > 0, "field path contains an empty segment")
+  let segment = String::from_array(current)
+  require_argument(
+    !(segment.has_prefix("__") && segment.has_suffix("__")),
+    "field path segment must not use the reserved __*__ form",
+  )
+  require_argument(
+    backquoted || simple_segment,
+    "field path segment with special characters must be backquoted",
+  )
+  parts.push(segment)
+}
+
+///|
 /// Parse the dotted Firestore field path syntax. Backquoted segments may
 /// contain dots and other special characters. A backslash escapes the next
 /// character inside a backquoted segment.
@@ -184,6 +245,8 @@ fn parse_field_path(path : String) -> Array[String] raise {
   let current : Array[Char] = []
   let mut in_backticks = false
   let mut escaped = false
+  let mut after_backtick = false
+  let mut backquoted = false
   let mut simple_segment = true
   let mut segment_start = true
   for c in path {
@@ -193,42 +256,55 @@ fn parse_field_path(path : String) -> Array[String] raise {
       segment_start = false
       continue
     }
-    if in_backticks && c == '\\' {
-      escaped = true
-      continue
-    }
-    if c == '`' {
-      if in_backticks {
-        in_backticks = false
-      } else {
-        if current.length() != 0 {
-          simple_segment = false
-        }
-        in_backticks = true
-        simple_segment = false
+    if in_backticks {
+      if c == '\\' {
+        escaped = true
+        continue
       }
+      if c == '`' {
+        in_backticks = false
+        after_backtick = true
+        continue
+      }
+      current.push(c)
+      segment_start = false
       continue
     }
-    if c == '.' && !in_backticks {
-      require_argument(
-        current.length() > 0,
-        "field path contains an empty segment",
-      )
-      let segment = String::from_array(current)
-      require_argument(
-        !(segment.has_prefix("__") && segment.has_suffix("__")),
-        "field path segment must not use the reserved __*__ form",
-      )
-      require_argument(
-        simple_segment, "field path segment with special characters must be backquoted",
-      )
-      parts.push(segment)
+    if after_backtick {
+      if c != '.' {
+        raise invalid_argument(
+          "backquoted field path segments must end at a dot or the path end",
+        )
+      }
+      push_field_path_segment(parts, current, simple_segment, backquoted)
       current.clear()
+      in_backticks = false
+      escaped = false
+      after_backtick = false
+      backquoted = false
       simple_segment = true
       segment_start = true
       continue
     }
-    if !in_backticks && !is_simple_field_char(c, segment_start) {
+    if c == '`' {
+      if current.length() != 0 {
+        raise invalid_argument(
+          "backquoted field path segments must start at a segment boundary",
+        )
+      }
+      in_backticks = true
+      backquoted = true
+      continue
+    }
+    if c == '.' {
+      push_field_path_segment(parts, current, simple_segment, backquoted)
+      current.clear()
+      simple_segment = true
+      backquoted = false
+      segment_start = true
+      continue
+    }
+    if !is_simple_field_char(c, segment_start) {
       simple_segment = false
     }
     current.push(c)
@@ -239,16 +315,7 @@ fn parse_field_path(path : String) -> Array[String] raise {
     !in_backticks,
     "field path has an unterminated backquoted segment",
   )
-  require_argument(current.length() > 0, "field path contains an empty segment")
-  let segment = String::from_array(current)
-  require_argument(
-    !(segment.has_prefix("__") && segment.has_suffix("__")),
-    "field path segment must not use the reserved __*__ form",
-  )
-  require_argument(
-    simple_segment, "field path segment with special characters must be backquoted",
-  )
-  parts.push(segment)
+  push_field_path_segment(parts, current, simple_segment, backquoted)
   parts
 }
 
@@ -478,20 +545,15 @@ fn value_equal(left : @firestore.Value, right : @firestore.Value) -> Bool {
     (
       @firestore.Value_ValueType::IntegerValue(left_int),
       @firestore.Value_ValueType::DoubleValue(right_double),
-    ) => left_int.to_double() == right_double
+    ) => compare_int_double(left_int, right_double) == 0
     (
       @firestore.Value_ValueType::DoubleValue(left_double),
       @firestore.Value_ValueType::IntegerValue(right_int),
-    ) => left_double == right_int.to_double()
+    ) => compare_int_double(right_int, left_double) == 0
     (
       @firestore.Value_ValueType::DoubleValue(left_double),
       @firestore.Value_ValueType::DoubleValue(right_double),
-    ) =>
-      if left_double.is_nan() && right_double.is_nan() {
-        true
-      } else {
-        left_double == right_double
-      }
+    ) => left_double.total_compare(right_double) == 0
     (
       @firestore.Value_ValueType::ArrayValue(left_array),
       @firestore.Value_ValueType::ArrayValue(right_array),
@@ -798,5 +860,23 @@ fn decode_list_documents_request(
 ) -> @firestore.ListDocumentsRequest raise {
   try @protobuf.BytesReader::from_bytes(payload) |> @protobuf.Read::read catch {
     _ => raise invalid_argument("malformed ListDocumentsRequest protobuf")
+  }
+}
+
+///|
+fn encode_run_query_response(
+  response : @firestore.RunQueryResponse,
+) -> Bytes raise {
+  let writer = @buffer.Buffer()
+  @protobuf.Write::write(response, writer)
+  writer.to_bytes()
+}
+
+///|
+fn decode_run_query_request(
+  payload : Bytes,
+) -> @firestore.RunQueryRequest raise {
+  try @protobuf.BytesReader::from_bytes(payload) |> @protobuf.Read::read catch {
+    _ => raise invalid_argument("malformed RunQueryRequest protobuf")
   }
 }
