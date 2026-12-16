@@ -1,0 +1,10 @@
+result: {"workers":4,"clients":32,"measured_requests_per_client":10000,"payload_size":512,"total_requests":320000,"elapsed_ms":6007,"throughput_rps":53265.25944400956,"p50_us":534.027,"p99_us":1957.705}
+benchmark: CORE-006 evented moonbit router + 4 workers, 32 clients, 320000 requests, 512-byte payload
+cpu measurement: /proc utime+stime delta over 3.0 seconds after warmup
+benchmark client pid=14261 cpu_percent=61.5
+router pid=14280 cpu_percent=96.1
+worker pid=14264 cpu_percent=19.3
+worker pid=14265 cpu_percent=19.6
+worker pid=14266 cpu_percent=19.6
+worker pid=14268 cpu_percent=20.6
+note: CPU is instantaneous delta, not lifetime ps average. worker rows are the four worker processes.
