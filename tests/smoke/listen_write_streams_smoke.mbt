@@ -97,6 +97,16 @@ fn listen_write_streams_document_change(
 }
 
 ///|
+fn listen_write_streams_existence_filter(
+  response : @firestore.ListenResponse,
+) -> @firestore.ExistenceFilter? {
+  match response.response_type {
+    @firestore.ListenResponse_ResponseType::Filter(filter) => Some(filter)
+    _ => None
+  }
+}
+
+///|
 fn listen_write_streams_int_array_contains(
   values : Array[Int32],
   needle : Int32,
@@ -185,10 +195,11 @@ fn listen_write_streams_documents_target(
 }
 
 ///|
-fn listen_write_streams_query_target(
+fn listen_write_streams_query_target_with_expected_count(
   target_id : Int32,
   resume_token : Bytes,
   ordered : Bool,
+  expected_count : Int32?,
 ) -> @firestore.Target {
   let selector : @firestore.StructuredQuery_CollectionSelector = Default::default()
   selector.collection_id = "users"
@@ -213,7 +224,29 @@ fn listen_write_streams_query_target(
   if resume_token.length() > 0 {
     target.resume_type = @firestore.Target_ResumeType::ResumeToken(resume_token)
   }
+  match expected_count {
+    Some(count) => {
+      let wrapped : @wellknown.Int32Value = Default::default()
+      wrapped.value = count
+      target.expected_count = Some(wrapped)
+    }
+    None => ()
+  }
   target
+}
+
+///|
+fn listen_write_streams_query_target(
+  target_id : Int32,
+  resume_token : Bytes,
+  ordered : Bool,
+) -> @firestore.Target {
+  listen_write_streams_query_target_with_expected_count(
+    target_id,
+    resume_token,
+    ordered,
+    None,
+  )
 }
 
 ///|
@@ -721,6 +754,7 @@ pub async fn run_listen_write_streams_smoke(listen_addr : String) -> Unit {
       writer_channel.read_pump()
     })
     listen_write_streams_update(writer_channel, branch, "alice", 4L)
+    listen_write_streams_update(writer_channel, isolated_branch, "zeta", 99L)
     writer_channel.close()
     writer_pump.cancel()
 
@@ -773,7 +807,12 @@ pub async fn run_listen_write_streams_smoke(listen_addr : String) -> Unit {
     resumed.send(
       listen_write_streams_encode(
         listen_write_streams_add_request(
-          listen_write_streams_query_target(2, resume_token, false),
+          listen_write_streams_query_target_with_expected_count(
+            2,
+            resume_token,
+            false,
+            Some(1),
+          ),
         ),
       ),
     )
@@ -811,6 +850,42 @@ pub async fn run_listen_write_streams_smoke(listen_addr : String) -> Unit {
       resumed_query_alice.fields.get("score") == Some(integer_value(4L)),
       "query resume alice did not contain the disconnected update",
     )
+    let existence_filter = match
+      listen_write_streams_existence_filter(
+        listen_write_streams_recv(resumed, "query resume existence filter"),
+      ) {
+      Some(filter) => filter
+      None =>
+        raise Failure::Failure(
+          "listen write streams smoke: query resume did not include an existence filter",
+        )
+    }
+    listen_write_streams_expect(
+      existence_filter.target_id == 2,
+      "query resume existence filter did not name target 2",
+    )
+    listen_write_streams_expect(
+      existence_filter.count == 3,
+      "query resume existence filter count was not branch-local current count 3",
+    )
+    match existence_filter.unchanged_names {
+      Some(unchanged) =>
+        match unchanged.bits {
+          Some(bits) =>
+            listen_write_streams_expect(
+              unchanged.hash_count > 0 && bits.bitmap.length() > 0,
+              "query resume existence filter omitted a non-empty unchanged_names bloom filter",
+            )
+          None =>
+            raise Failure::Failure(
+              "listen write streams smoke: unchanged_names omitted bits",
+            )
+        }
+      None =>
+        raise Failure::Failure(
+          "listen write streams smoke: query resume omitted unchanged_names",
+        )
+    }
     ignore(
       listen_write_streams_expect_target_change(
         listen_write_streams_recv(resumed, "query resume CURRENT"),
