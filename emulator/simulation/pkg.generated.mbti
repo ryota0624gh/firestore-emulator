@@ -13,6 +13,8 @@ pub let advance_virtual_clock_path : String
 
 pub fn branch_clock_millis(@store.DocumentStore, String) -> Int64
 
+pub let configure_delivery_path : String
+
 pub let debug_echo_path : String
 
 pub fn encode_branch_state(@store.DocumentStore, String) -> Bytes raise
@@ -21,6 +23,8 @@ pub async fn execute_simulation_rpc_async(@store.DocumentStore, String, String, 
 
 pub let get_branch_state_path : String
 
+pub let get_delivery_state_path : String
+
 pub let get_main_replication_state_path : String
 
 pub let get_operation_log_path : String
@@ -28,6 +32,8 @@ pub let get_operation_log_path : String
 pub fn main_baseline_fingerprint(@store.DocumentStore) -> String
 
 pub fn operation_log(@store.DocumentStore, String) -> @simulation_types.OperationLog
+
+pub let process_delivery_path : String
 
 pub let replay_main_baseline_path : String
 

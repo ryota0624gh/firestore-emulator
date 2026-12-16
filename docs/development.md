@@ -45,6 +45,8 @@ and lifecycle boundaries:
 - `emulator/store`: worker-local document storage plus the control-plane
   implementation for branch lifecycle, deterministic simulation, fault
   injection, seed import/export, strict profile, and listen/write streams.
+- `emulator/delivery`: Eventarc-style CloudEvents encoding, local HTTP push,
+  deterministic delivery fault injection, retry, ordering, and dead letters.
 - `tests/smoke`: end-to-end smoke clients and their whitebox test helpers.
   This test-only package is not part of the production executable.
 - `proto/firestore_v1_proto`: generated Firestore protobuf module.

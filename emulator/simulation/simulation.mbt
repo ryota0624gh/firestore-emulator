@@ -24,6 +24,15 @@ pub let get_main_replication_state_path : String = "/firestore.emulator.Debug/Ge
 pub let replay_main_baseline_path : String = "/firestore.emulator.Debug/ReplayMainBaseline"
 
 ///|
+pub let configure_delivery_path : String = "/firestore.emulator.Debug/ConfigureDelivery"
+
+///|
+pub let get_delivery_state_path : String = "/firestore.emulator.Debug/GetDeliveryState"
+
+///|
+pub let process_delivery_path : String = "/firestore.emulator.Debug/ProcessDelivery"
+
+///|
 fn tick_branch_clock(self : DocumentStore, branch : String) -> Int64 {
   let state = self.branch(branch)
   state.clock_millis = state.clock_millis + 1L
@@ -267,6 +276,9 @@ pub fn should_record_operation(path : String) -> Bool {
   path != get_branch_state_path &&
   path != get_main_replication_state_path &&
   path != replay_main_baseline_path &&
+  path != configure_delivery_path &&
+  path != get_delivery_state_path &&
+  path != process_delivery_path &&
   path != export_main_path &&
   path != debug_echo_path
 }
@@ -359,6 +371,7 @@ fn reset_branch_for_replay(
     None => ()
   }
   store.branches[branch] = state
+  store.reset_delivery_state_for_replay(branch)
 }
 
 ///|
@@ -450,6 +463,29 @@ async fn execute_simulation_payload(
     }
     return dispatch_branch_control_rpc(store, branch, path, payload)
   }
+  if path == configure_delivery_path {
+    let text = @utf8.decode(payload[:]) catch {
+      _ =>
+        raise invalid_argument(
+          "ConfigureDelivery payload must be a UTF-8 JSON object",
+        )
+    }
+    let subscription = @delivery.parse_delivery_subscription(text)
+    store.configure_delivery_subscription(branch, subscription)
+    return [@utf8.encode("{\"ok\":true}")]
+  }
+  if path == get_delivery_state_path {
+    return [
+      @utf8.encode(
+        @delivery.encode_delivery_state_json(store.delivery_state(branch)),
+      ),
+    ]
+  }
+  if path == process_delivery_path {
+    let state = store.delivery_state(branch)
+    @delivery.process_due_deliveries(state, branch_clock_millis(store, branch))
+    return [@utf8.encode(@delivery.encode_delivery_state_json(state))]
+  }
   if path == get_main_replication_state_path {
     require_argument(
       branch == "main",
@@ -516,6 +552,7 @@ async fn execute_simulation_payload(
       store.branch(branch),
       now,
     )
+    @delivery.process_due_deliveries(store.delivery_state(branch), now)
     return [encode_clock_value(now)]
   }
   let mut now = tick_branch_clock(store, branch)
@@ -526,6 +563,7 @@ async fn execute_simulation_payload(
       now,
     )
   }
+  @delivery.process_due_deliveries(store.delivery_state(branch), now)
   let mut after_commit_message : String? = None
   let mut crash_after_commit = false
   let branch_fault_rule_count = store.branch(branch).fault_rules.length()
