@@ -28,6 +28,9 @@ priv struct BranchDocuments {
   mut hot_write_times : Map[String, Array[Int64]]
   mut composite_index_ready : Map[String, Int64]
   mut rpc_lock : @async.Mutex
+  mut replay_baseline_kind : OperationLogBaselineKind
+  mut replay_baseline_fingerprint : String
+  mut replay_baseline_snapshot : Bytes
 }
 
 ///|
@@ -128,6 +131,9 @@ fn DocumentStore::branch(
           hot_write_times: Map([]),
           composite_index_ready: Map([]),
           rpc_lock: @async.Mutex::Mutex(),
+          replay_baseline_kind: OperationLogBaselineKind::Main,
+          replay_baseline_fingerprint: "",
+          replay_baseline_snapshot: b"",
         }
       } else {
         // The first non-main access is the seed boundary: main becomes frozen
@@ -154,7 +160,13 @@ fn DocumentStore::branch(
             main_state.composite_index_ready,
           ),
           rpc_lock: @async.Mutex::Mutex(),
+          replay_baseline_kind: OperationLogBaselineKind::Main,
+          replay_baseline_fingerprint: "",
+          replay_baseline_snapshot: b"",
         }
+      }
+      if branch != "main" {
+        capture_main_replay_baseline(state)
       }
       self.branches[branch] = state
       state
@@ -234,6 +246,9 @@ fn clone_branch(state : BranchDocuments) -> BranchDocuments {
     hot_write_times: clone_hot_write_times(state.hot_write_times),
     composite_index_ready: clone_document_revisions(state.composite_index_ready),
     rpc_lock: @async.Mutex::Mutex(),
+    replay_baseline_kind: state.replay_baseline_kind,
+    replay_baseline_fingerprint: state.replay_baseline_fingerprint,
+    replay_baseline_snapshot: state.replay_baseline_snapshot,
   }
 }
 
@@ -553,7 +568,7 @@ fn copy_baseline_from_parent(
   fault_rule_count : Int32,
 ) -> BranchDocuments raise {
   let initial_seed = control_branch_seed(branch, seed)
-  if parent_branch == "main" {
+  let baseline = if parent_branch == "main" {
     BranchDocuments::{
       documents: parent_state.documents,
       next_auto_id: parent_state.next_auto_id,
@@ -574,6 +589,9 @@ fn copy_baseline_from_parent(
         parent_state.composite_index_ready,
       ),
       rpc_lock: @async.Mutex::Mutex(),
+      replay_baseline_kind: OperationLogBaselineKind::Main,
+      replay_baseline_fingerprint: "",
+      replay_baseline_snapshot: b"",
     }
   } else {
     let snapshot = clone_branch(parent_state)
@@ -587,6 +605,12 @@ fn copy_baseline_from_parent(
     snapshot.fault_hits = fault_initial_hits(fault_rule_count)
     snapshot
   }
+  if parent_branch == "main" {
+    capture_main_replay_baseline(baseline)
+  } else {
+    capture_mutable_parent_replay_baseline(baseline)
+  }
+  baseline
 }
 
 ///|
