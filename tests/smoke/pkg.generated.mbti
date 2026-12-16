@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "ryota0624gh/firestore-emulator/emulator/smoke"
+package "ryota0624gh/firestore-emulator/tests/smoke"
 
 // Values
 pub async fn run_branch_control_lifecycle_smoke(String) -> Unit

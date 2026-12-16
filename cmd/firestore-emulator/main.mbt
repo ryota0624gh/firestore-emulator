@@ -42,45 +42,6 @@ async fn run_config(config : @launch.LaunchConfig) -> Unit {
           )
         None => raise Failure::Failure("worker-id is required")
       }
-    @launch.Mode::RouterWorkerSmoke =>
-      @smoke.run_router_worker_smoke(config.listen_addr, config.socket_dir)
-    @launch.Mode::DocumentCrudSmoke =>
-      @smoke.run_document_crud_smoke(config.listen_addr)
-    @launch.Mode::StructuredQuerySmoke =>
-      @smoke.run_structured_query_smoke(config.listen_addr)
-    @launch.Mode::TransactionIsolationSmoke =>
-      @smoke.run_transaction_isolation_smoke(config.listen_addr)
-    @launch.Mode::TimestampPrecisionSmoke =>
-      @smoke.run_timestamp_precision_smoke(config.listen_addr)
-    @launch.Mode::BranchSeedFreezeSmoke =>
-      @smoke.run_branch_seed_freeze_smoke(config.listen_addr)
-    @launch.Mode::BranchControlLifecycleSmoke =>
-      @smoke.run_branch_control_lifecycle_smoke(config.listen_addr)
-    @launch.Mode::BranchRestartRecoverySmoke =>
-      @smoke.run_branch_restart_recovery_smoke(
-        config.listen_addr,
-        config.socket_dir,
-      )
-    @launch.Mode::DeterministicSimulationSmoke =>
-      @smoke.run_deterministic_simulation_smoke(config.listen_addr)
-    @launch.Mode::FaultInjectionSmoke =>
-      @smoke.run_fault_injection_smoke(config.listen_addr)
-    @launch.Mode::ListenWriteStreamsSmoke =>
-      @smoke.run_listen_write_streams_smoke(config.listen_addr)
-    @launch.Mode::ProductionStrictProfileSmoke =>
-      @smoke.run_production_strict_profile_smoke(config.listen_addr)
-    @launch.Mode::SeedImportExportSmoke =>
-      @smoke.run_seed_import_export_smoke(
-        config.listen_addr,
-        config.socket_dir,
-        config.worker_socket_path.unwrap_or("json"),
-      )
-    @launch.Mode::DeterministicRestartReplaySmoke =>
-      @smoke.run_deterministic_restart_replay_smoke(
-        config.listen_addr,
-        config.socket_dir,
-        config.worker_socket_path.unwrap_or("record"),
-      )
   }
 }
 

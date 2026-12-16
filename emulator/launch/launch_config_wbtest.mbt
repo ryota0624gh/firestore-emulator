@@ -69,6 +69,16 @@ test "unknown mode is rejected" {
 }
 
 ///|
+test "smoke mode is rejected by the production launcher" {
+  assert_eq(
+    failure_message(() => {
+      parse_launch_args(["document-crud-smoke", "127.0.0.1:8080"]) |> ignore
+    }),
+    "expected 'router' or 'worker <worker-id>'",
+  )
+}
+
+///|
 test "launch config description includes the selected mode" {
   assert_eq(
     parse_launch_args(["router"]).describe(),

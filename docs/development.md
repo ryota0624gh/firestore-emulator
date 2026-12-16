@@ -29,14 +29,16 @@ and lifecycle boundaries:
 - `emulator/router`: router/worker process orchestration and RPC proxying.
 - `emulator/store`: worker-local document storage plus the control-plane
   implementation for branch lifecycle, deterministic simulation, fault
-  injection, seed import/export, strict profile, listen/write streams, tests,
-  and smoke clients.
+  injection, seed import/export, strict profile, and listen/write streams.
+- `tests/smoke`: end-to-end smoke clients and their whitebox test helpers.
+  This test-only package is not part of the production executable.
 
 Package dependencies are one-way: `emulator/router` depends on the lower
 implementation packages, while `emulator/store` depends on `emulator/ipc` and
-must not depend on `emulator/router`. The single executable in
+must not depend on `emulator/router`. The production executable in
 `cmd/firestore-emulator` composes `emulator/launch`, `emulator/router`, and
-`emulator/store`.
+`emulator/store`. The separate test utility in
+`tests/firestore-emulator-smoke` composes `tests/smoke`.
 
 ## Router and worker architecture
 
