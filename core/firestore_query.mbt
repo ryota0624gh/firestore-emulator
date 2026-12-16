@@ -755,6 +755,132 @@ fn validate_query_filter_and_collect_inequalities(
 }
 
 ///|
+fn collect_query_filter_fields(
+  filter : @firestore.StructuredQuery_Filter,
+  fields : Array[String],
+) -> Unit {
+  match filter.filter_type {
+    @firestore.StructuredQuery_Filter_FilterType::CompositeFilter(composite) =>
+      for child in composite.filters {
+        collect_query_filter_fields(child, fields)
+      }
+    @firestore.StructuredQuery_Filter_FilterType::FieldFilter(field_filter) =>
+      match field_filter.field {
+        Some(field) =>
+          if field.field_path != "__name__" {
+            push_unique_string(fields, field.field_path)
+          }
+        None => ()
+      }
+    @firestore.StructuredQuery_Filter_FilterType::UnaryFilter(unary_filter) =>
+      match unary_filter.operand_type {
+        @firestore.StructuredQuery_UnaryFilter_OperandType::Field(field) =>
+          if field.field_path != "__name__" {
+            push_unique_string(fields, field.field_path)
+          }
+        @firestore.StructuredQuery_UnaryFilter_OperandType::NotSet => ()
+      }
+    @firestore.StructuredQuery_Filter_FilterType::NotSet => ()
+  }
+}
+
+///|
+fn strict_query_fields(
+  query : @firestore.StructuredQuery,
+) -> Array[String] raise {
+  let fields : Array[String] = []
+  match query.where_ {
+    Some(filter) => collect_query_filter_fields(filter, fields)
+    None => ()
+  }
+  for order in query.order_by {
+    let field_path = explicit_order_field(order)
+    if field_path != "__name__" {
+      push_unique_string(fields, field_path)
+    }
+  }
+  fields.sort_by(compare_resource_names)
+  fields
+}
+
+///|
+fn strict_composite_index_key(
+  selector : @firestore.StructuredQuery_CollectionSelector,
+  query : @firestore.StructuredQuery,
+  fields : Array[String],
+) -> String {
+  let mut key = "collection=" +
+    selector.collection_id +
+    "|all_descendants=" +
+    selector.all_descendants.to_string() +
+    "|fields="
+  for field in fields {
+    key = key + field + ","
+  }
+  key = key + "|orders="
+  for order in query.order_by {
+    match order.field {
+      Some(field) => {
+        key = key + field.field_path + ":"
+        key = key +
+          (if order.direction ==
+            @firestore.StructuredQuery_Direction::DESCENDING {
+            "desc"
+          } else {
+            "asc"
+          }) +
+          ","
+      }
+      None => ()
+    }
+  }
+  key
+}
+
+///|
+let strict_composite_index_build_millis : Int64 = 5000L
+
+///|
+/// STRICT-001 models composite index creation as an on-demand build because
+/// this emulator does not yet expose the Firestore index-admin API. The first
+/// strict query that needs a composite index fails like production and starts
+/// a deterministic virtual-time build; later the same query shape becomes
+/// available after the build delay.
+fn DocumentStore::enforce_strict_composite_index(
+  self : DocumentStore,
+  branch : String,
+  selector : @firestore.StructuredQuery_CollectionSelector,
+  query : @firestore.StructuredQuery,
+  now_millis : Int64,
+) -> Unit raise {
+  if !self.production_strict {
+    return
+  }
+  let fields = strict_query_fields(query)
+  if fields.length() <= 1 {
+    return
+  }
+  let key = strict_composite_index_key(selector, query, fields)
+  let state = self.branch(branch)
+  match state.composite_index_ready.get(key) {
+    Some(ready_millis) =>
+      if ready_millis > now_millis {
+        raise failed_precondition(
+          "the required composite index is still building in the strict profile",
+        )
+      }
+    None => {
+      materialize_copy_on_write(state)
+      state.composite_index_ready[key] = now_millis +
+        strict_composite_index_build_millis
+      raise failed_precondition(
+        "the query requires a composite index in the strict profile",
+      )
+    }
+  }
+}
+
+///|
 fn database_name_of_parent(parent : String) -> String {
   let parts = split_resource_name(parent)
   if parts.length() < 4 {
@@ -1129,6 +1255,7 @@ pub async fn DocumentStore::run_query(
   }
   validate_cursor(query.start_at, orders, "start_at", database_name)
   validate_cursor(query.end_at, orders, "end_at", database_name)
+  self.enforce_strict_composite_index(branch, selector, query, now_millis)
   let mask = projection_mask(query.select)
   let state = self.branch(branch)
   let parent_parts = split_resource_name(request.parent)

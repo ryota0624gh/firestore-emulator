@@ -13,6 +13,20 @@ test "parse router mode" {
   let config = parse_launch_args(["router"])
   assert_eq(config.mode, Mode::Router)
   assert_eq(config.worker_id, None)
+  assert_eq(config.production_profile, "compat")
+}
+
+///|
+test "parse router production profile" {
+  let config = parse_launch_args(["router", "--production-profile", "strict"])
+  assert_eq(config.production_profile, "strict")
+  assert_eq(
+    failure_message(() => {
+      parse_launch_args(["router", "--production-profile", "permissive"])
+      |> ignore
+    }),
+    "production-profile must be compat or strict",
+  )
 }
 
 ///|

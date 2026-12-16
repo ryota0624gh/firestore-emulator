@@ -22,13 +22,21 @@ pub let set_strict_mode_path : String = "/firestore.emulator.control.v1.BranchCo
 pub let get_strict_mode_path : String = "/firestore.emulator.control.v1.BranchControl/GetStrictMode"
 
 ///|
+pub let set_production_profile_path : String = "/firestore.emulator.control.v1.BranchControl/SetProductionProfile"
+
+///|
+pub let get_production_profile_path : String = "/firestore.emulator.control.v1.BranchControl/GetProductionProfile"
+
+///|
 pub fn branch_control_path(path : String) -> Bool {
   path == create_branch_path ||
   path == delete_branch_path ||
   path == reset_branch_path ||
   path == list_branches_path ||
   path == set_strict_mode_path ||
-  path == get_strict_mode_path
+  path == get_strict_mode_path ||
+  path == set_production_profile_path ||
+  path == get_production_profile_path
 }
 
 ///|
@@ -307,6 +315,44 @@ pub impl @protobuf.Write for StrictMode with fn write(
 }
 
 ///|
+/// Wire shape of SetProductionProfileRequest and ProductionProfile.
+#derive(Eq, Debug)
+pub(all) struct ProductionProfile {
+  mut profile : String
+}
+
+///|
+pub impl Default for ProductionProfile with fn default() -> ProductionProfile {
+  ProductionProfile::{ profile: "", }
+}
+
+///|
+pub impl @protobuf.Read for ProductionProfile with fn read_with_limit(
+  reader : @protobuf.LimitedReader[&@protobuf.Reader],
+) -> ProductionProfile raise {
+  let msg : ProductionProfile = Default::default()
+  while (reader |> @protobuf.read_next_message_field())
+        is Some((field_number, wire)) {
+    match (field_number, wire) {
+      (1, _) => msg.profile = reader |> @protobuf.read_string()
+      _ => reader |> @protobuf.skip_message_field_by_number(field_number, wire)
+    }
+  }
+  msg
+}
+
+///|
+pub impl @protobuf.Write for ProductionProfile with fn write(
+  self : ProductionProfile,
+  writer : &@protobuf.Writer,
+) -> Unit raise {
+  if self.profile != "" {
+    writer |> @protobuf.write_varint(10UL)
+    writer |> @protobuf.write_string(self.profile)
+  }
+}
+
+///|
 pub fn[T : @protobuf.Write] encode_control_message(message : T) -> Bytes raise {
   let writer = @buffer.Buffer()
   @protobuf.Write::write(message, writer)
@@ -319,8 +365,9 @@ pub fn[T : @protobuf.Read] decode_control_message(payload : Bytes) -> T raise {
 }
 
 ///|
-/// Worker-side execution for branch lifecycle RPCs. Router-only operations
-/// (list and strict-mode configuration) are rejected here.
+/// Worker-side execution for branch lifecycle and worker-local profile RPCs.
+/// Router-only operations (list and branch strict-mode configuration) are
+/// rejected here.
 pub fn dispatch_branch_control_rpc(
   store : DocumentStore,
   branch : String,
@@ -364,6 +411,18 @@ pub fn dispatch_branch_control_rpc(
     )
     store.reset_branch(branch, internal.parent_branch, internal.seed)
     [b""]
+  } else if path == set_production_profile_path {
+    let request : ProductionProfile = decode_control_message(payload)
+    store.set_production_strict(parse_production_profile(request.profile))
+    let response = ProductionProfile::{
+      profile: production_profile_name(store.is_production_strict()),
+    }
+    [encode_control_message(response)]
+  } else if path == get_production_profile_path {
+    let response = ProductionProfile::{
+      profile: production_profile_name(store.is_production_strict()),
+    }
+    [encode_control_message(response)]
   } else {
     raise @wire.StatusError(
       @moonrpc.Status::Unimplemented,

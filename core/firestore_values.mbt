@@ -28,6 +28,11 @@ fn aborted(message : String) -> @wire.StatusError {
 }
 
 ///|
+fn resource_exhausted(message : String) -> @wire.StatusError {
+  @wire.StatusError(@moonrpc.Status::ResourceExhausted, message)
+}
+
+///|
 fn require_argument(condition : Bool, message : String) -> Unit raise {
   if !condition {
     raise invalid_argument(message)

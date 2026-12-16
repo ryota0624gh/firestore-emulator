@@ -95,10 +95,11 @@ The emulator exposes an emulator-local unary gRPC service,
 [proto/firestore/emulator/control/v1/branch_control.proto](proto/firestore/emulator/control/v1/branch_control.proto).
 It supports explicit create (parent branch, fixed seed, pre-registered
 fault-rule metadata, idle TTL), delete, reset (re-fork from the recorded
-parent), list, and runtime strict-mode configuration. In strict mode, non-main
-branches that were not explicitly created are rejected with NOT_FOUND, which
-makes branch ID typos fail immediately. Idle branches with a positive TTL are
-discarded automatically.
+parent), list, runtime branch strict-mode configuration, and production-profile
+configuration. In branch strict mode, non-main branches that were not
+explicitly created are rejected with NOT_FOUND, which makes branch ID typos
+fail immediately. Idle branches with a positive TTL are discarded
+automatically.
 
 A branch created from a mutable parent inherits the parent's worker affinity so
 the snapshot is consistent within the process-pool architecture. A positive
@@ -209,6 +210,41 @@ binary payloads.
 with the replayed outcomes. Replaying `main` itself is intentionally out of
 SIM-001 scope; portable operation-log replay across process restarts is tracked in
 SIM-001-followup #39.
+
+## Production strict profile
+
+Firestore behavior is controlled by the runtime production profile. The
+default `compat` profile keeps the permissive emulator behavior; `strict`
+enforces production-oriented constraints and delays. The router can start in a
+profile with `--production-profile compat|strict`, and tests can switch it at
+runtime through the BranchControl unary endpoints `SetProductionProfile` and
+`GetProductionProfile` using profiles `"compat"` or `"strict"`. Runtime
+switches are broadcast to workers before the control RPC succeeds.
+
+In `strict` profile:
+
+- encoded document sizes over 1 MiB are rejected with
+  `RESOURCE_EXHAUSTED`; production document-name, field-name, reserved-field,
+  and 20-level nesting constraints are rejected with `INVALID_ARGUMENT`;
+- more than five writes to the same document within one virtual second are
+  rejected with `RESOURCE_EXHAUSTED`. The exact production burst allowance is
+  not public, so this is a deterministic emulator-local approximation of the
+  documented hot-document sustained-write limit;
+- queries touching multiple distinct filter/order fields are treated as
+  requiring a composite index. Because the emulator does not expose the
+  Firestore index-admin API, the first matching query shape fails with
+  `FAILED_PRECONDITION` and starts an on-demand deterministic index build.
+  The same query shape fails while the virtual-time build is pending and
+  succeeds after five virtual seconds;
+- TTL deletion is delayed instead of immediate. The emulator-local convention
+  is a top-level `ttl` timestamp field; expired documents are removed only
+  after the documented 24 hour production upper bound has elapsed on the
+  branch virtual clock.
+
+Both profile switching and enforcement are deterministic. Composite-index
+build state is branch-scoped and copied with branch baselines. The production
+profile is separate from BranchControl's branch strict mode, which controls
+whether lazy non-main branches may be created.
 
 ## Fault injection
 

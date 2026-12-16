@@ -14,6 +14,7 @@ let firestore_rpc_paths : Array[String] = [
   advance_virtual_clock_path, get_operation_log_path, replay_operation_log_path,
   get_branch_state_path, export_main_path, debug_echo_path, create_branch_path, delete_branch_path,
   reset_branch_path, list_branches_path, set_strict_mode_path, get_strict_mode_path,
+  set_production_profile_path, get_production_profile_path,
 ]
 
 ///|
@@ -277,7 +278,10 @@ async fn proxy_stream(server : RouterServer, st : ProxyStream) -> Unit {
           path=st.path,
           branch=st.branch,
           deadline_millis=st.deadline_millis,
-          metadata=st.metadata,
+          metadata=metadata_with_production_profile(
+            st.metadata,
+            server.production_strict,
+          ),
         ),
       )
     }
@@ -326,6 +330,64 @@ async fn cancel_proxy(live : Live, stream_id : Int32) -> Unit {
 }
 
 ///|
+let production_profile_metadata_key : String = "x-emulator-production-profile"
+
+///|
+fn production_profile_name(strict : Bool) -> String {
+  if strict {
+    "strict"
+  } else {
+    "compat"
+  }
+}
+
+///|
+fn parse_production_profile(profile : String) -> Bool raise {
+  if profile == "strict" {
+    true
+  } else if profile == "compat" {
+    false
+  } else {
+    raise invalid_argument("production profile must be 'compat' or 'strict'")
+  }
+}
+
+///|
+fn metadata_bytes_text(value : Bytes) -> String {
+  @utf8.decode_lossy(value[:])
+}
+
+///|
+fn metadata_with_production_profile(
+  metadata : Array[(Bytes, Bytes)],
+  strict : Bool,
+) -> Array[(Bytes, Bytes)] {
+  let result : Array[(Bytes, Bytes)] = []
+  for pair in metadata {
+    if metadata_bytes_text(pair.0) != production_profile_metadata_key {
+      result.push(pair)
+    }
+  }
+  result.push(
+    (
+      @utf8.encode(production_profile_metadata_key),
+      @utf8.encode(production_profile_name(strict)),
+    ),
+  )
+  result
+}
+
+///|
+fn production_strict_from_metadata(metadata : Array[(Bytes, Bytes)]) -> Bool {
+  for pair in metadata {
+    if metadata_bytes_text(pair.0) == production_profile_metadata_key {
+      return metadata_bytes_text(pair.1) == "strict"
+    }
+  }
+  false
+}
+
+///|
 fn branch_from_metadata(ctx : @moonrpc.RpcContext) -> String {
   match ctx.metadata_get(b"x-emulator-branch") {
     Some(value) => {
@@ -367,7 +429,15 @@ async fn worker_control_rpc(
 ) -> (Int32, Bytes, String) {
   let conn = UnixConn::connect(server.worker_paths[worker_id.to_int()])
   defer conn.close()
-  write_frame(conn, Open(path~, branch~, deadline_millis=None, metadata=[]))
+  write_frame(
+    conn,
+    Open(
+      path~,
+      branch~,
+      deadline_millis=None,
+      metadata=metadata_with_production_profile([], server.production_strict),
+    ),
+  )
   write_frame(conn, Message(payload))
   write_frame(conn, HalfClose)
   let responses : Array[Bytes] = []
@@ -561,6 +631,28 @@ fn router_list_branches(server : RouterServer) -> Bytes raise {
 }
 
 ///|
+async fn broadcast_production_profile(
+  server : RouterServer,
+  strict : Bool,
+) -> Unit {
+  let request = ProductionProfile::{ profile: production_profile_name(strict), }
+  let payload = encode_control_message(request)
+  for worker_id in 0..<server.worker_paths.length() {
+    let (status, _response, message) = worker_control_rpc(
+      server, worker_id, set_production_profile_path, "main", payload,
+    )
+    if status != 0 {
+      raise failed_precondition(
+        "worker " +
+        worker_id.to_string() +
+        " rejected SetProductionProfile: " +
+        message,
+      )
+    }
+  }
+}
+
+///|
 async fn dispatch_router_control_rpc(
   server : RouterServer,
   path : String,
@@ -580,6 +672,20 @@ async fn dispatch_router_control_rpc(
     encode_control_message(request)
   } else if path == get_strict_mode_path {
     let response = StrictMode::{ enabled: server.strict_mode, }
+    encode_control_message(response)
+  } else if path == set_production_profile_path {
+    let request : ProductionProfile = decode_control_message(payload)
+    let strict = parse_production_profile(request.profile)
+    broadcast_production_profile(server, strict)
+    server.production_strict = strict
+    let response = ProductionProfile::{
+      profile: production_profile_name(server.production_strict),
+    }
+    encode_control_message(response)
+  } else if path == get_production_profile_path {
+    let response = ProductionProfile::{
+      profile: production_profile_name(server.production_strict),
+    }
     encode_control_message(response)
   } else {
     raise @wire.StatusError(
@@ -877,6 +983,7 @@ pub struct RouterServer {
   priv mut main_frozen : Bool
   priv branches : Map[String, BranchInfo]
   priv mut strict_mode : Bool
+  priv mut production_strict : Bool
 }
 
 ///|
@@ -892,6 +999,7 @@ pub fn RouterServer::new(worker_paths : Array[String]) -> RouterServer raise {
     main_frozen: false,
     branches: Map([]),
     strict_mode: false,
+    production_strict: false,
   }
 }
 
@@ -1042,8 +1150,10 @@ pub async fn run_router(
   worker_count : Int32,
   socket_dir : String,
   fault_scenario : String,
+  production_profile : String,
   seed_import : String,
 ) -> Unit {
+  let initial_production_strict = parse_production_profile(production_profile)
   if fault_scenario != "" {
     ignore(load_fault_scenario_file(fault_scenario))
   }
@@ -1081,6 +1191,8 @@ pub async fn run_router(
       wait_unix_ready(path)
     }
     let server = RouterServer::new(worker_paths)
+    broadcast_production_profile(server, initial_production_strict)
+    server.production_strict = initial_production_strict
     let (host, port) = parse_host_port(listen_addr)
     let bound = server.bind(host~, port~)
     println(
@@ -1134,7 +1246,8 @@ async fn worker_connection(
   defer conn.close()
   let first = read_frame(conn) catch { _ => return }
   match first {
-    Open(path~, branch~, deadline_millis~, ..) => {
+    Open(path~, branch~, deadline_millis~, metadata~) => {
+      store.set_production_strict(production_strict_from_metadata(metadata))
       let started = @async.now()
       let request_payloads : Array[Bytes] = []
       for ;; {
