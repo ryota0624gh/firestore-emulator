@@ -79,9 +79,14 @@ Unix domain sockets with length-prefixed framing. Workers are re-executions of
 the same binary and are restarted after abnormal exits. Firestore document
 dispatch for document CRUD, preconditions, update masks, transforms, BatchGet,
 ListDocuments, Commit, optimistic read-write/read-only transactions, and
-StructuredQuery RunQuery are implemented in the worker. Listen, aggregation,
-and branch-control RPCs remain UNIMPLEMENTED until their respective
-CORE/BRANCH issues.
+StructuredQuery RunQuery are implemented in the worker. Seed writes to `main`
+are accepted until the first non-main Firestore access, which freezes `main`;
+later `main` writes fail with FAILED_PRECONDITION. While seeding, the router
+replicates `main` RPCs to every worker so each worker has the baseline. A
+lazily created branch shares that immutable baseline until its first write
+(coarse-grained copy-on-write), after which it is independently mutable.
+Listen, aggregation, and branch-control RPCs remain UNIMPLEMENTED until their
+respective CORE/BRANCH issues.
 
 ## Feasibility gates (before committing to the architecture)
 

@@ -55,6 +55,8 @@ pub async fn read_frame(UnixConn) -> IpcFrame
 
 pub let rollback_path : String
 
+pub async fn run_branch001_smoke(String) -> Unit
+
 pub async fn run_core002_smoke(String, String) -> Unit
 
 pub async fn run_core003_smoke(String) -> Unit
@@ -140,6 +142,7 @@ pub(all) enum Mode {
   Core003Smoke
   Core004Smoke
   Core005Smoke
+  Branch001Smoke
 }
 
 pub struct RouterServer {

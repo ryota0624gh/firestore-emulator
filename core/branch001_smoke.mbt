@@ -1,0 +1,200 @@
+///|
+fn branch001_smoke_document_name(document_id : String) -> String {
+  core003_smoke_parent() + "/items/" + document_id
+}
+
+///|
+fn branch001_smoke_create_request(
+  document_id : String,
+  score : Int64,
+) -> @firestore.CreateDocumentRequest {
+  let document : @firestore.Document = Default::default()
+  document.fields["kind"] = string_value("seed")
+  document.fields["score"] = integer_value(score)
+  let request : @firestore.CreateDocumentRequest = Default::default()
+  request.parent = core003_smoke_parent()
+  request.collection_id = "items"
+  request.document_id = document_id
+  request.document = Some(document)
+  request
+}
+
+///|
+fn branch001_smoke_get_request(
+  document_id : String,
+) -> @firestore.GetDocumentRequest {
+  let request : @firestore.GetDocumentRequest = Default::default()
+  request.name = branch001_smoke_document_name(document_id)
+  request
+}
+
+///|
+fn branch001_smoke_score_update(
+  document_id : String,
+  score : Int64,
+) -> @firestore.UpdateDocumentRequest {
+  let input : @firestore.Document = Default::default()
+  input.name = branch001_smoke_document_name(document_id)
+  input.fields["score"] = integer_value(score)
+  let mask : @firestore.DocumentMask = Default::default()
+  mask.field_paths.push("score")
+  let request : @firestore.UpdateDocumentRequest = Default::default()
+  request.document = Some(input)
+  request.update_mask = Some(mask)
+  request
+}
+
+///|
+async fn branch001_smoke_get_score(
+  channel : @net.MuxChannel,
+  branch : String,
+  document_id : String,
+) -> @firestore.Value {
+  let (status, messages, message) = core003_smoke_rpc(
+    channel,
+    branch,
+    get_document_path,
+    core003_smoke_encode(branch001_smoke_get_request(document_id)),
+  )
+  core003_smoke_expect(
+    status == 0,
+    "GetDocument on \{branch}/\{document_id} failed with status \{status}: \{message}",
+  )
+  let document = core003_smoke_decode_document(messages[0])
+  match document.fields.get("score") {
+    Some(score) => score
+    None => raise Failure::Failure("BRANCH-001 smoke: score is missing")
+  }
+}
+
+///|
+/// One parallel-test lane. It intentionally does no initialization: the lane
+/// starts from the frozen main baseline and writes only its own branch.
+async fn branch001_parallel_lane(
+  channel : @net.MuxChannel,
+  branch : String,
+  score : Int64,
+) -> Unit {
+  let update = branch001_smoke_score_update("shared", score)
+  let (update_status, _, update_message) = core003_smoke_rpc(
+    channel,
+    branch,
+    update_document_path,
+    core003_smoke_encode(update),
+  )
+  core003_smoke_expect(
+    update_status == 0,
+    "parallel UpdateDocument on \{branch} failed with status \{update_status}: \{update_message}",
+  )
+  let actual = branch001_smoke_get_score(channel, branch, "shared")
+  core003_smoke_expect(
+    actual == integer_value(score),
+    "parallel lane \{branch} read unexpected score",
+  )
+}
+
+///|
+/// End-to-end BRANCH-001 smoke check. It seeds main, freezes it by first
+/// branch use, verifies replication onto workers, and runs two parallel test
+/// lanes against the same endpoint, database, and document name.
+pub async fn run_branch001_smoke(listen_addr : String) -> Unit {
+  let (host, port) = parse_host_port(listen_addr)
+  @async.with_task_group(group => {
+    let channel = connect_smoke_channel(host, port)
+    let pump = group.spawn(allow_failure=true, () => channel.read_pump())
+
+    let seed_count = 32
+    let seed_started = @async.now()
+    for i in 0..<seed_count {
+      let document_id = "seed-" + i.to_string()
+      let (status, _, message) = core003_smoke_rpc(
+        channel,
+        "main",
+        create_document_path,
+        core003_smoke_encode(
+          branch001_smoke_create_request(document_id, i.to_int64()),
+        ),
+      )
+      core003_smoke_expect(
+        status == 0,
+        "seed CreateDocument \{document_id} failed with status \{status}: \{message}",
+      )
+    }
+    let shared_create = branch001_smoke_create_request("shared", 7L)
+    let (shared_status, _, shared_message) = core003_smoke_rpc(
+      channel,
+      "main",
+      create_document_path,
+      core003_smoke_encode(shared_create),
+    )
+    core003_smoke_expect(
+      shared_status == 0,
+      "shared seed CreateDocument failed with status \{shared_status}: \{shared_message}",
+    )
+    let seed_elapsed = @async.now() - seed_started
+
+    // First Firestore access on a non-main branch freezes main and forks the baseline.
+    let baseline_a = branch001_smoke_get_score(channel, "branch001-a", "shared")
+    core003_smoke_expect(
+      baseline_a == integer_value(7L),
+      "branch001-a did not inherit the frozen baseline",
+    )
+    let baseline_b = branch001_smoke_get_score(channel, "branch001-b", "shared")
+    core003_smoke_expect(
+      baseline_b == integer_value(7L),
+      "branch001-b did not inherit the frozen baseline",
+    )
+
+    let (_, worker_a_body) = echo_debug(channel, "branch001-a", "worker-a")
+    let (_, worker_b_body) = echo_debug(channel, "branch001-b", "worker-b")
+    let worker_a = field_value(worker_a_body, "worker").unwrap_or("")
+    let worker_b = field_value(worker_b_body, "worker").unwrap_or("")
+    core003_smoke_expect(
+      worker_a != "" && worker_b != "" && worker_a != worker_b,
+      "branch001-a and branch001-b did not span workers: \{worker_a}, \{worker_b}",
+    )
+
+    let frozen_create = branch001_smoke_create_request("after-freeze", 1L)
+    let (frozen_status, _, frozen_message) = core003_smoke_rpc(
+      channel,
+      "main",
+      create_document_path,
+      core003_smoke_encode(frozen_create),
+    )
+    core003_smoke_expect(
+      frozen_status == @moonrpc.Status::FailedPrecondition.code(),
+      "write to frozen main returned status \{frozen_status} (\{frozen_message}), expected FAILED_PRECONDITION",
+    )
+
+    let lane_a = group.spawn(() => {
+      branch001_parallel_lane(channel, "branch001-a", 101L)
+    })
+    let lane_b = group.spawn(() => {
+      branch001_parallel_lane(channel, "branch001-b", 202L)
+    })
+    lane_a.wait()
+    lane_b.wait()
+
+    let final_a = branch001_smoke_get_score(channel, "branch001-a", "shared")
+    let final_b = branch001_smoke_get_score(channel, "branch001-b", "shared")
+    let final_main = branch001_smoke_get_score(channel, "main", "shared")
+    core003_smoke_expect(
+      final_a == integer_value(101L),
+      "branch001-a final score was not isolated",
+    )
+    core003_smoke_expect(
+      final_b == integer_value(202L),
+      "branch001-b final score was not isolated",
+    )
+    core003_smoke_expect(
+      final_main == integer_value(7L),
+      "branch writes changed frozen main",
+    )
+
+    channel.close()
+    pump.cancel()
+    println(
+      "branch001-smoke status=ok seed_writes=33 seed_replication_total_ms=\{seed_elapsed} seed_replication_avg_micros=\{seed_elapsed * 1000 / 33}",
+    )
+  })
+}
