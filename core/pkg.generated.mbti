@@ -13,6 +13,8 @@ pub fn apply_field_transforms(@v1.Document, Array[@v1.DocumentTransform_FieldTra
 
 pub let batch_get_documents_path : String
 
+pub let begin_transaction_path : String
+
 pub fn clone_document(@v1.Document) -> @v1.Document
 
 pub let commit_path : String
@@ -49,9 +51,13 @@ pub fn parse_launch_args(Array[String]) -> LaunchConfig raise
 
 pub async fn read_frame(UnixConn) -> IpcFrame
 
+pub let rollback_path : String
+
 pub async fn run_core002_smoke(String, String) -> Unit
 
 pub async fn run_core003_smoke(String) -> Unit
+
+pub async fn run_core005_smoke(String) -> Unit
 
 pub async fn run_router(String, Int32, String) -> Unit
 
@@ -89,12 +95,14 @@ pub struct DocumentStore {
 }
 pub fn DocumentStore::apply_write(Self, String, @v1.Write, Int64) -> @v1.WriteResult raise
 pub fn DocumentStore::batch_get_documents(Self, String, @v1.BatchGetDocumentsRequest, Int64) -> Array[@v1.BatchGetDocumentsResponse] raise
+pub fn DocumentStore::begin_transaction(Self, String, @v1.BeginTransactionRequest, Int64) -> @v1.BeginTransactionResponse raise
 pub fn DocumentStore::commit_documents(Self, String, @v1.CommitRequest, Int64) -> @v1.CommitResponse raise
 pub fn DocumentStore::create_document(Self, String, @v1.CreateDocumentRequest, Int64) -> @v1.Document raise
-pub fn DocumentStore::delete_document(Self, String, @v1.DeleteDocumentRequest) -> Unit raise
+pub fn DocumentStore::delete_document(Self, String, @v1.DeleteDocumentRequest, Int64) -> Unit raise
 pub fn DocumentStore::get_document(Self, String, @v1.GetDocumentRequest) -> @v1.Document raise
 pub fn DocumentStore::list_documents(Self, String, @v1.ListDocumentsRequest) -> @v1.ListDocumentsResponse raise
 pub fn DocumentStore::new() -> Self
+pub fn DocumentStore::rollback_transaction(Self, String, @v1.RollbackRequest) -> Unit raise
 pub fn DocumentStore::update_document(Self, String, @v1.UpdateDocumentRequest, Int64) -> @v1.Document raise
 
 pub(all) enum IpcFrame {
@@ -123,6 +131,7 @@ pub(all) enum Mode {
   Worker
   Core002Smoke
   Core003Smoke
+  Core005Smoke
 }
 
 pub struct RouterServer {

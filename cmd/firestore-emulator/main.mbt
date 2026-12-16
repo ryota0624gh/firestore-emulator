@@ -40,6 +40,7 @@ async fn run_config(config : @core.LaunchConfig) -> Unit {
     @core.Mode::Core002Smoke =>
       @core.run_core002_smoke(config.listen_addr, config.socket_dir)
     @core.Mode::Core003Smoke => @core.run_core003_smoke(config.listen_addr)
+    @core.Mode::Core005Smoke => @core.run_core005_smoke(config.listen_addr)
   }
 }
 

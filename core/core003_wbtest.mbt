@@ -127,7 +127,7 @@ test "document create get update delete lifecycle and error codes" {
 
   let delete : @firestore.DeleteDocumentRequest = Default::default()
   delete.name = core003_alice()
-  store.delete_document("branch-a", delete)
+  store.delete_document("branch-a", delete, 4000L)
   expect_status_error(
     () => {
       ignore(
@@ -138,7 +138,7 @@ test "document create get update delete lifecycle and error codes" {
   )
 
   // Firestore delete is idempotent unless a precondition says otherwise.
-  store.delete_document("branch-a", delete)
+  store.delete_document("branch-a", delete, 4000L)
 }
 
 ///|
@@ -363,7 +363,7 @@ test "batch get list pagination read mask and branch isolation" {
 }
 
 ///|
-test "invalid names malformed protobuf and unsupported consistency return canonical statuses" {
+test "invalid names malformed protobuf and unknown transactions return canonical statuses" {
   let store = DocumentStore::new()
   let invalid_get = core003_get_request("bad/name")
   expect_status_error(
@@ -387,7 +387,7 @@ test "invalid names malformed protobuf and unsupported consistency return canoni
   )
   expect_status_error(
     () => ignore(store.get_document("branch-a", transactional_get)),
-    @moonrpc.Status::Unimplemented,
+    @moonrpc.Status::InvalidArgument,
   )
 }
 
@@ -412,7 +412,7 @@ test "delete after commit removes transformed document" {
   ignore(store.commit_documents("branch-a", commit, 2000L))
   let delete : @firestore.DeleteDocumentRequest = Default::default()
   delete.name = core003_alice()
-  store.delete_document("branch-a", delete)
+  store.delete_document("branch-a", delete, 4000L)
   expect_status_error(
     () => {
       ignore(
