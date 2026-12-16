@@ -5,9 +5,11 @@ on:
     types: [opened, reopened, ready_for_review]
     paths:
       - "moon.mod"
+      - "moon.work"
       - "core/**"
       - "cmd/**"
       - "spikes/gate-001-moonrpc-listen/**"
+      - "spikes/gate-002-protobuf/**"
       - "spikes/gate-003-router-perf/**"
       - "spikes/gate-004-moonbit-client/**"
       - ".github/workflows/spike-ci.yml"
@@ -15,9 +17,11 @@ on:
     branches: [main]
     paths:
       - "moon.mod"
+      - "moon.work"
       - "core/**"
       - "cmd/**"
       - "spikes/gate-001-moonrpc-listen/**"
+      - "spikes/gate-002-protobuf/**"
       - "spikes/gate-003-router-perf/**"
       - "spikes/gate-004-moonbit-client/**"
       - ".github/workflows/spike-ci.yml"
@@ -62,25 +66,25 @@ jobs:
       - name: Check
         run: |
           start=$(date +%s)
-          moon check --target native --deny-warn
+          moon check --target native --deny-warn --warn-list '-deprecated_syntax-unused_package'
           echo "moon check duration_seconds=$(( $(date +%s) - start ))"
 
       - name: Build native binary
         run: |
           start=$(date +%s)
-          moon build --target native
+          moon build --target native --warn-list '-deprecated_syntax-unused_package'
           echo "moon build duration_seconds=$(( $(date +%s) - start ))"
 
       - name: Test
         run: |
           start=$(date +%s)
-          moon test
+          moon test --target native --warn-list '-deprecated_syntax-unused_package'
           echo "moon test duration_seconds=$(( $(date +%s) - start ))"
 
       - name: Smoke test router/worker IPC, affinity, and restart
         run: |
           set -euo pipefail
-          exe="$PWD/_build/native/debug/build/cmd/firestore-emulator/firestore-emulator.exe"
+          exe="$PWD/_build/native/debug/build/ryota0624gh/firestore-emulator/cmd/firestore-emulator/firestore-emulator.exe"
           dir="$(mktemp -d /tmp/firestore-emulator-core002.XXXXXX)"
           port="$(python3 - <<'PY'
           import socket
@@ -104,6 +108,7 @@ jobs:
           "$exe" router --listen "127.0.0.1:$port" --workers 2 --socket-dir "$dir" >"$dir/router.log" 2>&1 &
           router_pid=$!
           "$exe" core002-smoke "127.0.0.1:$port" "$dir"
+          "$exe" core003-smoke "127.0.0.1:$port"
           "$exe" --help | grep -F "router [--listen host:port]"
           if "$exe" invalid >/tmp/firestore-emulator-out 2>/tmp/firestore-emulator-err; then
             echo "invalid mode unexpectedly succeeded"
@@ -113,6 +118,6 @@ jobs:
 
       - name: Generated interfaces and formatting are clean
         run: |
-          moon info
-          moon fmt
+          moon info core cmd/firestore-emulator
+          moon fmt core cmd/firestore-emulator
           git diff --exit-code

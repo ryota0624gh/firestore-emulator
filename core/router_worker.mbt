@@ -101,13 +101,18 @@ fn status_unavailable() -> Int32 {
 }
 
 ///|
-fn status_unimplemented() -> Int32 {
-  @moonrpc.Status::code(Unimplemented)
+fn status_deadline_exceeded() -> Int32 {
+  @moonrpc.Status::code(DeadlineExceeded)
 }
 
 ///|
-fn status_deadline_exceeded() -> Int32 {
-  @moonrpc.Status::code(DeadlineExceeded)
+fn status_invalid_argument() -> Int32 {
+  @moonrpc.Status::code(InvalidArgument)
+}
+
+///|
+fn status_internal() -> Int32 {
+  @moonrpc.Status::code(Internal)
 }
 
 ///|
@@ -259,7 +264,10 @@ async fn scan_proxy_streams(
   for stream_id in stream_ids {
     match live.engine.streams.get(stream_id) {
       Some(stream) => {
-        if live.proxies.get(stream_id) is None && stream.headers_complete {
+        if live.proxies.get(stream_id) is None &&
+          stream.headers_complete &&
+          !stream.response_ended &&
+          !(stream.state is @stream.Closed) {
           let branch = branch_from_metadata(stream.ctx)
           let worker_id = server.affinity.assign(branch)
           let metadata : Array[(Bytes, Bytes)] = []
@@ -592,12 +600,17 @@ fn debug_echo_response(
 }
 
 ///|
-async fn worker_connection(conn : UnixConn, worker_id : Int32) -> Unit {
+async fn worker_connection(
+  conn : UnixConn,
+  worker_id : Int32,
+  store : DocumentStore,
+) -> Unit {
   defer conn.close()
   let first = read_frame(conn) catch { _ => return }
   match first {
     Open(path~, branch~, deadline_millis~, ..) => {
       let started = @async.now()
+      let request_payloads : Array[Bytes] = []
       for ;; {
         if deadline_expired(deadline_millis, started) {
           write_end(conn, status_deadline_exceeded(), "deadline exceeded") catch {
@@ -617,17 +630,50 @@ async fn worker_connection(conn : UnixConn, worker_id : Int32) -> Unit {
                   ),
                 ),
               )
+            } else {
+              request_payloads.push(payload)
             }
           HalfClose => {
             if path == debug_echo_path {
               write_end(conn, 0, "")
-            } else {
+              return
+            }
+            if request_payloads.length() != 1 {
               write_end(
                 conn,
-                status_unimplemented(),
-                "Firestore request dispatch is implemented by CORE-003 and later issues",
+                status_invalid_argument(),
+                "expected exactly one protobuf request message",
               )
+              return
             }
+            let responses = dispatch_document_rpc(
+              store,
+              branch,
+              path,
+              request_payloads[0],
+              @async.now(),
+            ) catch {
+              @wire.StatusError(status, message) => {
+                write_end(conn, status.code(), message) catch {
+                  _ => ()
+                }
+                return
+              }
+              error => {
+                write_end(
+                  conn,
+                  status_internal(),
+                  "internal Firestore dispatch error: \{error}",
+                ) catch {
+                  _ => ()
+                }
+                return
+              }
+            }
+            for response in responses {
+              write_frame(conn, ResponseMessage(response))
+            }
+            write_end(conn, 0, "")
             return
           }
           Cancel => return
@@ -642,6 +688,7 @@ async fn worker_connection(conn : UnixConn, worker_id : Int32) -> Unit {
 ///|
 pub async fn run_worker(worker_id : Int32, socket_path : String) -> Unit {
   let listener = UnixListener::listen(socket_path)
+  let store = DocumentStore::new()
   defer listener.close()
   println(
     "mode=worker worker-id=\{worker_id} status=serving socket=\{socket_path}",
@@ -650,7 +697,7 @@ pub async fn run_worker(worker_id : Int32, socket_path : String) -> Unit {
     for ;; {
       let conn = listener.accept()
       group.spawn_bg(allow_failure=true, () => {
-        worker_connection(conn, worker_id)
+        worker_connection(conn, worker_id, store)
       })
     }
   })

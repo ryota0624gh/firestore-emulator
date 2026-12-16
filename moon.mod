@@ -15,6 +15,8 @@ description = "Firestore emulator with database branches and deterministic failu
 preferred_target = "native"
 
 import {
+  "ryota0624gh/firestore_v1_proto@0.1.0",
+  "moonbitlang/protobuf@0.2.0",
   "moonbitstack/moonrpc@0.22.11",
   "moonbitlang/async@0.22.11",
   "moonbitstack/moonhttp@0.16.3",

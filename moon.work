@@ -1,0 +1,4 @@
+members = [
+  ".",
+  "./spikes/gate-002-protobuf/generated/firestore_v1_proto",
+]
