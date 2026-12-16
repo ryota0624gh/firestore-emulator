@@ -89,6 +89,46 @@ async fn branch002_set_strict(
 }
 
 ///|
+fn branch002_increment_commit(
+  document_id : String,
+  amount : Int64,
+) -> @firestore.CommitRequest {
+  let increment : @firestore.DocumentTransform_FieldTransform = Default::default()
+  increment.field_path = "score"
+  increment.transform_type = @firestore.DocumentTransform_FieldTransform_TransformType::Increment(
+    integer_value(amount),
+  )
+  let transform : @firestore.DocumentTransform = Default::default()
+  transform.document = branch001_smoke_document_name(document_id)
+  transform.field_transforms.push(increment)
+  let write : @firestore.Write = Default::default()
+  write.operation = @firestore.Write_Operation::Transform(transform)
+  let request : @firestore.CommitRequest = Default::default()
+  request.database = core003_smoke_database()
+  request.writes.push(write)
+  request
+}
+
+///|
+async fn branch002_branch_single(
+  channel : @net.MuxChannel,
+  branch : String,
+  path : String,
+  payload : Bytes,
+  operation : String,
+) -> Bytes {
+  let (status, messages, message) = core003_smoke_rpc(
+    channel, branch, path, payload,
+  )
+  branch002_expect(
+    status == 0,
+    "\{operation} failed with status \{status}: \{message}",
+  )
+  branch002_expect(messages.length() == 1, "\{operation} returned no response")
+  messages[0]
+}
+
+///|
 /// End-to-end BRANCH-002 smoke check. It exercises the control service through
 /// the same plaintext gRPC endpoint as Firestore RPCs, then verifies header
 /// access, parent snapshots, reset, strict rejection, delete, list, and TTL.
@@ -234,6 +274,56 @@ pub async fn run_branch002_smoke(listen_addr : String) -> Unit {
     branch002_expect(
       child_score == integer_value(33L),
       "child did not snapshot its explicit parent",
+    )
+
+    // The child replay baseline must stay at the create-time parent snapshot
+    // even after the parent advances. Incrementing the inherited score makes
+    // an incorrect live-parent baseline visible in the replayed result.
+    let post_create_parent_update = branch001_smoke_score_update("shared", 44L)
+    let (post_create_status, _, post_create_message) = core003_smoke_rpc(
+      channel,
+      "branch002-parent",
+      update_document_path,
+      core003_smoke_encode(post_create_parent_update),
+    )
+    branch002_expect(
+      post_create_status == 0,
+      "post-create parent update failed with status \{post_create_status}: \{post_create_message}",
+    )
+    let (increment_status, _, increment_message) = core003_smoke_rpc(
+      channel,
+      "branch002-child",
+      commit_path,
+      core003_smoke_encode(branch002_increment_commit("shared", 2L)),
+    )
+    branch002_expect(
+      increment_status == 0,
+      "child increment commit failed with status \{increment_status}: \{increment_message}",
+    )
+    branch002_expect(
+      branch001_smoke_get_score(channel, "branch002-child", "shared") ==
+      integer_value(35L),
+      "child increment did not use the create-time parent snapshot",
+    )
+    let child_log = branch002_branch_single(
+      channel, "branch002-child", get_operation_log_path, b"", "child GetOperationLog",
+    )
+    let child_state_before = branch002_branch_single(
+      channel, "branch002-child", get_branch_state_path, b"", "child GetBranchState before replay",
+    )
+    let child_replayed_log = branch002_branch_single(
+      channel, "branch002-child", replay_operation_log_path, child_log, "child ReplayOperationLog",
+    )
+    branch002_expect(
+      child_replayed_log == child_log,
+      "mutable-parent replayed response sequence differed",
+    )
+    let child_state_after = branch002_branch_single(
+      channel, "branch002-child", get_branch_state_path, b"", "child GetBranchState after replay",
+    )
+    branch002_expect(
+      child_state_after == child_state_before,
+      "mutable-parent replay state fingerprint differed",
     )
 
     branch002_set_strict(channel, true)

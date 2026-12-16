@@ -367,7 +367,9 @@ fn encode_main_seed_journal(server : RouterServer) -> Bytes {
     branch: "main",
     seed: simulation_seed_for_branch("main"),
     initial_clock_millis: simulation_initial_clock_millis(),
+    baseline_kind: OperationLogBaselineKind::Main,
     baseline_fingerprint: "router-seed-journal",
+    baseline_snapshot: b"",
     entries: server.main_seed_journal.copy(),
   })
 }

@@ -164,7 +164,9 @@ async fn sim001_restart_replay(
     branch: decoded.branch,
     seed: decoded.seed,
     initial_clock_millis: decoded.initial_clock_millis,
+    baseline_kind: decoded.baseline_kind,
     baseline_fingerprint: decoded.baseline_fingerprint + "-mismatch",
+    baseline_snapshot: decoded.baseline_snapshot,
     entries: decoded.entries,
   }
   let (status, _, message) = sim001_restart_rpc(
