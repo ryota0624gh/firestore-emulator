@@ -406,13 +406,15 @@ test "strict profile delays TTL deletion deterministically" {
     ),
   )
   let name = document_crud_parent() + "/users/expiring"
-  strict.cleanup_strict_ttl_documents(
-    "branch-a",
+  cleanup_strict_ttl_documents(
+    strict.production_strict,
+    strict.branch("branch-a"),
     1000L + strict_ttl_delete_delay_millis - 1L,
   )
   ignore(strict.get_document("branch-a", document_crud_get_request(name)))
-  strict.cleanup_strict_ttl_documents(
-    "branch-a",
+  cleanup_strict_ttl_documents(
+    strict.production_strict,
+    strict.branch("branch-a"),
     1000L + strict_ttl_delete_delay_millis,
   )
   expect_status_error(
@@ -430,8 +432,9 @@ test "strict profile delays TTL deletion deterministically" {
       1000L,
     ),
   )
-  compat.cleanup_strict_ttl_documents(
-    "branch-a",
+  cleanup_strict_ttl_documents(
+    compat.production_strict,
+    compat.branch("branch-a"),
     1000L + strict_ttl_delete_delay_millis,
   )
   ignore(compat.get_document("branch-a", document_crud_get_request(name)))
@@ -493,12 +496,12 @@ async test "strict profile operation log replay reproduces production errors" {
   )
   assert_eq(throttled.status, @moonrpc.Status::ResourceExhausted.code())
 
-  let log = store.operation_log(branch)
+  let log = operation_log(store, branch)
   let serialized = encode_operation_log(log)
   let decoded = decode_operation_log(serialized)
   assert_eq(decoded, log)
   let replay_store = production_strict_profile_strict_store()
-  let replayed = replay_store.replay_operation_log(decoded)
+  let replayed = replay_operation_log(replay_store, decoded)
   assert_eq(replayed, decoded.entries)
 }
 
@@ -564,7 +567,7 @@ async fn production_strict_profile_explicit_index_make_ready(
   )
   let created = store.create_index(branch, request)
   ignore(
-    store.advance_branch_clock(branch, strict_composite_index_build_millis),
+    advance_branch_clock(store, branch, strict_composite_index_build_millis),
   )
   assert_eq(
     production_strict_profile_run_query_status(
@@ -739,7 +742,8 @@ async test "branch reset restores the parent index definition set deterministica
   assert_eq(indexes.indexes.length(), 1)
   assert_eq(indexes.indexes[0].name, parent_index.name)
   ignore(
-    store.advance_branch_clock(
+    advance_branch_clock(
+      store,
       "child",
       strict_composite_index_build_millis + 1L,
     ),
@@ -767,8 +771,8 @@ async test "branch baselines restart inherited index builds deterministically" {
     ),
   )
   ignore(
-    store.advance_branch_clock(
-      "ready-parent", strict_composite_index_build_millis,
+    advance_branch_clock(
+      store, "ready-parent", strict_composite_index_build_millis,
     ),
   )
   store.create_branch("ready-child", "ready-parent", 0L)
@@ -780,7 +784,7 @@ async test "branch baselines restart inherited index builds deterministically" {
       production_strict_profile_composite_index_request(),
     ),
   )
-  ignore(store.advance_branch_clock("building-parent", 2000L))
+  ignore(advance_branch_clock(store, "building-parent", 2000L))
   store.create_branch("building-child", "building-parent", 0L)
 
   for branch in ["ready-child", "building-child"] {
@@ -843,12 +847,12 @@ async test "mutable parent replay baseline preserves explicit index definitions"
   )
   assert_eq(query.status, 0)
 
-  let log = store.operation_log("index-child")
+  let log = operation_log(store, "index-child")
   assert_eq(log.baseline_kind, OperationLogBaselineKind::MutableParent)
   assert_true(log.baseline_snapshot.length() > 0)
   let decoded = decode_operation_log(encode_operation_log(log))
   let replay_store = production_strict_profile_strict_store()
-  let replayed = replay_store.replay_operation_log(decoded)
+  let replayed = replay_operation_log(replay_store, decoded)
   assert_eq(replayed, decoded.entries)
 }
 
@@ -879,7 +883,7 @@ async test "main baseline index replay is independent of parent clock advances" 
   )
   assert_eq(query.status, 0)
   let decoded = decode_operation_log(
-    encode_operation_log(store.operation_log(branch)),
+    encode_operation_log(operation_log(store, branch)),
   )
 
   let replay_store = production_strict_profile_strict_store()
@@ -889,8 +893,8 @@ async test "main baseline index replay is independent of parent clock advances" 
       production_strict_profile_composite_index_request(),
     ),
   )
-  ignore(replay_store.advance_branch_clock("main", 1234L))
-  let replayed = replay_store.replay_operation_log(decoded)
+  ignore(advance_branch_clock(replay_store, "main", 1234L))
+  let replayed = replay_operation_log(replay_store, decoded)
   assert_eq(replayed, decoded.entries)
 }
 
@@ -899,7 +903,7 @@ test "index creation validates definitions and identical creation is idempotent"
   let store = production_strict_profile_strict_store()
   let request = production_strict_profile_composite_index_request()
   let created = store.create_index("branch-index-validation", request)
-  ignore(store.advance_branch_clock("branch-index-validation", 1000L))
+  ignore(advance_branch_clock(store, "branch-index-validation", 1000L))
   let duplicate = store.create_index("branch-index-validation", request)
   assert_eq(duplicate.name, created.name)
   assert_eq(duplicate.ready_at_virtual_millis, created.ready_at_virtual_millis)

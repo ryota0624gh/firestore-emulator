@@ -1,0 +1,11 @@
+import {
+  "ryota0624gh/firestore-emulator/emulator/firestore_wire",
+  "ryota0624gh/firestore-emulator/emulator/fault",
+  "moonbitlang/protobuf",
+  "moonbitlang/protobuf/google/protobuf" @wellknown,
+  "moonbitlang/core/buffer",
+  "moonbitstack/moonrpc",
+  "moonbitstack/moonrpc/wire",
+}
+
+supported_targets = "native"

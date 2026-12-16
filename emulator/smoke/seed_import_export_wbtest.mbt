@@ -49,7 +49,7 @@ test "seed import canonicalizes document order for reproducible revisions" {
   z_document.name = "projects/p/databases/(default)/documents/items/z"
   let a_document : @firestore.Document = Default::default()
   a_document.name = "projects/p/databases/(default)/documents/items/a"
-  assert_eq(store.import_seed_documents([z_document, a_document]), 2)
+  assert_eq(import_seed_documents(store, [z_document, a_document]), 2)
   let state = store.branch("main")
   assert_eq(state.document_revisions[a_document.name], 1L)
   assert_eq(state.document_revisions[z_document.name], 2L)
@@ -147,13 +147,13 @@ async test "frozen main export/import restores indexes for fingerprint replay an
   let seed_document : @firestore.Document = Default::default()
   seed_document.name = "projects/p/databases/(default)/documents/users/seeded"
   seed_document.fields["score"] = integer_value(1)
-  assert_eq(source.import_seed_documents([seed_document]), 1)
+  assert_eq(import_seed_documents(source, [seed_document]), 1)
   let created = source.create_index(
     "main",
     production_strict_profile_composite_index_request(),
   )
-  ignore(source.advance_branch_clock("main", 2000L))
-  let export_clock = source.branch_clock_millis("main")
+  ignore(advance_branch_clock(source, "main", 2000L))
+  let export_clock = branch_clock_millis(source, "main")
 
   let branch = "issue63-export-index-replay"
   let branch_index = execute_simulation_rpc_async(
@@ -195,21 +195,21 @@ async test "frozen main export/import restores indexes for fingerprint replay an
     ),
   )
   assert_eq(branch_index_query.status, 0)
-  let log = source.operation_log(branch)
-  let source_fingerprint = source.main_baseline_fingerprint()
+  let log = operation_log(source, branch)
+  let source_fingerprint = main_baseline_fingerprint(source)
 
   let dir = "/tmp/firestore-emulator-issue63-roundtrip"
   if @fs.exists(dir) {
     @fs.rmdir(dir, recursive=true, allow_missing=true)
   }
-  assert_eq(source.export_frozen_main(dir), 1)
+  assert_eq(export_frozen_main(source, dir), 1)
   assert_true(
     @fs.exists(dir + "/firestore_export/firestore-emulator-indexes.json"),
   )
 
   let imported = production_strict_profile_strict_store()
   assert_eq(load_seed_import_file(imported, dir), 1)
-  assert_eq(imported.main_baseline_fingerprint(), source_fingerprint)
+  assert_eq(main_baseline_fingerprint(imported), source_fingerprint)
   let imported_direct = production_strict_profile_strict_store()
   assert_eq(
     load_seed_import_file(
@@ -221,7 +221,7 @@ async test "frozen main export/import restores indexes for fingerprint replay an
   assert_eq(imported_direct.list_indexes("main").indexes.length(), 1)
 
   let decoded = decode_operation_log(encode_operation_log(log))
-  let replayed = imported.replay_operation_log(decoded)
+  let replayed = replay_operation_log(imported, decoded)
   assert_eq(replayed, decoded.entries)
 
   let indexes = imported.list_indexes("main")

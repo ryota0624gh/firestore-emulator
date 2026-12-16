@@ -1,0 +1,8 @@
+import {
+  "ryota0624gh/firestore-emulator/emulator/store",
+  "ryota0624gh/firestore-emulator/emulator/fault",
+  "ryota0624gh/firestore_v1_proto/google/firestore/v1" @firestore,
+  "moonbitlang/core/int64",
+}
+
+supported_targets = "native"

@@ -1,0 +1,189 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/firestore-emulator/emulator/control_wire"
+
+import {
+  "moonbitlang/core/debug",
+  "ryota0624gh/firestore-emulator/emulator/fault",
+}
+
+// Values
+pub fn branch_control_path(String) -> Bool
+
+pub fn clone_branch_info(BranchInfo) -> BranchInfo
+
+pub fn clone_index_fields(Array[CompositeIndexField]) -> Array[CompositeIndexField]
+
+pub fn copy_branch_fault_rules(Array[BranchFaultRule]) -> Array[BranchFaultRule]
+
+pub let create_branch_path : String
+
+pub let create_index_path : String
+
+pub fn[T : @moonbitlang/protobuf.Read] decode_control_message(Bytes) -> T raise
+
+pub let delete_branch_path : String
+
+pub let delete_index_path : String
+
+pub fn[T : @moonbitlang/protobuf.Write] encode_control_message(T) -> Bytes raise
+
+pub let get_pitr_config_path : String
+
+pub let get_production_profile_path : String
+
+pub let get_strict_mode_path : String
+
+pub fn index_control_path(String) -> Bool
+
+pub let list_branches_path : String
+
+pub let list_indexes_path : String
+
+pub fn parse_branch_fault_rules(String, Array[BranchFaultRule]) -> Array[@fault.FaultRule] raise
+
+pub fn parse_production_profile(String) -> Bool raise
+
+pub fn production_profile_name(Bool) -> String
+
+pub let reset_branch_path : String
+
+pub fn router_control_path(String) -> Bool
+
+pub let set_pitr_config_path : String
+
+pub let set_production_profile_path : String
+
+pub let set_strict_mode_path : String
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct BranchFaultRule {
+  mut branch : String
+  mut rpc : String
+  mut collection : String
+  mut document_path : String
+  mut first : Int32
+  mut every : Int32
+  mut probability : @moonbitlang/protobuf/google/protobuf.DoubleValue?
+  mut action : String
+  mut delay_millis : Int32
+  mut message : String
+}
+pub impl Default for BranchFaultRule
+pub impl @moonbitlang/protobuf.Read for BranchFaultRule
+pub impl @moonbitlang/protobuf.Sized for BranchFaultRule
+pub impl @moonbitlang/protobuf.Write for BranchFaultRule
+
+#derive(Eq, @debug.Debug)
+pub(all) struct BranchInfo {
+  mut branch_id : String
+  mut parent_branch : String
+  mut seed : Int64
+  mut fault_rules : Array[BranchFaultRule]
+  mut idle_ttl_seconds : Int64
+  mut created_at_unix_ms : Int64
+  mut last_accessed_at_unix_ms : Int64
+  mut explicit : Bool
+}
+pub impl Default for BranchInfo
+pub impl @moonbitlang/protobuf.Read for BranchInfo
+pub impl @moonbitlang/protobuf.Sized for BranchInfo
+pub impl @moonbitlang/protobuf.Write for BranchInfo
+
+#derive(Eq, @debug.Debug)
+pub(all) struct BranchKey {
+  mut branch_id : String
+}
+pub impl Default for BranchKey
+pub impl @moonbitlang/protobuf.Read for BranchKey
+pub impl @moonbitlang/protobuf.Write for BranchKey
+
+#derive(Eq, @debug.Debug)
+pub(all) struct BranchList {
+  mut branches : Array[BranchInfo]
+}
+pub impl Default for BranchList
+pub impl @moonbitlang/protobuf.Read for BranchList
+pub impl @moonbitlang/protobuf.Write for BranchList
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CompositeIndex {
+  mut name : String
+  mut collection_id : String
+  mut all_descendants : Bool
+  mut fields : Array[CompositeIndexField]
+  mut state : String
+  mut ready_at_virtual_millis : Int64
+}
+pub impl Default for CompositeIndex
+pub impl @moonbitlang/protobuf.Read for CompositeIndex
+pub impl @moonbitlang/protobuf.Sized for CompositeIndex
+pub impl @moonbitlang/protobuf.Write for CompositeIndex
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CompositeIndexField {
+  mut field_path : String
+  mut descending : Bool
+  mut array_contains : Bool
+}
+pub impl Default for CompositeIndexField
+pub impl @moonbitlang/protobuf.Read for CompositeIndexField
+pub impl @moonbitlang/protobuf.Sized for CompositeIndexField
+pub impl @moonbitlang/protobuf.Write for CompositeIndexField
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CompositeIndexList {
+  mut indexes : Array[CompositeIndex]
+}
+pub impl Default for CompositeIndexList
+pub impl @moonbitlang/protobuf.Read for CompositeIndexList
+pub impl @moonbitlang/protobuf.Write for CompositeIndexList
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CreateIndexRequest {
+  mut collection_id : String
+  mut all_descendants : Bool
+  mut fields : Array[CompositeIndexField]
+}
+pub impl Default for CreateIndexRequest
+pub impl @moonbitlang/protobuf.Read for CreateIndexRequest
+pub impl @moonbitlang/protobuf.Sized for CreateIndexRequest
+pub impl @moonbitlang/protobuf.Write for CreateIndexRequest
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DeleteIndexRequest {
+  mut name : String
+}
+pub impl Default for DeleteIndexRequest
+pub impl @moonbitlang/protobuf.Read for DeleteIndexRequest
+pub impl @moonbitlang/protobuf.Write for DeleteIndexRequest
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PitrConfig {
+  mut enabled : Bool
+}
+pub impl Default for PitrConfig
+pub impl @moonbitlang/protobuf.Read for PitrConfig
+pub impl @moonbitlang/protobuf.Write for PitrConfig
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ProductionProfile {
+  mut profile : String
+}
+pub impl Default for ProductionProfile
+pub impl @moonbitlang/protobuf.Read for ProductionProfile
+pub impl @moonbitlang/protobuf.Write for ProductionProfile
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StrictMode {
+  mut enabled : Bool
+}
+pub impl Default for StrictMode
+pub impl @moonbitlang/protobuf.Read for StrictMode
+pub impl @moonbitlang/protobuf.Write for StrictMode
+
+// Type aliases
+
+// Traits

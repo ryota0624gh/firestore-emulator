@@ -141,7 +141,7 @@ test "pitr config wire roundtrip and earliest version time gate" {
       base + 60000L,
     ),
   )
-  ignore(store.advance_branch_clock("branch-a", 3600001L))
+  ignore(advance_branch_clock(store, "branch-a", 3600001L))
 
   store.set_pitr_enabled(true)
   assert_true(store.is_pitr_enabled())
@@ -157,7 +157,7 @@ test "pitr config wire roundtrip and earliest version time gate" {
     @moonrpc.Status::InvalidArgument,
   )
 
-  ignore(store.advance_branch_clock("branch-a", 59999L))
+  ignore(advance_branch_clock(store, "branch-a", 59999L))
   let first_whole_minute = pitr_mvcc_get_at(
     document_crud_alice(),
     timestamp_from_unix_millis(base + 3720000L),
@@ -227,7 +227,7 @@ test "pitr read_time seven-day window and retention compaction boundary" {
     integer_value(1L),
   )
 
-  ignore(store.advance_branch_clock("branch-a", 1L))
+  ignore(advance_branch_clock(store, "branch-a", 1L))
   let now_outside_window = pitr_mvcc_get_at(
     document_crud_alice(),
     timestamp_from_unix_millis(base + 60000L),
@@ -470,8 +470,8 @@ async test "pitr enable disable transitions replay compaction and earliest versi
       fail("final PITR enable transition did not set earliest version time")
   }
   assert_eq(enabled_at, base + 14460003L)
-  let state_before = store.encode_branch_state(branch)
-  let log = store.operation_log(branch)
+  let state_before = encode_branch_state(store, branch)
+  let log = operation_log(store, branch)
   let mut transition_count = 0
   for entry in log.entries {
     if entry.path == set_pitr_config_path {
@@ -481,9 +481,9 @@ async test "pitr enable disable transitions replay compaction and earliest versi
   assert_eq(transition_count, 3)
 
   let replay_store = DocumentStore::new()
-  let replayed = replay_store.replay_operation_log(log)
+  let replayed = replay_operation_log(replay_store, log)
   assert_eq(replayed, log.entries)
-  assert_eq(replay_store.encode_branch_state(branch), state_before)
+  assert_eq(encode_branch_state(replay_store, branch), state_before)
   assert_eq(
     replay_store.branch(branch).pitr_enabled_at_millis,
     Some(enabled_at),
@@ -520,16 +520,16 @@ async test "branch created while pitr is enabled replays its initial transition"
   )
   assert_eq(created.status, 0)
 
-  let log = store.operation_log(branch)
+  let log = operation_log(store, branch)
   assert_true(log.entries.length() >= 2)
   assert_eq(log.entries[0].path, set_pitr_config_path)
   assert_eq(log.entries[0].payload, b"\x08\x01")
-  let state_before = store.encode_branch_state(branch)
+  let state_before = encode_branch_state(store, branch)
 
   let replay_store = DocumentStore::new()
-  let replayed = replay_store.replay_operation_log(log)
+  let replayed = replay_operation_log(replay_store, log)
   assert_eq(replayed, log.entries)
-  assert_eq(replay_store.encode_branch_state(branch), state_before)
+  assert_eq(encode_branch_state(replay_store, branch), state_before)
   assert_eq(
     replay_store.branch(branch).pitr_enabled_at_millis,
     Some(simulation_initial_clock_millis()),
@@ -584,11 +584,17 @@ async test "main baseline replay reproduces pitr transition compaction" {
   )
   assert_eq(disabled_update.status, 0)
 
-  let log = store.operation_log("main")
-  let state_before = store.encode_branch_state("main")
+  let log = operation_log(store, "main")
+  let state_before = encode_branch_state(store, "main")
   let replay_store = DocumentStore::new()
   replay_store.capture_main_seed_baseline()
-  replay_store.replay_main_baseline_log(log)
-  assert_eq(replay_store.encode_branch_state("main"), state_before)
-  assert_eq(replay_store.operation_log("main").entries, log.entries)
+  let replayed_main = execute_simulation_rpc_async(
+    replay_store,
+    "main",
+    replay_main_baseline_path,
+    encode_operation_log(log),
+  )
+  assert_eq(replayed_main.status, 0)
+  assert_eq(encode_branch_state(replay_store, "main"), state_before)
+  assert_eq(operation_log(replay_store, "main").entries, log.entries)
 }

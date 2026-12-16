@@ -15,7 +15,7 @@ async test "same seed and operation sequence produce identical responses and rep
   )
   assert_eq(duplicate.status, @moonrpc.Status::AlreadyExists.code())
 
-  let clock_before = store.branch_clock_millis(branch)
+  let clock_before = branch_clock_millis(store, branch)
   let advanced = execute_simulation_rpc_async(
     store,
     branch,
@@ -23,7 +23,7 @@ async test "same seed and operation sequence produce identical responses and rep
     deterministic_simulation_clock_payload(50L),
   )
   assert_eq(advanced.status, 0)
-  assert_eq(store.branch_clock_millis(branch), clock_before + 50L)
+  assert_eq(branch_clock_millis(store, branch), clock_before + 50L)
 
   let commit = execute_simulation_rpc_async(
     store,
@@ -78,22 +78,22 @@ async test "same seed and operation sequence produce identical responses and rep
   )
   assert_eq(begun.status, 0)
 
-  let log = store.operation_log(branch)
+  let log = operation_log(store, branch)
   assert_eq(log.entries.length(), 7)
   let serialized = encode_operation_log(log)
   let decoded = decode_operation_log(serialized)
   assert_eq(decoded, log)
-  let state_before_replay = store.encode_branch_state(branch)
+  let state_before_replay = encode_branch_state(store, branch)
 
   let replay_store = DocumentStore::new()
-  let replayed = replay_store.replay_operation_log(decoded)
+  let replayed = replay_operation_log(replay_store, decoded)
   assert_eq(replayed, decoded.entries)
-  assert_eq(replay_store.encode_branch_state(branch), state_before_replay)
-  assert_eq(replay_store.operation_log(branch).entries, decoded.entries)
+  assert_eq(encode_branch_state(replay_store, branch), state_before_replay)
+  assert_eq(operation_log(replay_store, branch).entries, decoded.entries)
 
-  let same_store_replayed = store.replay_operation_log(decoded)
+  let same_store_replayed = replay_operation_log(store, decoded)
   assert_eq(same_store_replayed, decoded.entries)
-  assert_eq(store.encode_branch_state(branch), state_before_replay)
+  assert_eq(encode_branch_state(store, branch), state_before_replay)
 }
 
 ///|
@@ -114,12 +114,12 @@ async test "operation log replay starts again from the frozen main baseline" {
     document_crud_smoke_encode(deterministic_simulation_create_fixed_request()),
   )
   assert_eq(created.status, 0)
-  let log = store.operation_log(branch)
-  let state_before = store.encode_branch_state(branch)
+  let log = operation_log(store, branch)
+  let state_before = encode_branch_state(store, branch)
 
-  let replayed = store.replay_operation_log(log)
+  let replayed = replay_operation_log(store, log)
   assert_eq(replayed, log.entries)
-  assert_eq(store.encode_branch_state(branch), state_before)
+  assert_eq(encode_branch_state(store, branch), state_before)
   let seeded = store.get_document(
     branch,
     {
@@ -149,7 +149,7 @@ async test "operation log replay rejects a mismatched main baseline explicitly" 
     document_crud_smoke_encode(deterministic_simulation_create_fixed_request()),
   )
   assert_eq(created.status, 0)
-  let log = store.operation_log(branch)
+  let log = operation_log(store, branch)
   assert_true(log.baseline_fingerprint.has_prefix("v1-"))
 
   let replay_store = DocumentStore::new()
@@ -161,7 +161,7 @@ async test "operation log replay rejects a mismatched main baseline explicitly" 
     ),
   )
   let message = try {
-    ignore(replay_store.replay_operation_log(log))
+    ignore(replay_operation_log(replay_store, log))
     ""
   } catch {
     @wire.StatusError(_, error_message) => error_message
@@ -238,17 +238,17 @@ async test "mutable parent creation snapshot is the operation log replay baselin
     integer_value(7L),
   )
 
-  let log = store.operation_log(child)
+  let log = operation_log(store, child)
   assert_eq(log.baseline_kind, OperationLogBaselineKind::MutableParent)
   assert_true(log.baseline_snapshot.length() > 0)
   let decoded = decode_operation_log(encode_operation_log(log))
   assert_eq(decoded, log)
-  let state_before = store.encode_branch_state(child)
+  let state_before = encode_branch_state(store, child)
 
   let replay_store = DocumentStore::new()
-  let replayed = replay_store.replay_operation_log(decoded)
+  let replayed = replay_operation_log(replay_store, decoded)
   assert_eq(replayed, decoded.entries)
-  assert_eq(replay_store.encode_branch_state(child), state_before)
+  assert_eq(encode_branch_state(replay_store, child), state_before)
   assert_eq(
     replay_store.get_document(
       child,
@@ -317,12 +317,12 @@ async test "mutable parent reset snapshot is the operation log replay baseline" 
     integer_value(10L),
   )
 
-  let log = store.operation_log(child)
-  let state_before = store.encode_branch_state(child)
+  let log = operation_log(store, child)
+  let state_before = encode_branch_state(store, child)
   let replay_store = DocumentStore::new()
-  let replayed = replay_store.replay_operation_log(log)
+  let replayed = replay_operation_log(replay_store, log)
   assert_eq(replayed, log.entries)
-  assert_eq(replay_store.encode_branch_state(child), state_before)
+  assert_eq(encode_branch_state(replay_store, child), state_before)
   assert_eq(
     replay_store.get_document(
       child,
@@ -353,7 +353,7 @@ async test "mutable parent replay rejects a mismatched embedded baseline explici
     document_crud_smoke_encode(deterministic_simulation_server_time_commit()),
   )
   assert_eq(commit.status, 0)
-  let log = store.operation_log(child)
+  let log = operation_log(store, child)
   let mismatched = OperationLog::{
     branch: log.branch,
     seed: log.seed,
@@ -366,7 +366,7 @@ async test "mutable parent replay rejects a mismatched embedded baseline explici
 
   let replay_store = DocumentStore::new()
   let message = try {
-    ignore(replay_store.replay_operation_log(mismatched))
+    ignore(replay_operation_log(replay_store, mismatched))
     ""
   } catch {
     @wire.StatusError(_, error_message) => error_message
@@ -426,8 +426,8 @@ test "main baseline fingerprint covers replay-relevant document metadata" {
     ),
   )
   assert_eq(
-    first_store.main_baseline_fingerprint(),
-    second_store.main_baseline_fingerprint(),
+    main_baseline_fingerprint(first_store),
+    main_baseline_fingerprint(second_store),
   )
 
   let different_timestamp_store = DocumentStore::new()
@@ -439,8 +439,8 @@ test "main baseline fingerprint covers replay-relevant document metadata" {
     ),
   )
   assert_true(
-    first_store.main_baseline_fingerprint() !=
-    different_timestamp_store.main_baseline_fingerprint(),
+    main_baseline_fingerprint(first_store) !=
+    main_baseline_fingerprint(different_timestamp_store),
   )
   ignore(
     second_store.create_document(
@@ -450,8 +450,8 @@ test "main baseline fingerprint covers replay-relevant document metadata" {
     ),
   )
   assert_true(
-    first_store.main_baseline_fingerprint() !=
-    second_store.main_baseline_fingerprint(),
+    main_baseline_fingerprint(first_store) !=
+    main_baseline_fingerprint(second_store),
   )
 }
 

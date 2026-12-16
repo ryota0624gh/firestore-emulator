@@ -1,0 +1,11 @@
+import {
+  "ryota0624gh/firestore-emulator/emulator/control_wire",
+  "ryota0624gh/firestore-emulator/emulator/firestore_wire",
+  "ryota0624gh/firestore-emulator/emulator/fault",
+  "ryota0624gh/firestore-emulator/emulator/simulation_types",
+  "ryota0624gh/firestore_v1_proto/google/firestore/v1" @firestore,
+  "moonbitlang/protobuf/google/protobuf" @wellknown,
+  "moonbitlang/async",
+}
+
+supported_targets = "native"

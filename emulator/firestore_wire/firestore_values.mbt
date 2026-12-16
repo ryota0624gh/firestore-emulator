@@ -3,43 +3,6 @@
 /// and document transforms.
 
 ///|
-pub fn invalid_argument(message : String) -> @wire.StatusError {
-  @wire.StatusError(@moonrpc.Status::InvalidArgument, message)
-}
-
-///|
-pub fn failed_precondition(message : String) -> @wire.StatusError {
-  @wire.StatusError(@moonrpc.Status::FailedPrecondition, message)
-}
-
-///|
-pub fn not_found(message : String) -> @wire.StatusError {
-  @wire.StatusError(@moonrpc.Status::NotFound, message)
-}
-
-///|
-pub fn already_exists(message : String) -> @wire.StatusError {
-  @wire.StatusError(@moonrpc.Status::AlreadyExists, message)
-}
-
-///|
-fn aborted(message : String) -> @wire.StatusError {
-  @wire.StatusError(@moonrpc.Status::Aborted, message)
-}
-
-///|
-fn resource_exhausted(message : String) -> @wire.StatusError {
-  @wire.StatusError(@moonrpc.Status::ResourceExhausted, message)
-}
-
-///|
-pub fn require_argument(condition : Bool, message : String) -> Unit raise {
-  if !condition {
-    raise invalid_argument(message)
-  }
-}
-
-///|
 pub fn timestamp_from_unix_millis(millis : Int64) -> @wellknown.Timestamp {
   let timestamp : @wellknown.Timestamp = Default::default()
   timestamp.seconds = millis / 1000
@@ -48,7 +11,7 @@ pub fn timestamp_from_unix_millis(millis : Int64) -> @wellknown.Timestamp {
 }
 
 ///|
-fn timestamp_equal(
+pub fn timestamp_equal(
   left : @wellknown.Timestamp,
   right : @wellknown.Timestamp,
 ) -> Bool {
@@ -56,7 +19,7 @@ fn timestamp_equal(
 }
 
 ///|
-fn validate_resource_id(id : String, kind : String) -> Unit raise {
+pub fn validate_resource_id(id : String, kind : String) -> Unit raise {
   require_argument(id.length() > 0, kind + " ID must not be empty")
   require_argument(id != "." && id != "..", kind + " ID is reserved")
   require_argument(
@@ -67,7 +30,7 @@ fn validate_resource_id(id : String, kind : String) -> Unit raise {
 }
 
 ///|
-fn compare_int64(left : Int64, right : Int64) -> Int32 {
+pub fn compare_int64(left : Int64, right : Int64) -> Int32 {
   if left < right {
     -1
   } else if left > right {
@@ -78,7 +41,7 @@ fn compare_int64(left : Int64, right : Int64) -> Int32 {
 }
 
 ///|
-fn compare_int32(left : Int32, right : Int32) -> Int32 {
+pub fn compare_int32(left : Int32, right : Int32) -> Int32 {
   if left < right {
     -1
   } else if left > right {
@@ -89,7 +52,7 @@ fn compare_int32(left : Int32, right : Int32) -> Int32 {
 }
 
 ///|
-fn compare_bytes(left : Bytes, right : Bytes) -> Int32 {
+pub fn compare_bytes(left : Bytes, right : Bytes) -> Int32 {
   let shared = if left.length() < right.length() {
     left.length()
   } else {
@@ -107,19 +70,19 @@ fn compare_bytes(left : Bytes, right : Bytes) -> Int32 {
 }
 
 ///|
-fn split_resource_name(name : String) -> Array[String] {
+pub fn split_resource_name(name : String) -> Array[String] {
   name.split("/").map(part => part.to_owned()).collect()
 }
 
 ///|
-fn validate_document_parts(parts : Array[String]) -> Unit raise {
+pub fn validate_document_parts(parts : Array[String]) -> Unit raise {
   for i in 5..<parts.length() {
     validate_resource_id(parts[i], "document path segment")
   }
 }
 
 ///|
-fn validate_document_name(name : String) -> Unit raise {
+pub fn validate_document_name(name : String) -> Unit raise {
   let parts = split_resource_name(name)
   require_argument(parts.length() >= 7, "document name is too short: " + name)
   require_argument(
@@ -144,7 +107,7 @@ fn validate_document_name(name : String) -> Unit raise {
 }
 
 ///|
-fn validate_database_name(name : String) -> Unit raise {
+pub fn validate_database_name(name : String) -> Unit raise {
   let parts = split_resource_name(name)
   require_argument(
     parts.length() == 4,
@@ -163,7 +126,7 @@ fn validate_database_name(name : String) -> Unit raise {
 }
 
 ///|
-fn database_name_of_document(name : String) -> String {
+pub fn database_name_of_document(name : String) -> String {
   let parts = split_resource_name(name)
   if parts.length() < 4 {
     return ""
@@ -172,7 +135,7 @@ fn database_name_of_document(name : String) -> String {
 }
 
 ///|
-fn validate_parent_name(parent : String) -> Unit raise {
+pub fn validate_parent_name(parent : String) -> Unit raise {
   let parts = split_resource_name(parent)
   require_argument(parts.length() >= 5, "parent name is too short: " + parent)
   require_argument(
@@ -199,7 +162,7 @@ fn validate_parent_name(parent : String) -> Unit raise {
 }
 
 ///|
-fn validate_collection_id(collection_id : String) -> Unit raise {
+pub fn validate_collection_id(collection_id : String) -> Unit raise {
   validate_resource_id(collection_id, "collection")
   require_argument(
     !collection_id.contains_char('/'),
@@ -208,7 +171,7 @@ fn validate_collection_id(collection_id : String) -> Unit raise {
 }
 
 ///|
-fn validate_document_id(document_id : String) -> Unit raise {
+pub fn validate_document_id(document_id : String) -> Unit raise {
   validate_resource_id(document_id, "document")
   require_argument(
     !document_id.contains_char('/'),
@@ -217,7 +180,7 @@ fn validate_document_id(document_id : String) -> Unit raise {
 }
 
 ///|
-fn is_simple_field_char(c : Char, first : Bool) -> Bool {
+pub fn is_simple_field_char(c : Char, first : Bool) -> Bool {
   if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
     return true
   }
@@ -226,7 +189,7 @@ fn is_simple_field_char(c : Char, first : Bool) -> Bool {
 
 ///|
 /// Validate and push one field path segment.
-fn push_field_path_segment(
+pub fn push_field_path_segment(
   parts : Array[String],
   current : Array[Char],
   simple_segment : Bool,
@@ -249,7 +212,7 @@ fn push_field_path_segment(
 /// Parse the dotted Firestore field path syntax. Backquoted segments may
 /// contain dots and other special characters. A backslash escapes the next
 /// character inside a backquoted segment.
-fn parse_field_path(path : String) -> Array[String] raise {
+pub fn parse_field_path(path : String) -> Array[String] raise {
   require_argument(path.length() > 0, "field path must not be empty")
   let parts : Array[String] = []
   let current : Array[Char] = []
@@ -330,7 +293,7 @@ fn parse_field_path(path : String) -> Array[String] raise {
 }
 
 ///|
-fn validate_mask(mask : @firestore.DocumentMask?) -> Unit raise {
+pub fn validate_mask(mask : @firestore.DocumentMask?) -> Unit raise {
   match mask {
     Some(document_mask) =>
       for path in document_mask.field_paths {
@@ -362,7 +325,7 @@ pub fn double_value(double : Double) -> @firestore.Value {
 }
 
 ///|
-fn map_value(fields : Map[String, @firestore.Value]) -> @firestore.Value {
+pub fn map_value(fields : Map[String, @firestore.Value]) -> @firestore.Value {
   let map : @firestore.MapValue = Default::default()
   map.fields = fields
   let value : @firestore.Value = Default::default()
@@ -371,7 +334,7 @@ fn map_value(fields : Map[String, @firestore.Value]) -> @firestore.Value {
 }
 
 ///|
-fn array_value(values : Array[@firestore.Value]) -> @firestore.Value {
+pub fn array_value(values : Array[@firestore.Value]) -> @firestore.Value {
   let array : @firestore.ArrayValue = Default::default()
   array.values = values
   let value : @firestore.Value = Default::default()
@@ -380,7 +343,7 @@ fn array_value(values : Array[@firestore.Value]) -> @firestore.Value {
 }
 
 ///|
-fn clone_value(value : @firestore.Value) -> @firestore.Value {
+pub fn clone_value(value : @firestore.Value) -> @firestore.Value {
   match value.value_type {
     @firestore.Value_ValueType::ArrayValue(array) => {
       let values : Array[@firestore.Value] = []
@@ -408,7 +371,7 @@ fn clone_value(value : @firestore.Value) -> @firestore.Value {
 /// Firestore document timestamps are stored at microsecond precision. Query
 /// operands deliberately do not use this normalization: they keep the client's
 /// original nanosecond value.
-fn truncate_timestamp_to_micros(
+pub fn truncate_timestamp_to_micros(
   timestamp : @wellknown.Timestamp,
 ) -> @wellknown.Timestamp {
   let truncated : @wellknown.Timestamp = Default::default()
@@ -418,7 +381,7 @@ fn truncate_timestamp_to_micros(
 }
 
 ///|
-fn normalize_document_value(value : @firestore.Value) -> @firestore.Value {
+pub fn normalize_document_value(value : @firestore.Value) -> @firestore.Value {
   match value.value_type {
     @firestore.Value_ValueType::TimestampValue(timestamp) => {
       let normalized : @firestore.Value = Default::default()
@@ -446,7 +409,7 @@ fn normalize_document_value(value : @firestore.Value) -> @firestore.Value {
 }
 
 ///|
-fn normalize_document_fields(
+pub fn normalize_document_fields(
   fields : Map[String, @firestore.Value],
 ) -> Map[String, @firestore.Value] {
   let normalized : Map[String, @firestore.Value] = Map([])
@@ -469,7 +432,7 @@ pub fn clone_document(document : @firestore.Document) -> @firestore.Document {
 }
 
 ///|
-fn get_field_in_map(
+pub fn get_field_in_map(
   fields : Map[String, @firestore.Value],
   parts : Array[String],
   index : Int32,
@@ -493,7 +456,7 @@ fn get_field_in_map(
 }
 
 ///|
-fn get_field(
+pub fn get_field(
   document : @firestore.Document,
   path : String,
 ) -> @firestore.Value? raise {
@@ -502,7 +465,7 @@ fn get_field(
 }
 
 ///|
-fn set_field_in_map(
+pub fn set_field_in_map(
   fields : Map[String, @firestore.Value],
   parts : Array[String],
   index : Int32,
@@ -537,7 +500,7 @@ fn set_field_in_map(
 }
 
 ///|
-fn set_field(
+pub fn set_field(
   document : @firestore.Document,
   path : String,
   value : @firestore.Value,
@@ -547,7 +510,7 @@ fn set_field(
 }
 
 ///|
-fn delete_field_in_map(
+pub fn delete_field_in_map(
   fields : Map[String, @firestore.Value],
   parts : Array[String],
   index : Int32,
@@ -569,13 +532,16 @@ fn delete_field_in_map(
 }
 
 ///|
-fn delete_field(document : @firestore.Document, path : String) -> Unit raise {
+pub fn delete_field(
+  document : @firestore.Document,
+  path : String,
+) -> Unit raise {
   let parts = parse_field_path(path)
   delete_field_in_map(document.fields, parts, 0)
 }
 
 ///|
-fn apply_read_mask(
+pub fn apply_read_mask(
   document : @firestore.Document,
   mask : @firestore.DocumentMask?,
 ) -> @firestore.Document raise {
@@ -602,7 +568,7 @@ fn apply_read_mask(
 /// Firestore transform equality treats equivalent integer and double numeric
 /// values as equal, and NaN as equal to NaN. Other values compare
 /// structurally.
-fn value_equal(left : @firestore.Value, right : @firestore.Value) -> Bool {
+pub fn value_equal(left : @firestore.Value, right : @firestore.Value) -> Bool {
   match (left.value_type, right.value_type) {
     (
       @firestore.Value_ValueType::IntegerValue(left_int),
@@ -657,7 +623,7 @@ fn value_equal(left : @firestore.Value, right : @firestore.Value) -> Bool {
 /// Unlike transform operand equality, integer and double values are different
 /// types even when numerically equivalent; NaN is the same stored value as
 /// NaN so repeated transforms do not look like mutations.
-fn stored_value_equal(
+pub fn stored_value_equal(
   left : @firestore.Value,
   right : @firestore.Value,
 ) -> Bool {
@@ -694,7 +660,7 @@ fn stored_value_equal(
 }
 
 ///|
-fn stored_fields_equal(
+pub fn stored_fields_equal(
   left : Map[String, @firestore.Value],
   right : Map[String, @firestore.Value],
 ) -> Bool {
@@ -714,7 +680,7 @@ fn stored_fields_equal(
 }
 
 ///|
-fn array_contains(
+pub fn array_contains(
   values : Array[@firestore.Value],
   needle : @firestore.Value,
 ) -> Bool {
@@ -727,7 +693,7 @@ fn array_contains(
 }
 
 ///|
-fn numeric_increment(
+pub fn numeric_increment(
   current : @firestore.Value?,
   operand : @firestore.Value,
 ) -> @firestore.Value raise {
@@ -774,7 +740,7 @@ fn numeric_increment(
 }
 
 ///|
-fn compare_transform_int_double(left : Int64, right : Double) -> Int32 {
+pub fn compare_transform_int_double(left : Int64, right : Double) -> Int32 {
   if left == 0L && right == 0.0 {
     return 0
   }
@@ -782,7 +748,7 @@ fn compare_transform_int_double(left : Int64, right : Double) -> Int32 {
 }
 
 ///|
-fn compare_transform_doubles(left : Double, right : Double) -> Int32 {
+pub fn compare_transform_doubles(left : Double, right : Double) -> Int32 {
   if left == 0.0 && right == 0.0 {
     0
   } else if left < right {
@@ -795,7 +761,7 @@ fn compare_transform_doubles(left : Double, right : Double) -> Int32 {
 }
 
 ///|
-fn compare_transform_numbers(
+pub fn compare_transform_numbers(
   left : @firestore.Value,
   right : @firestore.Value,
 ) -> Int32 {
@@ -821,7 +787,7 @@ fn compare_transform_numbers(
 }
 
 ///|
-fn is_double_nan(value : @firestore.Value) -> Bool {
+pub fn is_double_nan(value : @firestore.Value) -> Bool {
   match value.value_type {
     @firestore.Value_ValueType::DoubleValue(double) => double.is_nan()
     _ => false
@@ -829,7 +795,7 @@ fn is_double_nan(value : @firestore.Value) -> Bool {
 }
 
 ///|
-fn numeric_minimum_maximum(
+pub fn numeric_minimum_maximum(
   current : @firestore.Value?,
   operand : @firestore.Value,
   maximum : Bool,
@@ -866,7 +832,7 @@ fn numeric_minimum_maximum(
 }
 
 ///|
-fn current_array(current : @firestore.Value?) -> Array[@firestore.Value] {
+pub fn current_array(current : @firestore.Value?) -> Array[@firestore.Value] {
   match current {
     Some(existing) =>
       match existing.value_type {
@@ -884,7 +850,7 @@ fn current_array(current : @firestore.Value?) -> Array[@firestore.Value] {
 }
 
 ///|
-fn apply_field_transform(
+pub fn apply_field_transform(
   document : @firestore.Document,
   transform : @firestore.DocumentTransform_FieldTransform,
   request_time : @wellknown.Timestamp,
@@ -991,137 +957,59 @@ pub fn apply_field_transforms(
 }
 
 ///|
-fn encode_document(document : @firestore.Document) -> Bytes raise {
-  let writer = @buffer.Buffer()
-  @protobuf.Write::write(document, writer)
-  writer.to_bytes()
-}
-
-///|
-fn encode_list_documents_response(
-  response : @firestore.ListDocumentsResponse,
-) -> Bytes raise {
-  let writer = @buffer.Buffer()
-  @protobuf.Write::write(response, writer)
-  writer.to_bytes()
-}
-
-///|
-fn encode_batch_get_documents_response(
-  response : @firestore.BatchGetDocumentsResponse,
-) -> Bytes raise {
-  let writer = @buffer.Buffer()
-  @protobuf.Write::write(response, writer)
-  writer.to_bytes()
-}
-
-///|
-fn encode_commit_response(response : @firestore.CommitResponse) -> Bytes raise {
-  let writer = @buffer.Buffer()
-  @protobuf.Write::write(response, writer)
-  writer.to_bytes()
-}
-
-///|
-fn encode_begin_transaction_response(
-  response : @firestore.BeginTransactionResponse,
-) -> Bytes raise {
-  let writer = @buffer.Buffer()
-  @protobuf.Write::write(response, writer)
-  writer.to_bytes()
-}
-
-///|
-fn decode_begin_transaction_request(
-  payload : Bytes,
-) -> @firestore.BeginTransactionRequest raise {
-  try @protobuf.BytesReader::from_bytes(payload) |> @protobuf.Read::read catch {
-    _ => raise invalid_argument("malformed BeginTransactionRequest protobuf")
+pub fn compare_int_double(left : Int64, right : Double) -> Int32 {
+  if right.is_nan() {
+    return 1
   }
-}
-
-///|
-fn decode_rollback_request(payload : Bytes) -> @firestore.RollbackRequest raise {
-  try @protobuf.BytesReader::from_bytes(payload) |> @protobuf.Read::read catch {
-    _ => raise invalid_argument("malformed RollbackRequest protobuf")
+  let exact_double_limit = 9007199254740992L
+  if left >= -exact_double_limit && left <= exact_double_limit {
+    return 0 - right.total_compare(left.to_double())
   }
-}
-
-///|
-fn decode_commit_request(payload : Bytes) -> @firestore.CommitRequest raise {
-  try @protobuf.BytesReader::from_bytes(payload) |> @protobuf.Read::read catch {
-    _ => raise invalid_argument("malformed CommitRequest protobuf")
+  if left >= 0L {
+    if right < exact_double_limit.to_double() {
+      return 1
+    }
+    if right >= 9223372036854775808.0 {
+      return -1
+    }
+    return compare_int64(left, right.to_int64())
   }
-}
-
-///|
-fn decode_get_document_request(
-  payload : Bytes,
-) -> @firestore.GetDocumentRequest raise {
-  try @protobuf.BytesReader::from_bytes(payload) |> @protobuf.Read::read catch {
-    _ => raise invalid_argument("malformed GetDocumentRequest protobuf")
+  if right > -exact_double_limit.to_double() {
+    return -1
   }
-}
-
-///|
-fn decode_create_document_request(
-  payload : Bytes,
-) -> @firestore.CreateDocumentRequest raise {
-  try @protobuf.BytesReader::from_bytes(payload) |> @protobuf.Read::read catch {
-    _ => raise invalid_argument("malformed CreateDocumentRequest protobuf")
+  if right < -9223372036854775808.0 {
+    return 1
   }
+  compare_int64(left, right.to_int64())
 }
 
 ///|
-fn decode_update_document_request(
-  payload : Bytes,
-) -> @firestore.UpdateDocumentRequest raise {
-  try @protobuf.BytesReader::from_bytes(payload) |> @protobuf.Read::read catch {
-    _ => raise invalid_argument("malformed UpdateDocumentRequest protobuf")
+pub fn compare_plain_strings(left : String, right : String) -> Int32 {
+  compare_bytes(@utf8.encode(left), @utf8.encode(right))
+}
+
+///|
+pub fn timestamp_unix_millis(timestamp : @wellknown.Timestamp) -> Int64 {
+  timestamp.seconds * 1000L + timestamp.nanos.to_int64() / 1000000L
+}
+
+///|
+pub fn compare_resource_names(left : String, right : String) -> Int32 {
+  let left_parts = split_resource_name(left)
+  let right_parts = split_resource_name(right)
+  let shared = if left_parts.length() < right_parts.length() {
+    left_parts.length()
+  } else {
+    right_parts.length()
   }
-}
-
-///|
-fn decode_delete_document_request(
-  payload : Bytes,
-) -> @firestore.DeleteDocumentRequest raise {
-  try @protobuf.BytesReader::from_bytes(payload) |> @protobuf.Read::read catch {
-    _ => raise invalid_argument("malformed DeleteDocumentRequest protobuf")
+  for i in 0..<shared {
+    let compared = compare_bytes(
+      @utf8.encode(left_parts[i]),
+      @utf8.encode(right_parts[i]),
+    )
+    if compared != 0 {
+      return compared
+    }
   }
-}
-
-///|
-fn decode_batch_get_documents_request(
-  payload : Bytes,
-) -> @firestore.BatchGetDocumentsRequest raise {
-  try @protobuf.BytesReader::from_bytes(payload) |> @protobuf.Read::read catch {
-    _ => raise invalid_argument("malformed BatchGetDocumentsRequest protobuf")
-  }
-}
-
-///|
-fn decode_list_documents_request(
-  payload : Bytes,
-) -> @firestore.ListDocumentsRequest raise {
-  try @protobuf.BytesReader::from_bytes(payload) |> @protobuf.Read::read catch {
-    _ => raise invalid_argument("malformed ListDocumentsRequest protobuf")
-  }
-}
-
-///|
-fn encode_run_query_response(
-  response : @firestore.RunQueryResponse,
-) -> Bytes raise {
-  let writer = @buffer.Buffer()
-  @protobuf.Write::write(response, writer)
-  writer.to_bytes()
-}
-
-///|
-fn decode_run_query_request(
-  payload : Bytes,
-) -> @firestore.RunQueryRequest raise {
-  try @protobuf.BytesReader::from_bytes(payload) |> @protobuf.Read::read catch {
-    _ => raise invalid_argument("malformed RunQueryRequest protobuf")
-  }
+  compare_int32(left_parts.length(), right_parts.length())
 }

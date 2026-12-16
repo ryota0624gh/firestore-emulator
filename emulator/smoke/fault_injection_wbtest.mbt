@@ -198,7 +198,7 @@ async test "virtual delay advances the branch clock before a successful RPC" {
   assert_eq(created.create_time, Some(expected))
   assert_eq(created.update_time, Some(expected))
   assert_eq(
-    store.branch_clock_millis("fault-injection-delay"),
+    branch_clock_millis(store, "fault-injection-delay"),
     simulation_initial_clock_millis() + 21L,
   )
 }
@@ -262,14 +262,14 @@ async test "failBeforeCommit prevents writes and failAfterCommit preserves them 
   let document = document_crud_smoke_decode_document(fetched.responses[0])
   assert_eq(document.fields["score"], integer_value(1))
 
-  let log = after_store.operation_log("fault-injection-after")
-  let state_before_replay = after_store.encode_branch_state(
-    "fault-injection-after",
+  let log = operation_log(after_store, "fault-injection-after")
+  let state_before_replay = encode_branch_state(
+    after_store, "fault-injection-after",
   )
-  let replayed = after_store.replay_operation_log(log)
+  let replayed = replay_operation_log(after_store, log)
   assert_eq(replayed, log.entries)
   assert_eq(
-    after_store.encode_branch_state("fault-injection-after"),
+    encode_branch_state(after_store, "fault-injection-after"),
     state_before_replay,
   )
 }
@@ -326,8 +326,9 @@ async test "disconnect and scenario file rules are recorded as deterministic fau
   )
   assert_eq(outcome.status, fault_disconnect_status)
   assert_eq(outcome.message, "injected connection disconnect")
-  let replayed = store.replay_operation_log(
-    store.operation_log("fault-injection-disconnect"),
+  let replayed = replay_operation_log(
+    store,
+    operation_log(store, "fault-injection-disconnect"),
   )
   assert_eq(replayed.length(), 1)
   assert_eq(replayed[0].status, fault_disconnect_status)

@@ -2,18 +2,28 @@
 package "ryota0624gh/firestore-emulator/emulator/store"
 
 import {
-  "moonbitlang/core/debug",
   "moonbitstack/moonrpc/wire",
-  "ryota0624gh/firestore-emulator/emulator/ipc",
+  "ryota0624gh/firestore-emulator/emulator/control_wire",
+  "ryota0624gh/firestore-emulator/emulator/fault",
+  "ryota0624gh/firestore-emulator/emulator/simulation_types",
+  "ryota0624gh/firestore-emulator/emulator/store_internal",
   "ryota0624gh/firestore_v1_proto/google/firestore/v1",
 }
 
 // Values
-pub let advance_virtual_clock_path : String
+pub fn aborted(String) -> @wire.StatusError
 
 pub fn already_exists(String) -> @wire.StatusError
 
+pub fn apply_field_transform(@v1.Document, @v1.DocumentTransform_FieldTransform, @moonbitlang/protobuf/google/protobuf.Timestamp) -> @v1.Value raise
+
 pub fn apply_field_transforms(@v1.Document, Array[@v1.DocumentTransform_FieldTransform], @moonbitlang/protobuf/google/protobuf.Timestamp) -> Array[@v1.Value] raise
+
+pub fn apply_read_mask(@v1.Document, @v1.DocumentMask?) -> @v1.Document raise
+
+pub fn array_contains(Array[@v1.Value], @v1.Value) -> Bool
+
+pub fn array_value(Array[@v1.Value]) -> @v1.Value
 
 pub let batch_get_documents_path : String
 
@@ -21,13 +31,49 @@ pub let begin_transaction_path : String
 
 pub fn branch_control_path(String) -> Bool
 
-pub fn clone_branch_info(BranchInfo) -> BranchInfo
+pub fn capture_main_replay_baseline(@store_internal.BranchDocuments) -> Unit
+
+pub fn capture_mutable_parent_replay_baseline(@store_internal.BranchDocuments) -> Unit raise
+
+pub fn check_hot_document_write(Bool, @store_internal.BranchDocuments, String, Int64) -> Unit raise
+
+pub fn cleanup_strict_ttl_documents(Bool, @store_internal.BranchDocuments, Int64) -> Unit
+
+pub fn clone_branch(@store_internal.BranchDocuments) -> @store_internal.BranchDocuments
+
+pub fn clone_branch_info(@control_wire.BranchInfo) -> @control_wire.BranchInfo
+
+pub fn clone_composite_indexes(Map[String, @store_internal.CompositeIndexState]) -> Map[String, @store_internal.CompositeIndexState]
 
 pub fn clone_document(@v1.Document) -> @v1.Document
 
+pub fn clone_index_fields(Array[@control_wire.CompositeIndexField]) -> Array[@control_wire.CompositeIndexField]
+
+pub fn clone_value(@v1.Value) -> @v1.Value
+
 pub let commit_path : String
 
-pub fn copy_branch_fault_rules(Array[BranchFaultRule]) -> Array[BranchFaultRule]
+pub fn compare_bytes(Bytes, Bytes) -> Int32
+
+pub fn compare_int32(Int32, Int32) -> Int32
+
+pub fn compare_int64(Int64, Int64) -> Int32
+
+pub fn compare_int_double(Int64, Double) -> Int32
+
+pub fn compare_plain_strings(String, String) -> Int32
+
+pub fn compare_resource_names(String, String) -> Int32
+
+pub fn compare_transform_doubles(Double, Double) -> Int32
+
+pub fn compare_transform_int_double(Int64, Double) -> Int32
+
+pub fn compare_transform_numbers(@v1.Value, @v1.Value) -> Int32
+
+pub fn composite_index_key(String, Bool, Array[@control_wire.CompositeIndexField]) -> String
+
+pub fn copy_branch_fault_rules(Array[@control_wire.BranchFaultRule]) -> Array[@control_wire.BranchFaultRule]
 
 pub let create_branch_path : String
 
@@ -35,49 +81,97 @@ pub let create_document_path : String
 
 pub let create_index_path : String
 
-pub let debug_echo_path : String
+pub fn current_array(@v1.Value?) -> Array[@v1.Value]
+
+pub fn database_name_of_document(String) -> String
+
+pub fn database_name_of_parent(String) -> String
+
+pub fn decode_batch_get_documents_request(Bytes) -> @v1.BatchGetDocumentsRequest raise
+
+pub fn decode_begin_transaction_request(Bytes) -> @v1.BeginTransactionRequest raise
+
+pub fn decode_commit_request(Bytes) -> @v1.CommitRequest raise
 
 pub fn[T : @moonbitlang/protobuf.Read] decode_control_message(Bytes) -> T raise
 
-pub fn decode_operation_log(Bytes) -> OperationLog raise
+pub fn decode_create_document_request(Bytes) -> @v1.CreateDocumentRequest raise
 
-pub fn decode_operation_log_entry(Bytes) -> OperationLogEntry raise
+pub fn decode_delete_document_request(Bytes) -> @v1.DeleteDocumentRequest raise
+
+pub fn decode_get_document_request(Bytes) -> @v1.GetDocumentRequest raise
+
+pub fn decode_list_documents_request(Bytes) -> @v1.ListDocumentsRequest raise
+
+pub fn decode_rollback_request(Bytes) -> @v1.RollbackRequest raise
+
+pub fn decode_run_query_request(Bytes) -> @v1.RunQueryRequest raise
+
+pub fn decode_update_document_request(Bytes) -> @v1.UpdateDocumentRequest raise
 
 pub let delete_branch_path : String
 
 pub let delete_document_path : String
 
+pub fn delete_field(@v1.Document, String) -> Unit raise
+
+pub fn delete_field_in_map(Map[String, @v1.Value], Array[String], Int32) -> Unit
+
 pub let delete_index_path : String
 
-pub fn dispatch_branch_control_rpc(DocumentStore, String, String, Bytes) -> Array[Bytes] raise
+pub let disabled_pitr_read_time_retention_window_millis : Int64
 
-pub fn dispatch_document_rpc(DocumentStore, String, String, Bytes, Int64) -> Array[Bytes] raise
-
-pub async fn dispatch_document_rpc_async(DocumentStore, String, String, Bytes, Int64) -> Array[Bytes]
+pub fn document_matches_collection(String, Array[String], @v1.StructuredQuery_CollectionSelector) -> Bool
 
 pub fn double_value(Double) -> @v1.Value
 
+pub fn encode_batch_get_documents_response(@v1.BatchGetDocumentsResponse) -> Bytes raise
+
+pub fn encode_begin_transaction_response(@v1.BeginTransactionResponse) -> Bytes raise
+
+pub fn encode_commit_response(@v1.CommitResponse) -> Bytes raise
+
 pub fn[T : @moonbitlang/protobuf.Write] encode_control_message(T) -> Bytes raise
 
-pub fn encode_operation_log(OperationLog) -> Bytes
+pub fn encode_document(@v1.Document) -> Bytes raise
 
-pub fn encode_operation_log_entry(OperationLogEntry) -> Bytes
+pub fn encode_list_documents_response(@v1.ListDocumentsResponse) -> Bytes raise
 
-pub async fn execute_simulation_rpc_async(DocumentStore, String, String, Bytes) -> OperationLogEntry
+pub fn encode_run_query_response(@v1.RunQueryResponse) -> Bytes raise
 
-pub let export_main_path : String
+pub fn enforce_strict_composite_index(Bool, Map[String, @store_internal.CompositeIndexState], @v1.StructuredQuery_CollectionSelector, @v1.StructuredQuery, Array[@store_internal.QueryOrderSpec], Int64) -> Unit raise
+
+pub fn eval_query_filter(@v1.Document, @v1.StructuredQuery_Filter) -> Bool raise
 
 pub fn failed_precondition(String) -> @wire.StatusError
 
+pub fn fault_after_commit_error(String) -> @wire.StatusError
+
+pub fn fault_before_commit_error(String) -> @wire.StatusError
+
+pub fn fault_context(String, Array[String], Array[String]) -> @fault.FaultRequestContext
+
 pub let fault_disconnect_status : Int32
 
-pub let get_branch_state_path : String
+pub fn fault_initial_hits(Int32) -> Array[Int64]
+
+pub fn fault_initial_rng_state(String) -> Int64
+
+pub fn fault_rng_state_from_seed(Int64) -> Int64
+
+pub fn fault_status_error(@fault.FaultAction, String) -> @wire.StatusError
+
+pub fn fault_target_matches(@fault.FaultRule, String, @fault.FaultRequestContext) -> Bool
+
+pub fn fault_wildcard(String) -> Bool
+
+pub fn frozen_main_error() -> @wire.StatusError
 
 pub let get_document_path : String
 
-pub let get_main_replication_state_path : String
+pub fn get_field(@v1.Document, String) -> @v1.Value? raise
 
-pub let get_operation_log_path : String
+pub fn get_field_in_map(Map[String, @v1.Value], Array[String], Int32) -> @v1.Value?
 
 pub let get_pitr_config_path : String
 
@@ -85,13 +179,19 @@ pub let get_production_profile_path : String
 
 pub let get_strict_mode_path : String
 
-pub async fn handle_listen_stream_message(ListenRegistry, DocumentStore, ListenClient, Bytes) -> Bool
-
 pub fn index_control_path(String) -> Bool
+
+pub fn inherit_composite_indexes(Map[String, @store_internal.CompositeIndexState], Int64) -> Map[String, @store_internal.CompositeIndexState]
+
+pub fn initial_pitr_enabled_at(Bool, Int64) -> Int64?
 
 pub fn integer_value(Int64) -> @v1.Value
 
 pub fn invalid_argument(String) -> @wire.StatusError
+
+pub fn is_double_nan(@v1.Value) -> Bool
+
+pub fn is_simple_field_char(Char, Bool) -> Bool
 
 pub let list_branches_path : String
 
@@ -101,69 +201,73 @@ pub let list_indexes_path : String
 
 pub let listen_stream_path : String
 
-pub async fn load_fault_scenario_file(String) -> Array[FaultRule]
+pub async fn load_fault_scenario_file(String) -> Array[@fault.FaultRule]
 
-pub async fn load_seed_import_file(DocumentStore, String) -> Int32
+pub fn map_value(Map[String, @v1.Value]) -> @v1.Value
 
-pub fn normalize_write_stream_request(WriteStreamState, Int32, String, Bytes) -> Bytes raise
+pub fn materialize_copy_on_write(@store_internal.BranchDocuments) -> Unit
+
+pub fn next_seeded_document_id(@store_internal.BranchDocuments) -> String
+
+pub fn normalize_document_fields(Map[String, @v1.Value]) -> Map[String, @v1.Value]
+
+pub fn normalize_document_value(@v1.Value) -> @v1.Value
 
 pub fn not_found(String) -> @wire.StatusError
 
-pub fn parse_branch_fault_rules(String, Array[BranchFaultRule]) -> Array[FaultRule] raise
+pub fn numeric_increment(@v1.Value?, @v1.Value) -> @v1.Value raise
 
-pub fn parse_fault_scenario(String) -> Array[FaultRule] raise
+pub fn numeric_minimum_maximum(@v1.Value?, @v1.Value, Bool) -> @v1.Value raise
+
+pub fn observe_branch_time(@store_internal.BranchDocuments, Int64) -> Unit
+
+pub fn parse_branch_fault_rules(String, Array[@control_wire.BranchFaultRule]) -> Array[@fault.FaultRule] raise
+
+pub fn parse_fault_action(String) -> @fault.FaultAction raise
+
+pub fn parse_fault_scenario(String) -> Array[@fault.FaultRule] raise
+
+pub fn parse_field_path(String) -> Array[String] raise
 
 pub fn parse_production_profile(String) -> Bool raise
 
-pub fn parse_seed_fixture(String) -> Array[@v1.Document] raise
+pub let pitr_read_time_retention_window_millis : Int64
 
 pub fn production_profile_name(Bool) -> String
 
-pub async fn publish_listen_branch(ListenRegistry, DocumentStore, String) -> Unit
+pub fn push_field_path_segment(Array[String], Array[Char], Bool, Bool) -> Unit raise
 
-pub async fn read_official_seed_export(String) -> Array[@v1.Document]
+pub fn push_unique(Array[String], String) -> Unit
 
-pub let replay_main_baseline_path : String
+pub fn push_unique_string(Array[String], String) -> Unit
 
-pub let replay_operation_log_path : String
+pub let query_scan_chunk : Int32
+
+pub fn read_time_retention_window_millis(@store_internal.BranchDocuments) -> Int64
+
+pub fn record_document_revision(@store_internal.BranchDocuments, String, @v1.Document?, Int64) -> Unit
+
+pub fn record_hot_document_write(Bool, @store_internal.BranchDocuments, String, Int64) -> Unit
+
+pub fn reference_value(String) -> @v1.Value
+
+pub fn relative_document_path(String) -> String
 
 pub fn require_argument(Bool, String) -> Unit raise
 
 pub let reset_branch_path : String
 
+pub fn resource_exhausted(String) -> @wire.StatusError
+
 pub let rollback_path : String
 
 pub fn router_control_path(String) -> Bool
 
-pub async fn run_branch_control_lifecycle_smoke(String) -> Unit
-
-pub async fn run_branch_restart_recovery_smoke(String, String) -> Unit
-
-pub async fn run_branch_seed_freeze_smoke(String) -> Unit
-
-pub async fn run_deterministic_restart_replay_smoke(String, String, String) -> Unit
-
-pub async fn run_deterministic_simulation_smoke(String) -> Unit
-
-pub async fn run_document_crud_smoke(String) -> Unit
-
-pub async fn run_fault_injection_smoke(String) -> Unit
-
-pub async fn run_listen_write_streams_smoke(String) -> Unit
-
-pub async fn run_production_strict_profile_smoke(String) -> Unit
-
 pub let run_query_path : String
 
-pub async fn run_router_worker_smoke(String, String) -> Unit
+pub fn set_field(@v1.Document, String, @v1.Value) -> Unit raise
 
-pub async fn run_seed_import_export_smoke(String, String, String) -> Unit
-
-pub async fn run_structured_query_smoke(String) -> Unit
-
-pub async fn run_timestamp_precision_smoke(String) -> Unit
-
-pub async fn run_transaction_isolation_smoke(String) -> Unit
+pub fn set_field_in_map(Map[String, @v1.Value], Array[String], Int32, @v1.Value) -> Unit
 
 pub let set_pitr_config_path : String
 
@@ -171,264 +275,192 @@ pub let set_production_profile_path : String
 
 pub let set_strict_mode_path : String
 
-pub fn should_record_operation(String) -> Bool
+pub fn share_documents(Map[String, @v1.Document]) -> Map[String, @v1.Document]
 
 pub fn simulation_initial_clock_millis() -> Int64
 
 pub fn simulation_seed_for_branch(String) -> Int64
 
+pub fn[T] sorted_string_keys(Map[String, T]) -> Array[String]
+
+pub fn split_resource_name(String) -> Array[String]
+
 pub fn status_internal() -> Int32
+
+pub fn stored_fields_equal(Map[String, @v1.Value], Map[String, @v1.Value]) -> Bool
+
+pub fn stored_value_equal(@v1.Value, @v1.Value) -> Bool
+
+pub let strict_composite_index_build_millis : Int64
+
+pub let strict_hot_write_burst : Int32
+
+pub let strict_hot_write_window_millis : Int64
+
+pub let strict_max_document_bytes : Int32
+
+pub let strict_max_document_name_bytes : Int32
+
+pub let strict_max_field_name_bytes : Int32
+
+pub let strict_max_value_depth : Int32
+
+pub let strict_ttl_delete_delay_millis : Int64
+
+pub fn strict_ttl_expiration_millis(@v1.Document) -> Int64?
 
 pub fn string_value(String) -> @v1.Value
 
+pub fn tick_branch_state_clock(@store_internal.BranchDocuments) -> Int64
+
+pub fn timestamp_compare(@moonbitlang/protobuf/google/protobuf.Timestamp, @moonbitlang/protobuf/google/protobuf.Timestamp) -> Int64
+
+pub fn timestamp_equal(@moonbitlang/protobuf/google/protobuf.Timestamp, @moonbitlang/protobuf/google/protobuf.Timestamp) -> Bool
+
 pub fn timestamp_from_unix_millis(Int64) -> @moonbitlang/protobuf/google/protobuf.Timestamp
+
+pub fn timestamp_unix_millis(@moonbitlang/protobuf/google/protobuf.Timestamp) -> Int64
+
+pub fn truncate_timestamp_to_micros(@moonbitlang/protobuf/google/protobuf.Timestamp) -> @moonbitlang/protobuf/google/protobuf.Timestamp
 
 pub let update_document_path : String
 
-pub async fn write_official_seed_export(Array[@v1.Document], String, Int64) -> Int32
+pub fn validate_collection_id(String) -> Unit raise
+
+pub fn validate_composite_index_definition(String, Array[@control_wire.CompositeIndexField]) -> Unit raise
+
+pub fn validate_database_name(String) -> Unit raise
+
+pub fn validate_document_id(String) -> Unit raise
+
+pub fn validate_document_name(String) -> Unit raise
+
+pub fn validate_document_parts(Array[String]) -> Unit raise
+
+pub fn validate_fault_rule(@fault.FaultRule) -> Unit raise
+
+pub fn validate_mask(@v1.DocumentMask?) -> Unit raise
+
+pub fn validate_parent_name(String) -> Unit raise
+
+pub fn validate_read_time(@store_internal.BranchDocuments, @moonbitlang/protobuf/google/protobuf.Timestamp) -> Unit raise
+
+pub fn validate_resource_id(String, String) -> Unit raise
+
+pub fn validate_strict_document_limits(Bool, @v1.Document) -> Unit raise
+
+pub fn validate_strict_field_name(String, String) -> Unit raise
+
+pub fn validate_strict_value_depth(@v1.Value, Int32, String) -> Unit raise
+
+pub fn value_equal(@v1.Value, @v1.Value) -> Bool
+
+pub fn write_fault_document_name(@v1.Write) -> String
 
 pub let write_stream_path : String
 
 // Errors
-pub suberror FaultCrashAfterCommit
-
-pub suberror FaultDisconnect
 
 // Types and methods
-#derive(Eq, @debug.Debug)
-pub(all) struct BranchFaultRule {
-  mut branch : String
-  mut rpc : String
-  mut collection : String
-  mut document_path : String
-  mut first : Int32
-  mut every : Int32
-  mut probability : @moonbitlang/protobuf/google/protobuf.DoubleValue?
-  mut action : String
-  mut delay_millis : Int32
-  mut message : String
+pub(all) struct DocumentStore {
+  branches : Map[String, @store_internal.BranchDocuments]
+  transactions : Map[String, @store_internal.TransactionState]
+  mut main_frozen : Bool
+  mut main_seed_baseline : @store_internal.BranchDocuments?
+  fault_rules : Array[@fault.FaultRule]
+  mut production_strict : Bool
+  mut pitr_enabled : Bool
 }
-pub impl Default for BranchFaultRule
-pub impl @moonbitlang/protobuf.Read for BranchFaultRule
-pub impl @moonbitlang/protobuf.Sized for BranchFaultRule
-pub impl @moonbitlang/protobuf.Write for BranchFaultRule
-
-#derive(Eq, @debug.Debug)
-pub(all) struct BranchInfo {
-  mut branch_id : String
-  mut parent_branch : String
-  mut seed : Int64
-  mut fault_rules : Array[BranchFaultRule]
-  mut idle_ttl_seconds : Int64
-  mut created_at_unix_ms : Int64
-  mut last_accessed_at_unix_ms : Int64
-  mut explicit : Bool
-}
-pub impl Default for BranchInfo
-pub impl @moonbitlang/protobuf.Read for BranchInfo
-pub impl @moonbitlang/protobuf.Sized for BranchInfo
-pub impl @moonbitlang/protobuf.Write for BranchInfo
-
-#derive(Eq, @debug.Debug)
-pub(all) struct BranchKey {
-  mut branch_id : String
-}
-pub impl Default for BranchKey
-pub impl @moonbitlang/protobuf.Read for BranchKey
-pub impl @moonbitlang/protobuf.Write for BranchKey
-
-#derive(Eq, @debug.Debug)
-pub(all) struct BranchList {
-  mut branches : Array[BranchInfo]
-}
-pub impl Default for BranchList
-pub impl @moonbitlang/protobuf.Read for BranchList
-pub impl @moonbitlang/protobuf.Write for BranchList
-
-#derive(Eq, @debug.Debug)
-pub(all) struct CompositeIndex {
-  mut name : String
-  mut collection_id : String
-  mut all_descendants : Bool
-  mut fields : Array[CompositeIndexField]
-  mut state : String
-  mut ready_at_virtual_millis : Int64
-}
-pub impl Default for CompositeIndex
-pub impl @moonbitlang/protobuf.Read for CompositeIndex
-pub impl @moonbitlang/protobuf.Sized for CompositeIndex
-pub impl @moonbitlang/protobuf.Write for CompositeIndex
-
-#derive(Eq, @debug.Debug)
-pub(all) struct CompositeIndexField {
-  mut field_path : String
-  mut descending : Bool
-  mut array_contains : Bool
-}
-pub impl Default for CompositeIndexField
-pub impl @moonbitlang/protobuf.Read for CompositeIndexField
-pub impl @moonbitlang/protobuf.Sized for CompositeIndexField
-pub impl @moonbitlang/protobuf.Write for CompositeIndexField
-
-#derive(Eq, @debug.Debug)
-pub(all) struct CompositeIndexList {
-  mut indexes : Array[CompositeIndex]
-}
-pub impl Default for CompositeIndexList
-pub impl @moonbitlang/protobuf.Read for CompositeIndexList
-pub impl @moonbitlang/protobuf.Write for CompositeIndexList
-
-#derive(Eq, @debug.Debug)
-pub(all) struct CreateIndexRequest {
-  mut collection_id : String
-  mut all_descendants : Bool
-  mut fields : Array[CompositeIndexField]
-}
-pub impl Default for CreateIndexRequest
-pub impl @moonbitlang/protobuf.Read for CreateIndexRequest
-pub impl @moonbitlang/protobuf.Sized for CreateIndexRequest
-pub impl @moonbitlang/protobuf.Write for CreateIndexRequest
-
-#derive(Eq, @debug.Debug)
-pub(all) struct DeleteIndexRequest {
-  mut name : String
-}
-pub impl Default for DeleteIndexRequest
-pub impl @moonbitlang/protobuf.Read for DeleteIndexRequest
-pub impl @moonbitlang/protobuf.Write for DeleteIndexRequest
-
-pub struct DocumentStore {
-  // private fields
-}
-pub fn DocumentStore::advance_branch_clock(Self, String, Int64) -> Int64 raise
 pub fn DocumentStore::apply_pitr_runtime_config(Self, Bool) -> Unit
+pub fn DocumentStore::apply_replayed_pitr_transition(Self, String, Bool) -> Unit
 pub fn DocumentStore::apply_write(Self, String, @v1.Write, Int64) -> @v1.WriteResult raise
 pub fn DocumentStore::batch_get_documents(Self, String, @v1.BatchGetDocumentsRequest, Int64) -> Array[@v1.BatchGetDocumentsResponse] raise
 pub fn DocumentStore::begin_transaction(Self, String, @v1.BeginTransactionRequest, Int64) -> @v1.BeginTransactionResponse raise
-pub fn DocumentStore::branch_clock_millis(Self, String) -> Int64
+pub fn DocumentStore::branch(Self, String) -> @store_internal.BranchDocuments
 pub fn DocumentStore::capture_main_seed_baseline(Self) -> Unit
 pub fn DocumentStore::commit_documents(Self, String, @v1.CommitRequest, Int64) -> @v1.CommitResponse raise
 pub fn DocumentStore::create_branch(Self, String, String, Int64) -> Unit raise
-pub fn DocumentStore::create_branch_with_fault_rules(Self, String, String, Int64, Array[FaultRule]) -> Unit raise
+pub fn DocumentStore::create_branch_with_fault_rules(Self, String, String, Int64, Array[@fault.FaultRule]) -> Unit raise
 pub fn DocumentStore::create_document(Self, String, @v1.CreateDocumentRequest, Int64) -> @v1.Document raise
-pub fn DocumentStore::create_index(Self, String, CreateIndexRequest) -> CompositeIndex raise
+pub fn DocumentStore::create_index(Self, String, @control_wire.CreateIndexRequest) -> @control_wire.CompositeIndex raise
 pub fn DocumentStore::delete_branch(Self, String) -> Unit raise
+pub fn DocumentStore::delete_branch_allow_missing(Self, String) -> Unit raise
 pub fn DocumentStore::delete_document(Self, String, @v1.DeleteDocumentRequest, Int64) -> Unit raise
-pub fn DocumentStore::delete_index(Self, String, DeleteIndexRequest) -> Unit raise
-pub fn DocumentStore::encode_branch_state(Self, String) -> Bytes raise
-pub async fn DocumentStore::export_frozen_main(Self, String) -> Int32
+pub fn DocumentStore::delete_index(Self, String, @control_wire.DeleteIndexRequest) -> Unit raise
 pub fn DocumentStore::get_document(Self, String, @v1.GetDocumentRequest) -> @v1.Document raise
 pub fn DocumentStore::has_non_main_branch(Self) -> Bool
-pub fn DocumentStore::import_seed_documents(Self, Array[@v1.Document]) -> Int32 raise
 pub fn DocumentStore::is_pitr_enabled(Self) -> Bool
 pub fn DocumentStore::is_production_strict(Self) -> Bool
 pub fn DocumentStore::list_documents(Self, String, @v1.ListDocumentsRequest) -> @v1.ListDocumentsResponse raise
-pub fn DocumentStore::list_indexes(Self, String) -> CompositeIndexList
+pub fn DocumentStore::list_indexes(Self, String) -> @control_wire.CompositeIndexList
 pub fn DocumentStore::new() -> Self
-pub fn DocumentStore::new_with_fault_rules(Array[FaultRule]) -> Self
-pub fn DocumentStore::operation_log(Self, String) -> OperationLog
-pub async fn DocumentStore::replay_operation_log(Self, OperationLog) -> Array[OperationLogEntry]
+pub fn DocumentStore::new_with_fault_rules(Array[@fault.FaultRule]) -> Self
 pub fn DocumentStore::reset_branch(Self, String, String, Int64) -> Unit raise
-pub fn DocumentStore::reset_branch_with_fault_rules(Self, String, String, Int64, Array[FaultRule]) -> Unit raise
+pub fn DocumentStore::reset_branch_with_fault_rules(Self, String, String, Int64, Array[@fault.FaultRule]) -> Unit raise
+pub fn DocumentStore::reset_branch_with_fault_rules_allow_missing(Self, String, String, Int64, Array[@fault.FaultRule]) -> Unit raise
+pub fn DocumentStore::reset_main_to_seed_baseline(Self) -> Unit
 pub fn DocumentStore::rollback_transaction(Self, String, @v1.RollbackRequest) -> Unit raise
 pub async fn DocumentStore::run_query(Self, String, @v1.RunQueryRequest, Int64) -> Array[@v1.RunQueryResponse]
+pub fn DocumentStore::set_main_frozen(Self, Bool) -> Unit
 pub fn DocumentStore::set_pitr_enabled(Self, Bool) -> Unit
 pub fn DocumentStore::set_production_strict(Self, Bool) -> Unit
 pub fn DocumentStore::update_document(Self, String, @v1.UpdateDocumentRequest, Int64) -> @v1.Document raise
 
-#derive(Eq, @debug.Debug)
-pub(all) enum FaultAction {
-  AbortRpc
-  UnavailableRpc
-  DeadlineExceededRpc
-  VirtualDelay
-  Disconnect
-  FailBeforeCommit
-  FailAfterCommit
-  CrashAfterCommit
-}
-
-#derive(Eq, @debug.Debug)
-pub(all) struct FaultRule {
-  branch : String
-  rpc : String
-  collection : String
-  document_path : String
-  first : Int32
-  every : Int32
-  probability : Double
-  action : FaultAction
-  delay_millis : Int32
-  message : String
-}
-
-pub struct ListenClient {
-  // private fields
-}
-pub fn ListenClient::id(Self) -> Int32
-
-pub struct ListenRegistry {
-  // private fields
-}
-pub fn ListenRegistry::close_client(Self, Int32) -> Unit
-pub fn ListenRegistry::new() -> Self
-pub fn ListenRegistry::open_client(Self, String, @ipc.UnixConn) -> ListenClient
-
-#derive(Eq, @debug.Debug)
-pub(all) struct OperationLog {
-  branch : String
-  seed : Int64
-  initial_clock_millis : Int64
-  baseline_kind : OperationLogBaselineKind
-  baseline_fingerprint : String
-  baseline_snapshot : Bytes
-  entries : Array[OperationLogEntry]
-}
-
-#derive(Eq, @debug.Debug)
-pub(all) enum OperationLogBaselineKind {
-  Main
-  MutableParent
-}
-
-#derive(Eq, @debug.Debug)
-pub(all) struct OperationLogEntry {
-  path : String
-  payload : Bytes
-  status : Int32
-  message : String
-  responses : Array[Bytes]
-}
-
-#derive(Eq, @debug.Debug)
-pub(all) struct PitrConfig {
-  mut enabled : Bool
-}
-pub impl Default for PitrConfig
-pub impl @moonbitlang/protobuf.Read for PitrConfig
-pub impl @moonbitlang/protobuf.Write for PitrConfig
-
-#derive(Eq, @debug.Debug)
-pub(all) struct ProductionProfile {
-  mut profile : String
-}
-pub impl Default for ProductionProfile
-pub impl @moonbitlang/protobuf.Read for ProductionProfile
-pub impl @moonbitlang/protobuf.Write for ProductionProfile
-
-#derive(Eq, @debug.Debug)
-pub(all) struct StrictMode {
-  mut enabled : Bool
-}
-pub impl Default for StrictMode
-pub impl @moonbitlang/protobuf.Read for StrictMode
-pub impl @moonbitlang/protobuf.Write for StrictMode
-
-pub struct WriteStreamState {
-  // private fields
-}
-pub fn WriteStreamState::new() -> Self
-
 // Type aliases
+pub using @store_internal {type BranchDocuments}
+
+pub using @control_wire {type BranchFaultRule}
+
+pub using @control_wire {type BranchInfo}
+
+pub using @control_wire {type BranchKey}
+
+pub using @control_wire {type BranchList}
+
+pub using @control_wire {type CompositeIndex}
+
+pub using @control_wire {type CompositeIndexField}
+
+pub using @control_wire {type CompositeIndexList}
+
+pub using @store_internal {type CompositeIndexState}
+
+pub using @control_wire {type CreateIndexRequest}
+
+pub using @control_wire {type DeleteIndexRequest}
+
+pub using @store_internal {type DocumentRevision}
+
+pub using @fault {type FaultAction}
+
+pub using @fault {type FaultDisconnect}
+
+pub using @fault {type FaultRequestContext}
+
+pub using @fault {type FaultRule}
+
+pub using @simulation_types {type OperationLog}
+
+pub using @simulation_types {type OperationLogBaselineKind}
+
+pub using @simulation_types {type OperationLogEntry}
+
+pub using @control_wire {type PitrConfig}
+
+pub using @control_wire {type ProductionProfile}
+
+pub using @store_internal {type QueryOrderSpec}
+
+pub using @control_wire {type StrictMode}
+
+pub using @store_internal {type TransactionListRead}
+
+pub using @store_internal {type TransactionMode}
+
+pub using @store_internal {type TransactionQueryConflictWindow}
+
+pub using @store_internal {type TransactionQueryRead}
+
+pub using @store_internal {type TransactionState}
 
 // Traits
