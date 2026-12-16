@@ -11,6 +11,8 @@ import {
 // Values
 pub fn apply_write_stream_request(@store.DocumentStore, String, @v1.WriteRequest, Int64) -> @v1.WriteResponse raise
 
+pub fn bloom_filter_might_contain(@v1.BloomFilter, String) -> Bool
+
 pub fn decode_write_stream_request(Bytes) -> @v1.WriteRequest raise
 
 pub fn[T : @protobuf.Write] encode_stream_proto(T) -> Bytes raise

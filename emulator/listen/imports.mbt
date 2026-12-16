@@ -7,7 +7,6 @@ using @store {
   require_argument,
   simulation_seed_for_branch,
   timestamp_from_unix_millis,
-  split_resource_name,
   database_name_of_parent,
   compare_int64,
   timestamp_compare,
@@ -17,9 +16,8 @@ using @store {
   validate_database_name,
   status_internal,
   sorted_string_keys,
-  eval_query_filter,
-  document_matches_collection,
   database_name_of_document,
   compare_int32,
   type DocumentRevision,
+  clone_branch,
 }

@@ -294,6 +294,25 @@ fn document_remove_response(
 }
 
 ///|
+fn existence_filter_response(
+  target_id : Int32,
+  names : Array[String],
+  include_unchanged_names : Bool,
+) -> @firestore.ListenResponse {
+  let filter : @firestore.ExistenceFilter = Default::default()
+  filter.target_id = target_id
+  filter.count = names.length()
+  if include_unchanged_names {
+    filter.unchanged_names = Some(unchanged_names_bloom_filter(names))
+  }
+  let response : @firestore.ListenResponse = Default::default()
+  response.response_type = @firestore.ListenResponse_ResponseType::Filter(
+    filter,
+  )
+  response
+}
+
+///|
 async fn evaluate_query_target(
   store : DocumentStore,
   branch : String,
@@ -325,12 +344,91 @@ async fn evaluate_query_target(
 }
 
 ///|
+fn documents_at_revision(
+  state : BranchDocuments,
+  revision : Int64,
+) -> Map[String, @firestore.Document] {
+  let documents : Map[String, @firestore.Document] = Map([])
+  for name, revisions in state.history {
+    let mut latest_revision = -1L
+    let mut selected : @firestore.Document? = None
+    for item in revisions {
+      if item.revision <= revision && item.revision >= latest_revision {
+        latest_revision = item.revision
+        selected = match item.document {
+          Some(document) => Some(clone_document(document))
+          None => None
+        }
+      }
+    }
+    match selected {
+      Some(document) => documents[name] = document
+      None => ()
+    }
+  }
+  documents
+}
+
+///|
+async fn evaluate_query_target_at_revision(
+  store : DocumentStore,
+  branch : String,
+  parent : String,
+  query : @firestore.StructuredQuery,
+  revision : Int64,
+) -> ListenTargetSnapshot {
+  let state = store.branch(branch)
+  let shadow_store = DocumentStore::new()
+  shadow_store.production_strict = store.production_strict
+  shadow_store.pitr_enabled = store.pitr_enabled
+  let shadow_state = clone_branch(state)
+  shadow_state.documents = documents_at_revision(state, revision)
+  shadow_state.copy_on_write = false
+  shadow_store.branches[branch] = shadow_state
+  evaluate_query_target(shadow_store, branch, parent, query)
+}
+
+///|
+async fn evaluate_resume_target_snapshot(
+  store : DocumentStore,
+  branch : String,
+  target : @firestore.Target,
+  revision : Int64,
+) -> ListenTargetSnapshot? {
+  match target.target_type {
+    @firestore.Target_TargetType::Query(query_target) =>
+      match query_target.query_type {
+        @firestore.Target_QueryTarget_QueryType::StructuredQuery(query) =>
+          Some(
+            evaluate_query_target_at_revision(
+              store,
+              branch,
+              query_target.parent,
+              query,
+              revision,
+            ),
+          )
+        @firestore.Target_QueryTarget_QueryType::NotSet => None
+      }
+    _ => None
+  }
+}
+
+///|
 fn validate_listen_target(
   database : String,
   target : @firestore.Target,
 ) -> Unit raise {
   validate_database_name(database)
   require_argument(target.target_id >= 0, "target_id must not be negative")
+  match target.expected_count {
+    Some(expected_count) =>
+      require_argument(
+        expected_count.value >= 0,
+        "Target.expected_count must not be negative",
+      )
+    None => ()
+  }
   match target.target_type {
     @firestore.Target_TargetType::Documents(documents) => {
       require_argument(
@@ -445,49 +543,16 @@ async fn initial_target_documents(
 }
 
 ///|
-fn document_at_or_before(
+fn document_out_of_view_response(
   state : BranchDocuments,
   name : String,
-  revision : Int64,
-) -> @firestore.Document? {
-  match state.history.get(name) {
-    Some(revisions) => {
-      let mut latest_revision = -1L
-      let mut result : @firestore.Document? = None
-      for item in revisions {
-        if item.revision <= revision && item.revision >= latest_revision {
-          latest_revision = item.revision
-          result = match item.document {
-            Some(document) => Some(clone_document(document))
-            None => None
-          }
-        }
-      }
-      result
-    }
-    None => None
-  }
-}
-
-///|
-fn document_matches_listen_query(
-  document : @firestore.Document,
-  parent : String,
-  query : @firestore.StructuredQuery,
-) -> Bool raise {
-  if query.from.length() != 1 {
-    return false
-  }
-  if !document_matches_collection(
-      document.name,
-      split_resource_name(parent),
-      query.from[0],
-    ) {
-    return false
-  }
-  match query.where_ {
-    Some(filter) => eval_query_filter(document, filter)
-    None => true
+  target_id : Int32,
+  read_time : @wellknown.Timestamp?,
+) -> @firestore.ListenResponse {
+  if state.documents.get(name) is Some(_) {
+    document_remove_response(name, target_id, read_time)
+  } else {
+    document_delete_response(name, target_id, read_time)
   }
 }
 
@@ -498,15 +563,13 @@ fn append_resume_changes(
   target : @firestore.Target,
   target_id : Int32,
   resume_revision : Int64,
-  current_documents : Map[String, @firestore.Document],
-) -> Unit raise {
+  current_snapshot : ListenTargetSnapshot,
+  resume_snapshot : ListenTargetSnapshot?,
+) -> Unit {
+  let current_documents = current_snapshot.documents
+  let emitted_names : Array[String] = []
   for change in changed_names_since(state, resume_revision) {
     let current_document = current_documents.get(change.name)
-    let before_document = document_at_or_before(
-      state,
-      change.name,
-      resume_revision,
-    )
     let mut before_matched = false
     match target.target_type {
       @firestore.Target_TargetType::Documents(documents) => {
@@ -515,18 +578,11 @@ fn append_resume_changes(
         }
         before_matched = true
       }
-      @firestore.Target_TargetType::Query(query_target) =>
-        match (before_document, query_target.query_type) {
-          (
-            Some(document),
-            @firestore.Target_QueryTarget_QueryType::StructuredQuery(query),
-          ) =>
-            before_matched = document_matches_listen_query(
-              document,
-              query_target.parent,
-              query,
-            )
-          _ => ()
+      @firestore.Target_TargetType::Query(_) =>
+        match resume_snapshot {
+          Some(snapshot) =>
+            before_matched = snapshot.documents.get(change.name) is Some(_)
+          None => ()
         }
       @firestore.Target_TargetType::NotSet => ()
     }
@@ -537,24 +593,42 @@ fn append_resume_changes(
       Some(document) =>
         responses.push(document_change_response(document, target_id))
       None =>
-        if state.documents.get(change.name) is Some(_) {
-          responses.push(
-            document_remove_response(
-              change.name,
-              target_id,
-              Some(change.timestamp),
-            ),
-          )
-        } else {
-          responses.push(
-            document_delete_response(
-              change.name,
-              target_id,
-              Some(change.timestamp),
-            ),
-          )
-        }
+        responses.push(
+          document_out_of_view_response(
+            state,
+            change.name,
+            target_id,
+            Some(change.timestamp),
+          ),
+        )
     }
+    emitted_names.push(change.name)
+  }
+  match resume_snapshot {
+    Some(before_snapshot) =>
+      match target.target_type {
+        @firestore.Target_TargetType::Query(_) => {
+          for name in current_snapshot.ordered_names {
+            if before_snapshot.documents.get(name) is None &&
+              !string_array_contains(emitted_names, name) {
+              responses.push(
+                document_change_response(current_documents[name], target_id),
+              )
+            }
+          }
+          let read_time = Some(revision_timestamp(state, state.revision))
+          for name in before_snapshot.ordered_names {
+            if current_documents.get(name) is None &&
+              !string_array_contains(emitted_names, name) {
+              responses.push(
+                document_out_of_view_response(state, name, target_id, read_time),
+              )
+            }
+          }
+        }
+        _ => ()
+      }
+    None => ()
   }
 }
 
@@ -651,6 +725,17 @@ async fn add_listen_target(
     None => ()
   }
   let current_snapshot = initial_target_documents(store, client.branch, target)
+  let mut resume_snapshot : ListenTargetSnapshot? = None
+  match resume_revision {
+    Some(value) =>
+      resume_snapshot = evaluate_resume_target_snapshot(
+        store,
+        client.branch,
+        target,
+        value,
+      )
+    None => ()
+  }
   let current_documents = current_snapshot.documents
   let target_state = ListenTargetState::{
     target_id,
@@ -669,10 +754,24 @@ async fn add_listen_target(
     ),
   )
   match resume_revision {
-    Some(value) =>
+    Some(value) => {
       append_resume_changes(
-        responses, state, target, target_id, value, current_documents,
+        responses, state, target, target_id, value, current_snapshot, resume_snapshot,
       )
+      if resume_snapshot is Some(_) {
+        match target.expected_count {
+          Some(expected_count) =>
+            responses.push(
+              existence_filter_response(
+                target_id,
+                current_snapshot.ordered_names,
+                expected_count.value > 0,
+              ),
+            )
+          None => ()
+        }
+      }
+    }
     None =>
       for name in target_state.ordered_names {
         responses.push(
