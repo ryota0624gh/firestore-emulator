@@ -17,6 +17,27 @@ moon run cmd/firestore-emulator --target native -- router
 moon run cmd/firestore-emulator --target native -- router --listen 127.0.0.1:8080 --workers 4
 ```
 
+
+## Package layout
+
+The emulator implementation lives under `emulator/` and is split by transport
+and lifecycle boundaries:
+
+- `emulator/ipc`: Unix-domain IPC framing and worker process helpers.
+- `emulator/launch`: command-line launch configuration.
+- `emulator/branch`: branch-to-worker affinity.
+- `emulator/router`: router/worker process orchestration and RPC proxying.
+- `emulator/store`: worker-local document storage plus the control-plane
+  implementation for branch lifecycle, deterministic simulation, fault
+  injection, seed import/export, strict profile, listen/write streams, tests,
+  and smoke clients.
+
+Package dependencies are one-way: `emulator/router` depends on the lower
+implementation packages, while `emulator/store` depends on `emulator/ipc` and
+must not depend on `emulator/router`. The single executable in
+`cmd/firestore-emulator` composes `emulator/launch`, `emulator/router`, and
+`emulator/store`.
+
 ## Router and worker architecture
 
 The router terminates plaintext gRPC with moonrpc, selects a fixed worker for

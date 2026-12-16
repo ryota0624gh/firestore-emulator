@@ -1,0 +1,23 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/firestore-emulator/emulator/branch"
+
+// Values
+
+// Errors
+
+// Types and methods
+pub struct BranchAffinity {
+  assignments : Map[String, Int32]
+  loads : Array[Int32]
+}
+pub fn BranchAffinity::assign(Self, String) -> Int32
+pub fn BranchAffinity::assign_worker(Self, String, Int32) -> Int32 raise
+pub fn BranchAffinity::assignment(Self, String) -> Int32?
+pub fn BranchAffinity::load(Self, Int32) -> Int32
+pub fn BranchAffinity::new(Int32) -> Self raise
+pub fn BranchAffinity::release(Self, String) -> Unit
+pub fn BranchAffinity::worker_count(Self) -> Int32
+
+// Type aliases
+
+// Traits

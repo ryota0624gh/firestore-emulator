@@ -1,5 +1,7 @@
 import {
-  "ryota0624gh/firestore-emulator/core",
+  "ryota0624gh/firestore-emulator/emulator/launch",
+  "ryota0624gh/firestore-emulator/emulator/router",
+  "ryota0624gh/firestore-emulator/emulator/store",
   "moonbitlang/core/env",
 }
 
