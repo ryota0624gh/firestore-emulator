@@ -287,6 +287,30 @@ fn simulation_modular_hash(data : Bytes, modulus : Int64) -> Int64 {
 }
 
 ///|
+fn encode_composite_index_state(
+  buf : @buffer.Buffer,
+  name : String,
+  index : CompositeIndexState,
+) -> Unit {
+  sim_write_len_string(buf, name)
+  sim_write_len_string(buf, index.collection_id)
+  buf.write_byte(if index.all_descendants { b'\x01' } else { b'\x00' })
+  buf.write_int_be(index.fields.length())
+  for field in index.fields {
+    sim_write_len_string(buf, field.field_path)
+    let mut flags = 0
+    if field.descending {
+      flags = flags | 1
+    }
+    if field.array_contains {
+      flags = flags | 2
+    }
+    buf.write_byte(flags.to_byte())
+  }
+  buf.write_int64_be(index.ready_millis)
+}
+
+///|
 /// Canonical fingerprint of the frozen main seed baseline state inherited by
 /// non-main branches. It covers document contents and server timestamps,
 /// baseline revision history, auto-ID state, and composite-index state in
@@ -325,11 +349,14 @@ fn branch_baseline_fingerprint(state : BranchDocuments) -> String {
     }
   }
 
-  let index_names = sorted_string_keys(state.composite_index_ready)
+  let inherited_indexes = inherit_composite_indexes(
+    state.composite_indexes,
+    simulation_initial_clock_millis(),
+  )
+  let index_names = sorted_string_keys(inherited_indexes)
   buf.write_int_be(index_names.length())
   for name in index_names {
-    sim_write_len_string(buf, name)
-    buf.write_int64_be(state.composite_index_ready[name])
+    encode_composite_index_state(buf, name, inherited_indexes[name])
   }
 
   let encoded = buf.to_bytes()
@@ -396,7 +423,7 @@ fn write_replay_baseline_document(
 /// because branch creation/reset reinitializes it.
 fn encode_replay_baseline_snapshot(state : BranchDocuments) -> Bytes raise {
   let buf = @buffer.Buffer()
-  buf.write_bytesview(b"FSEBRB01"[:])
+  buf.write_bytesview(b"FSEBRB02"[:])
   buf.write_int64_be(state.next_auto_id)
   buf.write_int64_be(state.revision)
 
@@ -432,10 +459,9 @@ fn encode_replay_baseline_snapshot(state : BranchDocuments) -> Bytes raise {
     }
   }
 
-  buf.write_int_be(state.composite_index_ready.length())
-  for name, ready_at in state.composite_index_ready {
-    sim_write_len_string(buf, name)
-    buf.write_int64_be(ready_at)
+  buf.write_int_be(state.composite_indexes.length())
+  for name, index in state.composite_indexes {
+    encode_composite_index_state(buf, name, index)
   }
   buf.to_bytes()
 }
@@ -584,7 +610,7 @@ fn decode_replay_baseline_state(
 ) -> BranchDocuments raise {
   let reader = OperationLogReader::{ data, offset: 0, }
   require_argument(
-    reader.read_exact(8) == b"FSEBRB01",
+    reader.read_exact(8) == b"FSEBRB02",
     "invalid replay baseline snapshot magic",
   )
   let next_auto_id = reader.read_int64()
@@ -630,11 +656,42 @@ fn decode_replay_baseline_state(
     history[name] = revisions
   }
 
-  let composite_index_ready : Map[String, Int64] = Map([])
+  let composite_indexes : Map[String, CompositeIndexState] = Map([])
   let index_count = read_replay_baseline_count(reader, "composite index")
   for _ in 0..<index_count {
     let name = reader.read_len_string()
-    composite_index_ready[name] = reader.read_int64()
+    let collection_id = reader.read_len_string()
+    let scope = reader.read_exact(1)[0]
+    if scope != b'\x00' && scope != b'\x01' {
+      raise invalid_argument("invalid replay baseline index scope")
+    }
+    let fields : Array[CompositeIndexField] = []
+    let field_count = read_replay_baseline_count(
+      reader, "composite index field",
+    )
+    for _ in 0..<field_count {
+      let field_path = reader.read_len_string()
+      let flags = reader.read_exact(1)[0].to_int()
+      if flags < 0 || flags > 3 {
+        raise invalid_argument("invalid replay baseline index field flags")
+      }
+      let descending = (flags & 1) != 0
+      let array_contains = (flags & 2) != 0
+      if descending && array_contains {
+        raise invalid_argument("invalid replay baseline array index direction")
+      }
+      fields.push(CompositeIndexField::{
+        field_path,
+        descending,
+        array_contains,
+      })
+    }
+    composite_indexes[name] = CompositeIndexState::{
+      collection_id,
+      all_descendants: scope == b'\x01',
+      fields,
+      ready_millis: reader.read_int64(),
+    }
   }
   require_argument(
     reader.offset == data.length(),
@@ -656,7 +713,7 @@ fn decode_replay_baseline_state(
     fault_rng_state: fault_rng_state_from_seed(seed),
     fault_hits: fault_initial_hits(fault_rule_count),
     hot_write_times: Map([]),
-    composite_index_ready,
+    composite_indexes,
     rpc_lock: @async.Mutex::Mutex(),
     replay_baseline_kind: OperationLogBaselineKind::MutableParent,
     replay_baseline_fingerprint: fingerprint,
@@ -815,7 +872,7 @@ pub fn DocumentStore::encode_branch_state(
 ) -> Bytes raise {
   let state = self.branch(branch)
   let buf = @buffer.Buffer()
-  buf.write_bytesview(b"FSESTATE04"[:])
+  buf.write_bytesview(b"FSESTATE05"[:])
   sim_write_len_string(buf, branch)
   buf.write_int64_be(state.clock_millis)
   buf.write_int64_be(state.rng_state)
@@ -840,11 +897,10 @@ pub fn DocumentStore::encode_branch_state(
     }
   }
 
-  let index_names = sorted_string_keys(state.composite_index_ready)
+  let index_names = sorted_string_keys(state.composite_indexes)
   buf.write_int_be(index_names.length())
   for name in index_names {
-    sim_write_len_string(buf, name)
-    buf.write_int64_be(state.composite_index_ready[name])
+    encode_composite_index_state(buf, name, state.composite_indexes[name])
   }
 
   let document_names = sorted_string_keys(state.documents)
@@ -974,7 +1030,7 @@ fn encode_clock_value(value : Int64) -> Bytes {
 
 ///|
 fn should_record_operation(path : String) -> Bool {
-  !branch_control_path(path) &&
+  (!branch_control_path(path) || index_control_path(path)) &&
   path != get_operation_log_path &&
   path != replay_operation_log_path &&
   path != get_branch_state_path &&
@@ -1026,8 +1082,9 @@ fn reset_branch_for_replay(
         fault_rng_state: fault_rng_state_from_seed(seed),
         fault_hits: fault_initial_hits(store.fault_rules.length()),
         hot_write_times: Map([]),
-        composite_index_ready: clone_document_revisions(
-          main_state.composite_index_ready,
+        composite_indexes: inherit_composite_indexes(
+          main_state.composite_indexes,
+          simulation_initial_clock_millis(),
         ),
         rpc_lock: @async.Mutex::Mutex(),
         replay_baseline_kind: log.baseline_kind,

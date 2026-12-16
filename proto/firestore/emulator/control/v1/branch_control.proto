@@ -13,6 +13,11 @@ service BranchControl {
   rpc GetStrictMode(GetStrictModeRequest) returns (StrictMode);
   rpc SetProductionProfile(SetProductionProfileRequest) returns (ProductionProfile);
   rpc GetProductionProfile(GetProductionProfileRequest) returns (ProductionProfile);
+  // Index administration is branch-scoped. Unlike the lifecycle RPCs above,
+  // these RPCs use the x-emulator-branch metadata header as their target.
+  rpc CreateIndex(CreateIndexRequest) returns (Index);
+  rpc DeleteIndex(DeleteIndexRequest) returns (Empty);
+  rpc ListIndexes(ListIndexesRequest) returns (ListIndexesResponse);
 }
 
 message Empty {}
@@ -74,4 +79,41 @@ message GetProductionProfileRequest {}
 
 message ProductionProfile {
   string profile = 1;
+}
+
+// IndexField is the emulator-local equivalent of one indexed field. When
+// array_contains is true the field represents ARRAY_CONTAINS indexing and
+// descending must be false; otherwise it is an ordered field.
+message IndexField {
+  string field_path = 1;
+  bool descending = 2;
+  bool array_contains = 3;
+}
+
+message CreateIndexRequest {
+  string collection_id = 1;
+  bool all_descendants = 2;
+  repeated IndexField fields = 3;
+}
+
+// Index names are emulator-local canonical identifiers assigned by the
+// emulator. state is either BUILDING or READY. ready_at_virtual_millis is on
+// the target branch virtual clock.
+message Index {
+  string name = 1;
+  string collection_id = 2;
+  bool all_descendants = 3;
+  repeated IndexField fields = 4;
+  string state = 5;
+  int64 ready_at_virtual_millis = 6;
+}
+
+message DeleteIndexRequest {
+  string name = 1;
+}
+
+message ListIndexesRequest {}
+
+message ListIndexesResponse {
+  repeated Index indexes = 1;
 }

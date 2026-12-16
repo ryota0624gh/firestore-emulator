@@ -30,6 +30,8 @@ pub let create_branch_path : String
 
 pub let create_document_path : String
 
+pub let create_index_path : String
+
 pub let debug_echo_path : String
 
 pub fn[T : @moonbitlang/protobuf.Read] decode_control_message(Bytes) -> T raise
@@ -41,6 +43,8 @@ pub fn decode_operation_log(Bytes) -> OperationLog raise
 pub let delete_branch_path : String
 
 pub let delete_document_path : String
+
+pub let delete_index_path : String
 
 pub fn dispatch_branch_control_rpc(DocumentStore, String, String, Bytes) -> Array[Bytes] raise
 
@@ -72,6 +76,8 @@ pub let get_production_profile_path : String
 
 pub let get_strict_mode_path : String
 
+pub fn index_control_path(String) -> Bool
+
 pub fn integer_value(Int64) -> @v1.Value
 
 pub fn kill_pid(Int32) -> Unit raise
@@ -79,6 +85,8 @@ pub fn kill_pid(Int32) -> Unit raise
 pub let list_branches_path : String
 
 pub let list_documents_path : String
+
+pub let list_indexes_path : String
 
 pub async fn load_fault_scenario_file(String) -> Array[FaultRule]
 
@@ -103,6 +111,8 @@ pub let replay_operation_log_path : String
 pub let reset_branch_path : String
 
 pub let rollback_path : String
+
+pub fn router_control_path(String) -> Bool
 
 pub async fn run_branch001_smoke(String) -> Unit
 
@@ -208,6 +218,58 @@ pub impl Default for BranchList
 pub impl @moonbitlang/protobuf.Read for BranchList
 pub impl @moonbitlang/protobuf.Write for BranchList
 
+#derive(Eq, @debug.Debug)
+pub(all) struct CompositeIndex {
+  mut name : String
+  mut collection_id : String
+  mut all_descendants : Bool
+  mut fields : Array[CompositeIndexField]
+  mut state : String
+  mut ready_at_virtual_millis : Int64
+}
+pub impl Default for CompositeIndex
+pub impl @moonbitlang/protobuf.Read for CompositeIndex
+pub impl @moonbitlang/protobuf.Sized for CompositeIndex
+pub impl @moonbitlang/protobuf.Write for CompositeIndex
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CompositeIndexField {
+  mut field_path : String
+  mut descending : Bool
+  mut array_contains : Bool
+}
+pub impl Default for CompositeIndexField
+pub impl @moonbitlang/protobuf.Read for CompositeIndexField
+pub impl @moonbitlang/protobuf.Sized for CompositeIndexField
+pub impl @moonbitlang/protobuf.Write for CompositeIndexField
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CompositeIndexList {
+  mut indexes : Array[CompositeIndex]
+}
+pub impl Default for CompositeIndexList
+pub impl @moonbitlang/protobuf.Read for CompositeIndexList
+pub impl @moonbitlang/protobuf.Write for CompositeIndexList
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CreateIndexRequest {
+  mut collection_id : String
+  mut all_descendants : Bool
+  mut fields : Array[CompositeIndexField]
+}
+pub impl Default for CreateIndexRequest
+pub impl @moonbitlang/protobuf.Read for CreateIndexRequest
+pub impl @moonbitlang/protobuf.Sized for CreateIndexRequest
+pub impl @moonbitlang/protobuf.Write for CreateIndexRequest
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DeleteIndexRequest {
+  mut name : String
+}
+pub impl Default for DeleteIndexRequest
+pub impl @moonbitlang/protobuf.Read for DeleteIndexRequest
+pub impl @moonbitlang/protobuf.Write for DeleteIndexRequest
+
 pub struct DocumentStore {
   // private fields
 }
@@ -219,14 +281,17 @@ pub fn DocumentStore::branch_clock_millis(Self, String) -> Int64
 pub fn DocumentStore::commit_documents(Self, String, @v1.CommitRequest, Int64) -> @v1.CommitResponse raise
 pub fn DocumentStore::create_branch(Self, String, String, Int64) -> Unit raise
 pub fn DocumentStore::create_document(Self, String, @v1.CreateDocumentRequest, Int64) -> @v1.Document raise
+pub fn DocumentStore::create_index(Self, String, CreateIndexRequest) -> CompositeIndex raise
 pub fn DocumentStore::delete_branch(Self, String) -> Unit raise
 pub fn DocumentStore::delete_document(Self, String, @v1.DeleteDocumentRequest, Int64) -> Unit raise
+pub fn DocumentStore::delete_index(Self, String, DeleteIndexRequest) -> Unit raise
 pub fn DocumentStore::encode_branch_state(Self, String) -> Bytes raise
 pub async fn DocumentStore::export_frozen_main(Self, String) -> Int32
 pub fn DocumentStore::get_document(Self, String, @v1.GetDocumentRequest) -> @v1.Document raise
 pub fn DocumentStore::import_seed_documents(Self, Array[@v1.Document]) -> Int32 raise
 pub fn DocumentStore::is_production_strict(Self) -> Bool
 pub fn DocumentStore::list_documents(Self, String, @v1.ListDocumentsRequest) -> @v1.ListDocumentsResponse raise
+pub fn DocumentStore::list_indexes(Self, String) -> CompositeIndexList
 pub fn DocumentStore::new() -> Self
 pub fn DocumentStore::new_with_fault_rules(Array[FaultRule]) -> Self
 pub fn DocumentStore::operation_log(Self, String) -> OperationLog

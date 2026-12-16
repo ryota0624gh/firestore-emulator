@@ -14,7 +14,8 @@ let firestore_rpc_paths : Array[String] = [
   advance_virtual_clock_path, get_operation_log_path, replay_operation_log_path,
   get_branch_state_path, export_main_path, debug_echo_path, create_branch_path, delete_branch_path,
   reset_branch_path, list_branches_path, set_strict_mode_path, get_strict_mode_path,
-  set_production_profile_path, get_production_profile_path,
+  set_production_profile_path, get_production_profile_path, create_index_path, delete_index_path,
+  list_indexes_path,
 ]
 
 ///|
@@ -211,7 +212,9 @@ fn replicate_main_rpc(branch : String, path : String) -> Bool {
   branch == "main" &&
   (
     path.has_prefix("/google.firestore.v1.Firestore/") ||
-    path == advance_virtual_clock_path
+    path == advance_virtual_clock_path ||
+    path == create_index_path ||
+    path == delete_index_path
   )
 }
 
@@ -831,7 +834,9 @@ fn main_write_path(path : String) -> Bool {
   path == delete_document_path ||
   path == commit_path ||
   path == "/google.firestore.v1.Firestore/BatchWrite" ||
-  path == "/google.firestore.v1.Firestore/Write"
+  path == "/google.firestore.v1.Firestore/Write" ||
+  path == create_index_path ||
+  path == delete_index_path
 }
 
 ///|
@@ -1210,7 +1215,7 @@ async fn scan_proxy_streams(
   for stream_id in stream_ids {
     match live.engine.streams.get(stream_id) {
       Some(stream) => {
-        if branch_control_path(stream.path) {
+        if router_control_path(stream.path) {
           if stream.headers_complete &&
             stream.end_stream_recv &&
             !stream.response_ended &&
