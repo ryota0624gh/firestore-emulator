@@ -1,0 +1,86 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/firestore-emulator/emulator/fault"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitstack/moonrpc/wire",
+  "ryota0624gh/firestore_v1_proto/google/firestore/v1",
+}
+
+// Values
+pub fn fault_after_commit_error(String) -> @wire.StatusError
+
+pub fn fault_before_commit_error(String) -> @wire.StatusError
+
+pub fn fault_context(String, Array[String], Array[String]) -> FaultRequestContext
+
+pub let fault_disconnect_status : Int32
+
+pub fn fault_initial_hits(Int32) -> Array[Int64]
+
+pub fn fault_initial_rng_state(String) -> Int64
+
+pub fn fault_rng_state_from_seed(Int64) -> Int64
+
+pub fn fault_status_error(FaultAction, String) -> @wire.StatusError
+
+pub fn fault_target_matches(FaultRule, String, FaultRequestContext) -> Bool
+
+pub fn fault_wildcard(String) -> Bool
+
+pub async fn load_fault_scenario_file(String) -> Array[FaultRule]
+
+pub fn parse_fault_action(String) -> FaultAction raise
+
+pub fn parse_fault_scenario(String) -> Array[FaultRule] raise
+
+pub fn push_unique(Array[String], String) -> Unit
+
+pub fn relative_document_path(String) -> String
+
+pub fn validate_fault_rule(FaultRule) -> Unit raise
+
+pub fn write_fault_document_name(@v1.Write) -> String
+
+// Errors
+pub(all) suberror FaultCrashAfterCommit
+
+pub(all) suberror FaultDisconnect
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum FaultAction {
+  AbortRpc
+  UnavailableRpc
+  DeadlineExceededRpc
+  VirtualDelay
+  Disconnect
+  FailBeforeCommit
+  FailAfterCommit
+  CrashAfterCommit
+}
+
+pub(all) struct FaultRequestContext {
+  rpc_path : String
+  rpc_name : String
+  collections : Array[String]
+  document_paths : Array[String]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct FaultRule {
+  branch : String
+  rpc : String
+  collection : String
+  document_path : String
+  first : Int32
+  every : Int32
+  probability : Double
+  action : FaultAction
+  delay_millis : Int32
+  message : String
+}
+
+// Type aliases
+
+// Traits

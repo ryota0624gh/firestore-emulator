@@ -1,0 +1,191 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/firestore-emulator/emulator/firestore_wire"
+
+import {
+  "moonbitlang/protobuf/google/protobuf",
+  "moonbitstack/moonrpc/wire",
+  "ryota0624gh/firestore_v1_proto/google/firestore/v1",
+}
+
+// Values
+pub fn aborted(String) -> @wire.StatusError
+
+pub fn already_exists(String) -> @wire.StatusError
+
+pub fn apply_field_transform(@v1.Document, @v1.DocumentTransform_FieldTransform, @protobuf.Timestamp) -> @v1.Value raise
+
+pub fn apply_field_transforms(@v1.Document, Array[@v1.DocumentTransform_FieldTransform], @protobuf.Timestamp) -> Array[@v1.Value] raise
+
+pub fn apply_read_mask(@v1.Document, @v1.DocumentMask?) -> @v1.Document raise
+
+pub fn array_contains(Array[@v1.Value], @v1.Value) -> Bool
+
+pub fn array_value(Array[@v1.Value]) -> @v1.Value
+
+pub let batch_get_documents_path : String
+
+pub let begin_transaction_path : String
+
+pub fn clone_document(@v1.Document) -> @v1.Document
+
+pub fn clone_value(@v1.Value) -> @v1.Value
+
+pub let commit_path : String
+
+pub fn compare_bytes(Bytes, Bytes) -> Int32
+
+pub fn compare_int32(Int32, Int32) -> Int32
+
+pub fn compare_int64(Int64, Int64) -> Int32
+
+pub fn compare_int_double(Int64, Double) -> Int32
+
+pub fn compare_plain_strings(String, String) -> Int32
+
+pub fn compare_resource_names(String, String) -> Int32
+
+pub fn compare_transform_doubles(Double, Double) -> Int32
+
+pub fn compare_transform_int_double(Int64, Double) -> Int32
+
+pub fn compare_transform_numbers(@v1.Value, @v1.Value) -> Int32
+
+pub let create_document_path : String
+
+pub fn current_array(@v1.Value?) -> Array[@v1.Value]
+
+pub fn database_name_of_document(String) -> String
+
+pub fn decode_batch_get_documents_request(Bytes) -> @v1.BatchGetDocumentsRequest raise
+
+pub fn decode_begin_transaction_request(Bytes) -> @v1.BeginTransactionRequest raise
+
+pub fn decode_commit_request(Bytes) -> @v1.CommitRequest raise
+
+pub fn decode_create_document_request(Bytes) -> @v1.CreateDocumentRequest raise
+
+pub fn decode_delete_document_request(Bytes) -> @v1.DeleteDocumentRequest raise
+
+pub fn decode_get_document_request(Bytes) -> @v1.GetDocumentRequest raise
+
+pub fn decode_list_documents_request(Bytes) -> @v1.ListDocumentsRequest raise
+
+pub fn decode_rollback_request(Bytes) -> @v1.RollbackRequest raise
+
+pub fn decode_run_query_request(Bytes) -> @v1.RunQueryRequest raise
+
+pub fn decode_update_document_request(Bytes) -> @v1.UpdateDocumentRequest raise
+
+pub let delete_document_path : String
+
+pub fn delete_field(@v1.Document, String) -> Unit raise
+
+pub fn delete_field_in_map(Map[String, @v1.Value], Array[String], Int32) -> Unit
+
+pub fn double_value(Double) -> @v1.Value
+
+pub fn encode_batch_get_documents_response(@v1.BatchGetDocumentsResponse) -> Bytes raise
+
+pub fn encode_begin_transaction_response(@v1.BeginTransactionResponse) -> Bytes raise
+
+pub fn encode_commit_response(@v1.CommitResponse) -> Bytes raise
+
+pub fn encode_document(@v1.Document) -> Bytes raise
+
+pub fn encode_list_documents_response(@v1.ListDocumentsResponse) -> Bytes raise
+
+pub fn encode_run_query_response(@v1.RunQueryResponse) -> Bytes raise
+
+pub fn failed_precondition(String) -> @wire.StatusError
+
+pub let get_document_path : String
+
+pub fn get_field(@v1.Document, String) -> @v1.Value? raise
+
+pub fn get_field_in_map(Map[String, @v1.Value], Array[String], Int32) -> @v1.Value?
+
+pub fn integer_value(Int64) -> @v1.Value
+
+pub fn invalid_argument(String) -> @wire.StatusError
+
+pub fn is_double_nan(@v1.Value) -> Bool
+
+pub fn is_simple_field_char(Char, Bool) -> Bool
+
+pub let list_documents_path : String
+
+pub let listen_stream_path : String
+
+pub fn map_value(Map[String, @v1.Value]) -> @v1.Value
+
+pub fn normalize_document_fields(Map[String, @v1.Value]) -> Map[String, @v1.Value]
+
+pub fn normalize_document_value(@v1.Value) -> @v1.Value
+
+pub fn not_found(String) -> @wire.StatusError
+
+pub fn numeric_increment(@v1.Value?, @v1.Value) -> @v1.Value raise
+
+pub fn numeric_minimum_maximum(@v1.Value?, @v1.Value, Bool) -> @v1.Value raise
+
+pub fn parse_field_path(String) -> Array[String] raise
+
+pub fn push_field_path_segment(Array[String], Array[Char], Bool, Bool) -> Unit raise
+
+pub fn require_argument(Bool, String) -> Unit raise
+
+pub fn resource_exhausted(String) -> @wire.StatusError
+
+pub let rollback_path : String
+
+pub let run_query_path : String
+
+pub fn set_field(@v1.Document, String, @v1.Value) -> Unit raise
+
+pub fn set_field_in_map(Map[String, @v1.Value], Array[String], Int32, @v1.Value) -> Unit
+
+pub fn split_resource_name(String) -> Array[String]
+
+pub fn stored_fields_equal(Map[String, @v1.Value], Map[String, @v1.Value]) -> Bool
+
+pub fn stored_value_equal(@v1.Value, @v1.Value) -> Bool
+
+pub fn string_value(String) -> @v1.Value
+
+pub fn timestamp_equal(@protobuf.Timestamp, @protobuf.Timestamp) -> Bool
+
+pub fn timestamp_from_unix_millis(Int64) -> @protobuf.Timestamp
+
+pub fn timestamp_unix_millis(@protobuf.Timestamp) -> Int64
+
+pub fn truncate_timestamp_to_micros(@protobuf.Timestamp) -> @protobuf.Timestamp
+
+pub let update_document_path : String
+
+pub fn validate_collection_id(String) -> Unit raise
+
+pub fn validate_database_name(String) -> Unit raise
+
+pub fn validate_document_id(String) -> Unit raise
+
+pub fn validate_document_name(String) -> Unit raise
+
+pub fn validate_document_parts(Array[String]) -> Unit raise
+
+pub fn validate_mask(@v1.DocumentMask?) -> Unit raise
+
+pub fn validate_parent_name(String) -> Unit raise
+
+pub fn validate_resource_id(String, String) -> Unit raise
+
+pub fn value_equal(@v1.Value, @v1.Value) -> Bool
+
+pub let write_stream_path : String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

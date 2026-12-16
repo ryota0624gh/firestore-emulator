@@ -1,0 +1,17 @@
+import {
+  "ryota0624gh/firestore-emulator/emulator/store_internal",
+  "ryota0624gh/firestore-emulator/emulator/strict",
+  "ryota0624gh/firestore-emulator/emulator/simulation_types",
+  "ryota0624gh/firestore-emulator/emulator/firestore_wire",
+  "ryota0624gh/firestore-emulator/emulator/control_wire",
+  "ryota0624gh/firestore-emulator/emulator/fault",
+  "ryota0624gh/firestore_v1_proto/google/firestore/v1" @firestore,
+  "moonbitlang/protobuf",
+  "moonbitlang/protobuf/google/protobuf" @wellknown,
+  "moonbitlang/core/buffer",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/int64",
+  "moonbitlang/async",
+}
+
+supported_targets = "native"

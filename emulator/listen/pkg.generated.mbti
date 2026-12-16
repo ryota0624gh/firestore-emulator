@@ -1,0 +1,46 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/firestore-emulator/emulator/listen"
+
+import {
+  "moonbitlang/protobuf",
+  "ryota0624gh/firestore-emulator/emulator/ipc",
+  "ryota0624gh/firestore-emulator/emulator/store",
+  "ryota0624gh/firestore_v1_proto/google/firestore/v1",
+}
+
+// Values
+pub fn apply_write_stream_request(@store.DocumentStore, String, @v1.WriteRequest, Int64) -> @v1.WriteResponse raise
+
+pub fn decode_write_stream_request(Bytes) -> @v1.WriteRequest raise
+
+pub fn[T : @protobuf.Write] encode_stream_proto(T) -> Bytes raise
+
+pub async fn handle_listen_stream_message(ListenRegistry, @store.DocumentStore, ListenClient, Bytes) -> Bool
+
+pub fn normalize_write_stream_request(WriteStreamState, Int32, String, Bytes) -> Bytes raise
+
+pub async fn publish_listen_branch(ListenRegistry, @store.DocumentStore, String) -> Unit
+
+// Errors
+
+// Types and methods
+pub struct ListenClient {
+  // private fields
+}
+pub fn ListenClient::id(Self) -> Int32
+
+pub struct ListenRegistry {
+  // private fields
+}
+pub fn ListenRegistry::close_client(Self, Int32) -> Unit
+pub fn ListenRegistry::new() -> Self
+pub fn ListenRegistry::open_client(Self, String, @ipc.UnixConn) -> ListenClient
+
+pub struct WriteStreamState {
+  // private fields
+}
+pub fn WriteStreamState::new() -> Self
+
+// Type aliases
+
+// Traits

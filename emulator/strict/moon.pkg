@@ -1,0 +1,10 @@
+import {
+  "ryota0624gh/firestore-emulator/emulator/firestore_wire",
+  "ryota0624gh/firestore-emulator/emulator/control_wire",
+  "ryota0624gh/firestore-emulator/emulator/store_internal",
+  "ryota0624gh/firestore_v1_proto/google/firestore/v1" @firestore,
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/int64",
+}
+
+supported_targets = "native"

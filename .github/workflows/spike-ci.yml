@@ -206,6 +206,6 @@ jobs:
 
       - name: Generated interfaces and formatting are clean
         run: |
-          moon info emulator/store emulator/router emulator/ipc emulator/branch emulator/launch cmd/firestore-emulator
-          moon fmt emulator/store emulator/router emulator/ipc emulator/branch emulator/launch cmd/firestore-emulator
+          moon info emulator/firestore_wire emulator/simulation_types emulator/fault emulator/control_wire emulator/store_internal emulator/strict emulator/simulation_state emulator/store emulator/listen emulator/fault_injection emulator/seed emulator/branch_control emulator/rpc_dispatch emulator/simulation emulator/smoke emulator/router emulator/ipc emulator/branch emulator/launch cmd/firestore-emulator
+          moon fmt emulator/firestore_wire emulator/simulation_types emulator/fault emulator/control_wire emulator/store_internal emulator/strict emulator/simulation_state emulator/store emulator/listen emulator/fault_injection emulator/seed emulator/branch_control emulator/rpc_dispatch emulator/simulation emulator/smoke emulator/router emulator/ipc emulator/branch emulator/launch cmd/firestore-emulator
           git diff --exit-code

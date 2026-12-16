@@ -1,0 +1,46 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ryota0624gh/firestore-emulator/emulator/simulation_types"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn simulation_initial_clock_millis() -> Int64
+
+pub fn simulation_seed_for_branch(String) -> Int64
+
+pub fn status_internal() -> Int32
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct OperationLog {
+  branch : String
+  seed : Int64
+  initial_clock_millis : Int64
+  baseline_kind : OperationLogBaselineKind
+  baseline_fingerprint : String
+  baseline_snapshot : Bytes
+  entries : Array[OperationLogEntry]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum OperationLogBaselineKind {
+  Main
+  MutableParent
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct OperationLogEntry {
+  path : String
+  payload : Bytes
+  status : Int32
+  message : String
+  responses : Array[Bytes]
+}
+
+// Type aliases
+
+// Traits
