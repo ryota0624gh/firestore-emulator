@@ -53,9 +53,13 @@ rather than part of the serialized operation log.
 ## Actions
 
 Actions are `aborted`, `unavailable`, `deadlineExceeded`, `virtualDelay`,
-`disconnect`, `failBeforeCommit`, and `failAfterCommit`. `delayMs` is virtual
-clock time, not wall-clock latency, and is added after the normal 1 ms RPC
-clock tick; it can be combined with another action.
+`disconnect`, `failBeforeCommit`, `failAfterCommit`, and `crashAfterCommit`.
+`delayMs` is virtual clock time, not wall-clock latency, and is added after
+the normal 1 ms RPC clock tick; it can be combined with another action.
 `failBeforeCommit` returns `ABORTED` before mutation, while `failAfterCommit`
 applies a successful commit and then returns `UNAVAILABLE`. `disconnect` closes
-the client connection without a gRPC status.
+the client connection without a gRPC status. `crashAfterCommit` applies the
+commit and terminates the worker before its outcome journal frame or response
+reaches the router; automatic branch recovery must therefore discard that
+ambiguous in-flight commit. Like the other commit-boundary actions it must
+target `Commit`.

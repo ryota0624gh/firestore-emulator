@@ -41,6 +41,8 @@ pub fn[T : @moonbitlang/protobuf.Read] decode_control_message(Bytes) -> T raise
 
 pub fn decode_operation_log(Bytes) -> OperationLog raise
 
+pub fn decode_operation_log_entry(Bytes) -> OperationLogEntry raise
+
 pub let delete_branch_path : String
 
 pub let delete_document_path : String
@@ -58,6 +60,8 @@ pub fn double_value(Double) -> @v1.Value
 pub fn[T : @moonbitlang/protobuf.Write] encode_control_message(T) -> Bytes raise
 
 pub fn encode_operation_log(OperationLog) -> Bytes
+
+pub fn encode_operation_log_entry(OperationLogEntry) -> Bytes
 
 pub async fn execute_simulation_rpc_async(DocumentStore, String, String, Bytes) -> OperationLogEntry
 
@@ -167,6 +171,8 @@ pub let set_production_profile_path : String
 
 pub let set_strict_mode_path : String
 
+pub fn should_record_operation(String) -> Bool
+
 pub fn simulation_initial_clock_millis() -> Int64
 
 pub fn simulation_seed_for_branch(String) -> Int64
@@ -184,6 +190,8 @@ pub async fn write_official_seed_export(Array[@v1.Document], String, Int64) -> I
 pub let write_stream_path : String
 
 // Errors
+pub suberror FaultCrashAfterCommit
+
 pub suberror FaultDisconnect
 
 // Types and methods
@@ -335,6 +343,7 @@ pub(all) enum FaultAction {
   Disconnect
   FailBeforeCommit
   FailAfterCommit
+  CrashAfterCommit
 }
 
 #derive(Eq, @debug.Debug)

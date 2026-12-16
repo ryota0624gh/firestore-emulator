@@ -513,15 +513,32 @@ pub fn encode_operation_log(log : OperationLog) -> Bytes {
   sim_write_len_bytes(buf, log.baseline_snapshot)
   buf.write_int_be(log.entries.length())
   for entry in log.entries {
-    sim_write_len_string(buf, entry.path)
-    sim_write_len_bytes(buf, entry.payload)
-    buf.write_int_be(entry.status)
-    sim_write_len_string(buf, entry.message)
-    buf.write_int_be(entry.responses.length())
-    for response in entry.responses {
-      sim_write_len_bytes(buf, response)
-    }
+    write_operation_log_entry(buf, entry)
   }
+  buf.to_bytes()
+}
+
+///|
+fn write_operation_log_entry(
+  buf : @buffer.Buffer,
+  entry : OperationLogEntry,
+) -> Unit {
+  sim_write_len_string(buf, entry.path)
+  sim_write_len_bytes(buf, entry.payload)
+  buf.write_int_be(entry.status)
+  sim_write_len_string(buf, entry.message)
+  buf.write_int_be(entry.responses.length())
+  for response in entry.responses {
+    sim_write_len_bytes(buf, response)
+  }
+}
+
+///|
+/// Serialize one executed operation for router/worker IPC. The field layout is
+/// the entry layout used by FSELOG03, without the log-level baseline header.
+pub fn encode_operation_log_entry(entry : OperationLogEntry) -> Bytes {
+  let buf = @buffer.Buffer()
+  write_operation_log_entry(buf, entry)
   buf.to_bytes()
 }
 
@@ -735,6 +752,34 @@ fn decode_replay_baseline_state(
 }
 
 ///|
+fn read_operation_log_entry(
+  reader : OperationLogReader,
+) -> OperationLogEntry raise {
+  let path = reader.read_len_string()
+  let payload = reader.read_len_bytes()
+  let status = reader.read_int()
+  let message = reader.read_len_string()
+  let response_count = reader.read_int()
+  require_argument(response_count >= 0, "negative operation log response count")
+  let responses : Array[Bytes] = []
+  for _ in 0..<response_count {
+    responses.push(reader.read_len_bytes())
+  }
+  OperationLogEntry::{ path, payload, status, message, responses, }
+}
+
+///|
+pub fn decode_operation_log_entry(data : Bytes) -> OperationLogEntry raise {
+  let reader = OperationLogReader::{ data, offset: 0, }
+  let entry = read_operation_log_entry(reader)
+  require_argument(
+    reader.offset == data.length(),
+    "trailing bytes in operation log entry",
+  )
+  entry
+}
+
+///|
 pub fn decode_operation_log(data : Bytes) -> OperationLog raise {
   let reader = OperationLogReader::{ data, offset: 0, }
   let magic = reader.read_exact(8)
@@ -765,26 +810,7 @@ pub fn decode_operation_log(data : Bytes) -> OperationLog raise {
   require_argument(entry_count >= 0, "negative operation log entry count")
   let entries : Array[OperationLogEntry] = []
   for _ in 0..<entry_count {
-    let path = reader.read_len_string()
-    let payload = reader.read_len_bytes()
-    let status = reader.read_int()
-    let message = reader.read_len_string()
-    let response_count = reader.read_int()
-    require_argument(
-      response_count >= 0,
-      "negative operation log response count",
-    )
-    let responses : Array[Bytes] = []
-    for _ in 0..<response_count {
-      responses.push(reader.read_len_bytes())
-    }
-    entries.push(OperationLogEntry::{
-      path,
-      payload,
-      status,
-      message,
-      responses,
-    })
+    entries.push(read_operation_log_entry(reader))
   }
   require_argument(
     reader.offset == data.length(),
@@ -1056,7 +1082,7 @@ fn encode_clock_value(value : Int64) -> Bytes {
 }
 
 ///|
-fn should_record_operation(path : String) -> Bool {
+pub fn should_record_operation(path : String) -> Bool {
   (!branch_control_path(path) || index_control_path(path)) &&
   path != get_operation_log_path &&
   path != replay_operation_log_path &&
@@ -1309,6 +1335,7 @@ async fn execute_simulation_payload(
     store.cleanup_strict_ttl_documents(branch, now)
   }
   let mut after_commit_message : String? = None
+  let mut crash_after_commit = false
   let branch_fault_rule_count = store.branch(branch).fault_rules.length()
   if (store.fault_rules.length() > 0 || branch_fault_rule_count > 0) &&
     path.has_prefix("/google.firestore.v1.Firestore/") {
@@ -1328,6 +1355,7 @@ async fn execute_simulation_payload(
             raise fault_before_commit_error(rule.message)
           FaultAction::FailAfterCommit =>
             after_commit_message = Some(rule.message)
+          FaultAction::CrashAfterCommit => crash_after_commit = true
           FaultAction::VirtualDelay => ()
         }
       }
@@ -1335,6 +1363,9 @@ async fn execute_simulation_payload(
     }
   }
   let responses = dispatch_document_rpc_async(store, branch, path, payload, now)
+  if crash_after_commit {
+    raise FaultCrashAfterCommit
+  }
   match after_commit_message {
     Some(message) => raise fault_after_commit_error(message)
     None => ()
@@ -1352,6 +1383,7 @@ async fn execute_simulation_rpc_unlocked(
   let mut status = 0
   let mut error_message = ""
   let responses = execute_simulation_payload(store, branch, path, payload) catch {
+    FaultCrashAfterCommit => raise FaultCrashAfterCommit
     FaultDisconnect => {
       status = fault_disconnect_status
       error_message = "injected connection disconnect"
@@ -1430,11 +1462,10 @@ pub async fn execute_simulation_rpc_async(
     for lock in locks {
       lock.acquire()
     }
-    let outcome = execute_simulation_rpc_unlocked(store, branch, path, payload)
-    for lock in locks {
+    defer (for lock in locks {
       lock.release()
-    }
-    return outcome
+    })
+    return execute_simulation_rpc_unlocked(store, branch, path, payload)
   }
   let lock = store.branch(branch).rpc_lock
   lock.acquire()

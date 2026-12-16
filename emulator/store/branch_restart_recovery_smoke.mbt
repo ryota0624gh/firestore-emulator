@@ -167,27 +167,6 @@ async fn branch_restart_recovery_get_with_retry(
 }
 
 ///|
-async fn branch_restart_recovery_wait_invalidated(
-  channel : @net.MuxChannel,
-  branch : String,
-  document_id : String,
-) -> Unit {
-  for _ in 0..<100 {
-    let (status, _, message) = branch_restart_recovery_get(
-      channel, branch, document_id,
-    )
-    if status == @moonrpc.Status::FailedPrecondition.code() &&
-      message.contains("worker restart") {
-      return
-    }
-    @async.sleep(30)
-  }
-  raise Failure::Failure(
-    "BRANCH-036 smoke: branch did not become explicitly invalidated after worker restart",
-  )
-}
-
-///|
 async fn branch_restart_recovery_reset_with_retry(
   channel : @net.MuxChannel,
   branch : String,
@@ -210,6 +189,59 @@ async fn branch_restart_recovery_reset_with_retry(
   }
   raise Failure::Failure(
     "BRANCH-036 smoke: ResetBranch did not succeed after worker restart",
+  )
+}
+
+///|
+async fn branch_restart_recovery_state(
+  channel : @net.MuxChannel,
+  branch : String,
+) -> Bytes {
+  let (status, messages, message) = branch_restart_recovery_rpc(
+    channel, branch, get_branch_state_path, b"",
+  )
+  branch_restart_recovery_expect(
+    status == 0,
+    "GetBranchState failed with status \{status}: \{message}",
+  )
+  branch_restart_recovery_expect(
+    messages.length() == 1,
+    "GetBranchState returned \{messages.length()} messages",
+  )
+  messages[0]
+}
+
+///|
+fn branch_restart_recovery_crash_rule() -> BranchFaultRule {
+  let rule : BranchFaultRule = Default::default()
+  rule.rpc = "Commit"
+  rule.first = 1
+  rule.action = "crashAfterCommit"
+  rule.message = "worker crashed after commit before the outcome reached the router"
+  rule
+}
+
+///|
+async fn branch_restart_recovery_expect_not_found_with_retry(
+  channel : @net.MuxChannel,
+  branch : String,
+  document_id : String,
+) -> Unit {
+  let mut last_status = 0
+  let mut last_message = ""
+  for _ in 0..<100 {
+    let (status, _, message) = branch_restart_recovery_get(
+      channel, branch, document_id,
+    )
+    if status == @moonrpc.Status::NotFound.code() {
+      return
+    }
+    last_status = status
+    last_message = message
+    @async.sleep(30)
+  }
+  raise Failure::Failure(
+    "BRANCH-036 smoke: crash-in-flight document returned status \{last_status}: \{last_message}",
   )
 }
 
@@ -454,6 +486,17 @@ pub async fn run_branch_restart_recovery_smoke(
         encode_control_message(restart_child_create),
       ),
     )
+    let crash_create = branch_control_lifecycle_create_request(
+      "branch-restart-recovery-crash-inflight", "main", 0L,
+    )
+    crash_create.fault_rules = [branch_restart_recovery_crash_rule()]
+    ignore(
+      branch_control_lifecycle_control_unary(
+        channel,
+        create_branch_path,
+        encode_control_message(crash_create),
+      ),
+    )
     let restart_update = branch_seed_freeze_smoke_score_update("shared", 77L)
     let (restart_update_status, _, restart_update_message) = branch_restart_recovery_rpc(
       channel,
@@ -471,6 +514,74 @@ pub async fn run_branch_restart_recovery_smoke(
       ) ==
       integer_value(77L),
       "explicit branch pre-restart write was not visible",
+    )
+    // Write-stream messages are journaled in normalized form. Replaying them
+    // must reproduce the same revisions and document state after restart.
+    listen_write_streams_write_stream_check(
+      channel,
+      "branch-restart-recovery-explicit-restart",
+      branch_seed_freeze_smoke_document_name("shared"),
+    )
+    let parent_update = branch_seed_freeze_smoke_score_update("shared", 55L)
+    let (parent_update_status, _, parent_update_message) = branch_restart_recovery_rpc(
+      channel,
+      "branch-restart-recovery-restart-parent",
+      update_document_path,
+      document_crud_smoke_encode(parent_update),
+    )
+    branch_restart_recovery_expect(
+      parent_update_status == 0,
+      "mutable parent pre-restart update failed with status \{parent_update_status}: \{parent_update_message}",
+    )
+
+    // crashAfterCommit commits inside the doomed worker but terminates it before
+    // the outcome journal frame reaches the router. The client therefore sees
+    // UNAVAILABLE and recovery must discard the ambiguous commit entirely.
+    let (crash_echo_status, crash_echo_body) = echo_debug(
+      channel, "branch-restart-recovery-crash-inflight", "before-crash",
+    )
+    branch_restart_recovery_expect(
+      crash_echo_status == 0,
+      "crash branch echo failed with status \{crash_echo_status}",
+    )
+    let crash_worker_text = field_value(crash_echo_body, "worker").unwrap_or("")
+    let crash_worker_id = @string.parse_int(crash_worker_text) catch {
+      _ =>
+        raise Failure::Failure(
+          "BRANCH-036 smoke: crash branch worker was not numeric: \{crash_worker_text}",
+        )
+    }
+    let crash_old_pid = read_worker_pid(socket_dir, crash_worker_id)
+    let crash_commit = branch_restart_recovery_commit_document_write(
+      "crashed-doc", 123L, b"",
+    )
+    let (crash_status, _, crash_message) = branch_restart_recovery_rpc(
+      channel,
+      "branch-restart-recovery-crash-inflight",
+      commit_path,
+      document_crud_smoke_encode(crash_commit),
+    )
+    branch_restart_recovery_expect(
+      crash_status == @moonrpc.Status::Unavailable.code(),
+      "crashAfterCommit Commit returned status \{crash_status}: \{crash_message}",
+    )
+    wait_worker_restart(socket_dir, crash_worker_id, crash_old_pid)
+    branch_restart_recovery_expect_not_found_with_retry(
+      channel, "branch-restart-recovery-crash-inflight", "crashed-doc",
+    )
+
+    let missing_payload = document_crud_smoke_encode(
+      fault_injection_get_request("missing", "doc"),
+    )
+    let (pre_restart_fault_status, _, pre_restart_fault_message) = branch_restart_recovery_rpc(
+      channel, "branch-restart-recovery-explicit-restart", get_document_path, missing_payload,
+    )
+    branch_restart_recovery_expect(
+      pre_restart_fault_status == @moonrpc.Status::Unavailable.code(),
+      "pre-restart branch fault rule returned status \{pre_restart_fault_status}: \{pre_restart_fault_message}",
+    )
+    let pre_restart_state = branch_restart_recovery_state(
+      channel, "branch-restart-recovery-explicit-restart",
     )
     let (pre_echo_status, pre_echo_body) = echo_debug(
       channel, "branch-restart-recovery-explicit-restart", "before-restart",
@@ -514,20 +625,37 @@ pub async fn run_branch_restart_recovery_smoke(
       "worker restart changed virtual-clock-derived seed timestamps",
     )
 
-    branch_restart_recovery_wait_invalidated(
-      channel, "branch-restart-recovery-explicit-restart", "shared",
+    let recovered_restart_state = branch_restart_recovery_state(
+      channel, "branch-restart-recovery-explicit-restart",
     )
-    let invalid_update = branch_seed_freeze_smoke_score_update("shared", 88L)
-    let (invalid_write_status, _, invalid_write_message) = branch_restart_recovery_rpc(
+    branch_restart_recovery_expect(
+      recovered_restart_state == pre_restart_state,
+      "worker restart did not restore the exact branch state fingerprint",
+    )
+    let (recovered_fault_status, _, recovered_fault_message) = branch_restart_recovery_rpc(
+      channel, "branch-restart-recovery-explicit-restart", get_document_path, missing_payload,
+    )
+    branch_restart_recovery_expect(
+      recovered_fault_status == @moonrpc.Status::NotFound.code(),
+      "worker restart did not restore branch fault-rule hit state: status \{recovered_fault_status}: \{recovered_fault_message}",
+    )
+    let recovered_update = branch_seed_freeze_smoke_score_update("shared", 88L)
+    let (recovered_write_status, _, recovered_write_message) = branch_restart_recovery_rpc(
       channel,
       "branch-restart-recovery-explicit-restart",
       update_document_path,
-      document_crud_smoke_encode(invalid_update),
+      document_crud_smoke_encode(recovered_update),
     )
     branch_restart_recovery_expect(
-      invalid_write_status == @moonrpc.Status::FailedPrecondition.code() &&
-      invalid_write_message.contains("worker restart"),
-      "invalidated explicit branch write returned status \{invalid_write_status}: \{invalid_write_message}",
+      recovered_write_status == 0,
+      "automatically recovered branch write returned status \{recovered_write_status}: \{recovered_write_message}",
+    )
+    branch_restart_recovery_expect(
+      branch_seed_freeze_smoke_get_score(
+        channel, "branch-restart-recovery-explicit-restart", "shared",
+      ) ==
+      integer_value(88L),
+      "post-recovery write was not visible",
     )
 
     let restart_listed = branch_control_lifecycle_list(channel)
@@ -536,7 +664,7 @@ pub async fn run_branch_restart_recovery_smoke(
     )
     branch_restart_recovery_expect(
       restart_info is Some(_),
-      "invalidated explicit branch missing from ListBranches",
+      "recovered explicit branch missing from ListBranches",
     )
     match restart_info {
       Some(info) => {
@@ -569,33 +697,24 @@ pub async fn run_branch_restart_recovery_smoke(
     )
     branch_restart_recovery_expect(
       duplicate_status == @moonrpc.Status::AlreadyExists.code(),
-      "recreating an invalidated branch without delete returned status \{duplicate_status}: \{duplicate_message}",
+      "recreating an existing recovered branch without delete returned status \{duplicate_status}: \{duplicate_message}",
     )
 
-    let (child_reset_status, _, child_reset_message) = branch_control_lifecycle_control_rpc(
-      channel,
-      reset_branch_path,
-      encode_control_message(
-        branch_control_lifecycle_key("branch-restart-recovery-restart-child"),
+    ignore(
+      branch_control_lifecycle_control_unary(
+        channel,
+        reset_branch_path,
+        encode_control_message(
+          branch_control_lifecycle_key("branch-restart-recovery-restart-child"),
+        ),
       ),
-    )
-    branch_restart_recovery_expect(
-      child_reset_status == @moonrpc.Status::FailedPrecondition.code() &&
-      child_reset_message.contains("parent branch state was invalidated"),
-      "resetting a child before its invalidated parent returned status \{child_reset_status}: \{child_reset_message}",
-    )
-    branch_restart_recovery_reset_with_retry(
-      channel, "branch-restart-recovery-restart-parent",
-    )
-    branch_restart_recovery_reset_with_retry(
-      channel, "branch-restart-recovery-restart-child",
     )
     branch_restart_recovery_expect(
       branch_seed_freeze_smoke_get_score(
         channel, "branch-restart-recovery-restart-child", "shared",
       ) ==
-      integer_value(7L),
-      "child reset after parent recovery did not restore the main baseline",
+      integer_value(55L),
+      "child reset did not use the automatically recovered mutable parent state",
     )
 
     branch_restart_recovery_reset_with_retry(
@@ -607,9 +726,6 @@ pub async fn run_branch_restart_recovery_smoke(
       ) ==
       integer_value(7L),
       "reset after worker restart did not restore the main baseline",
-    )
-    let missing_payload = document_crud_smoke_encode(
-      fault_injection_get_request("missing", "doc"),
     )
     let (restart_fault_status, _, restart_fault_message) = branch_restart_recovery_rpc(
       channel, "branch-restart-recovery-explicit-restart", get_document_path, missing_payload,
@@ -635,6 +751,22 @@ pub async fn run_branch_restart_recovery_smoke(
       ) ==
       integer_value(99L),
       "post-reset write was not visible",
+    )
+    let explicit_worker_id = @string.parse_int(explicit_worker_before) catch {
+      _ =>
+        raise Failure::Failure(
+          "BRANCH-036 smoke: explicit branch worker was not numeric: \{explicit_worker_before}",
+        )
+    }
+    let reset_restart_old_pid = read_worker_pid(socket_dir, explicit_worker_id)
+    @ipc.kill_pid(reset_restart_old_pid)
+    wait_worker_restart(socket_dir, explicit_worker_id, reset_restart_old_pid)
+    branch_restart_recovery_expect(
+      branch_seed_freeze_smoke_get_score(
+        channel, "branch-restart-recovery-explicit-restart", "shared",
+      ) ==
+      integer_value(99L),
+      "restart after reset replayed operations from before the explicit reset",
     )
     let (post_echo_status, post_echo_body) = echo_debug(
       channel, "branch-restart-recovery-explicit-restart", "after-reset",
@@ -666,7 +798,7 @@ pub async fn run_branch_restart_recovery_smoke(
         "branch-restart-recovery-explicit-delete",
       )
       is None,
-      "invalidated branch was not removed by DeleteBranch",
+      "recovered branch was not removed by DeleteBranch",
     )
     ignore(
       branch_control_lifecycle_control_unary(
@@ -698,6 +830,194 @@ pub async fn run_branch_restart_recovery_smoke(
       ) ==
       integer_value(7L),
       "new explicit branch was not usable after worker restart",
+    )
+
+    // Lifecycle conflict semantics are serialized at the router. Reset and
+    // Delete may linearize in either order, but Delete wins the final registry
+    // state; racing duplicate creates produce exactly one success.
+    let race_create = branch_control_lifecycle_create_request(
+      "branch-restart-recovery-control-race", "main", 0L,
+    )
+    ignore(
+      branch_control_lifecycle_control_unary(
+        channel,
+        create_branch_path,
+        encode_control_message(race_create),
+      ),
+    )
+    let reset_statuses : Array[Int32] = []
+    let delete_statuses : Array[Int32] = []
+    @async.with_task_group(race_group => {
+      let reset_lane = race_group.spawn(() => {
+        let (status, _, _) = branch_control_lifecycle_control_rpc(
+          channel,
+          reset_branch_path,
+          encode_control_message(
+            branch_control_lifecycle_key("branch-restart-recovery-control-race"),
+          ),
+        )
+        reset_statuses.push(status)
+      })
+      let delete_lane = race_group.spawn(() => {
+        let (status, _, _) = branch_control_lifecycle_control_rpc(
+          channel,
+          delete_branch_path,
+          encode_control_message(
+            branch_control_lifecycle_key("branch-restart-recovery-control-race"),
+          ),
+        )
+        delete_statuses.push(status)
+      })
+      reset_lane.wait()
+      delete_lane.wait()
+    })
+    branch_restart_recovery_expect(
+      reset_statuses.length() == 1 && delete_statuses.length() == 1,
+      "reset/delete race did not complete both control operations",
+    )
+    branch_restart_recovery_expect(
+      delete_statuses[0] == 0,
+      "reset/delete race DeleteBranch returned status \{delete_statuses[0]}",
+    )
+    branch_restart_recovery_expect(
+      reset_statuses[0] == 0 ||
+      reset_statuses[0] == @moonrpc.Status::NotFound.code(),
+      "reset/delete race ResetBranch returned status \{reset_statuses[0]}",
+    )
+    branch_restart_recovery_expect(
+      branch_control_lifecycle_find(
+        branch_control_lifecycle_list(channel),
+        "branch-restart-recovery-control-race",
+      )
+      is None,
+      "reset/delete race left the deleted branch registered",
+    )
+
+    let create_statuses : Array[Int32] = []
+    @async.with_task_group(create_race_group => {
+      let create_lane_a = create_race_group.spawn(() => {
+        let (status, _, _) = branch_control_lifecycle_control_rpc(
+          channel,
+          create_branch_path,
+          encode_control_message(race_create),
+        )
+        create_statuses.push(status)
+      })
+      let create_lane_b = create_race_group.spawn(() => {
+        let (status, _, _) = branch_control_lifecycle_control_rpc(
+          channel,
+          create_branch_path,
+          encode_control_message(race_create),
+        )
+        create_statuses.push(status)
+      })
+      create_lane_a.wait()
+      create_lane_b.wait()
+    })
+    let mut create_successes = 0
+    let mut create_already_exists = 0
+    for status in create_statuses {
+      if status == 0 {
+        create_successes += 1
+      } else if status == @moonrpc.Status::AlreadyExists.code() {
+        create_already_exists += 1
+      }
+    }
+    branch_restart_recovery_expect(
+      create_statuses.length() == 2 &&
+      create_successes == 1 &&
+      create_already_exists == 1,
+      "duplicate CreateBranch race did not return exactly one success and one AlreadyExists",
+    )
+    branch_restart_recovery_expect(
+      branch_seed_freeze_smoke_get_score(
+        channel, "branch-restart-recovery-control-race", "shared",
+      ) ==
+      integer_value(7L),
+      "branch created by the racing CreateBranch winner was not usable",
+    )
+
+    // A write racing ResetBranch linearizes either before the reset (and is
+    // discarded with the old journal) or after it (and is retained in the new
+    // journal). Restart replay must reproduce whichever linearization won.
+    let write_reset_create = branch_control_lifecycle_create_request(
+      "branch-restart-recovery-write-reset-race", "main", 0L,
+    )
+    ignore(
+      branch_control_lifecycle_control_unary(
+        channel,
+        create_branch_path,
+        encode_control_message(write_reset_create),
+      ),
+    )
+    let race_update = branch_seed_freeze_smoke_score_update("shared", 66L)
+    let write_statuses : Array[Int32] = []
+    let write_reset_statuses : Array[Int32] = []
+    @async.with_task_group(write_reset_group => {
+      let write_lane = write_reset_group.spawn(() => {
+        let (status, _, _) = branch_restart_recovery_rpc(
+          channel,
+          "branch-restart-recovery-write-reset-race",
+          update_document_path,
+          document_crud_smoke_encode(race_update),
+        )
+        write_statuses.push(status)
+      })
+      let reset_lane = write_reset_group.spawn(() => {
+        let (status, _, _) = branch_control_lifecycle_control_rpc(
+          channel,
+          reset_branch_path,
+          encode_control_message(
+            branch_control_lifecycle_key(
+              "branch-restart-recovery-write-reset-race",
+            ),
+          ),
+        )
+        write_reset_statuses.push(status)
+      })
+      write_lane.wait()
+      reset_lane.wait()
+    })
+    branch_restart_recovery_expect(
+      write_statuses.length() == 1 && write_statuses[0] == 0,
+      "write racing ResetBranch did not complete successfully",
+    )
+    branch_restart_recovery_expect(
+      write_reset_statuses.length() == 1 && write_reset_statuses[0] == 0,
+      "ResetBranch racing a write did not complete successfully",
+    )
+    let write_reset_score = branch_seed_freeze_smoke_get_score(
+      channel, "branch-restart-recovery-write-reset-race", "shared",
+    )
+    branch_restart_recovery_expect(
+      write_reset_score == integer_value(7L) ||
+      write_reset_score == integer_value(66L),
+      "write/reset race produced a state outside the two legal linearizations",
+    )
+    let (write_reset_echo_status, write_reset_echo_body) = echo_debug(
+      channel, "branch-restart-recovery-write-reset-race", "before-write-reset-restart",
+    )
+    branch_restart_recovery_expect(
+      write_reset_echo_status == 0,
+      "write/reset race echo failed with status \{write_reset_echo_status}",
+    )
+    let write_reset_worker = @string.parse_int(
+      field_value(write_reset_echo_body, "worker").unwrap_or(""),
+    ) catch {
+      _ =>
+        raise Failure::Failure(
+          "BRANCH-036 smoke: write/reset race worker was not numeric",
+        )
+    }
+    let write_reset_old_pid = read_worker_pid(socket_dir, write_reset_worker)
+    @ipc.kill_pid(write_reset_old_pid)
+    wait_worker_restart(socket_dir, write_reset_worker, write_reset_old_pid)
+    branch_restart_recovery_expect(
+      branch_seed_freeze_smoke_get_score(
+        channel, "branch-restart-recovery-write-reset-race", "shared",
+      ) ==
+      write_reset_score,
+      "restart replay did not preserve the write/reset race linearization",
     )
     branch_restart_recovery_expect_replicas_consistent(socket_dir)
 
