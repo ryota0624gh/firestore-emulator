@@ -18,7 +18,9 @@ if [ ! -x "$smoke_binary" ]; then
   exit 1
 fi
 
-work_dir=$(mktemp -d "${TMPDIR:-/tmp}/firestore-emulator-release-smoke.XXXXXX")
+# Unix socket paths are short on some platforms (104 bytes on macOS), so do not
+# use TMPDIR: GitHub's macOS runners set it to a long per-user path.
+work_dir=$(mktemp -d "/tmp/firestore-emulator-release-smoke.XXXXXX")
 socket_dir="$work_dir/sockets"
 mkdir -p "$socket_dir"
 router_pid=""
