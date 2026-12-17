@@ -32,6 +32,7 @@ pub(all) enum IpcFrame {
   Cancel
   ResponseMessage(Bytes)
   ResponseOperation(Bytes)
+  ResponseDeliveryCheckpoint(Bytes)
   ResponseEnd(status~ : Int32, message~ : String)
 }
 

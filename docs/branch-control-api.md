@@ -113,13 +113,17 @@ replays the shadow journal. Successful-response operations, deterministic
 virtual-clock state, seeded randomness, fault-rule counters, delivery
 subscription input, and mutable-parent baseline snapshots are therefore
 restored automatically. Delivery subscriptions are journaled deterministic
-input rather than a separate router registry. Recovery resets volatile delivery
-queues/attempts, suppresses side effects for historical entries, and reinstalls
-subscriptions so later mutations continue delivery without re-pushing historical
-events whose pre-crash delivery outcome is unknown. The stateless debug echo
-path remains available without waiting for replay.
-Shadow journals are router-memory state; router-process restart recovery is
-still the seed export/import plus explicit operation replay flow.
+input rather than a separate router registry. Recovery suppresses delivery side
+effects while replaying historical entries, reconstructs the deterministic
+enqueue sequence, and then merges the router's newest post-RPC delivery
+checkpoint. Checkpointed acked and dead-lettered messages are not pushed again;
+pending messages keep their virtual backoff due times, attempt counts, and
+history. Crash-boundary journal entries missing from that checkpoint remain
+pending so they are delivered at least once. The stateless debug echo path
+remains available without waiting for replay.
+Shadow journals and delivery checkpoints are router-memory state;
+router-process restart recovery is still the seed export/import plus explicit
+operation replay flow.
 
 Control operations keep the following meanings after a worker restart.
 Router-owned control operations are serialized with each other and with

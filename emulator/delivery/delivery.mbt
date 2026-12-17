@@ -957,3 +957,179 @@ pub fn encode_delivery_state_json(state : DeliveryState) -> String {
   root["deliveredPayloads"] = @json.Json::array(delivered_values)
   @json.Json::object(root).stringify(indent=2) + "\n"
 }
+
+///|
+fn delivery_json_array(
+  obj : Map[String, @json.Json],
+  key : String,
+) -> Array[@json.Json] raise {
+  match obj.get(key) {
+    None => []
+    Some(Null) => []
+    Some(Array(values)) => values
+    Some(_) => raise delivery_config_error(key + " must be an array")
+  }
+}
+
+///|
+fn delivery_json_bool(
+  obj : Map[String, @json.Json],
+  key : String,
+  default_value : Bool,
+) -> Bool raise {
+  match obj.get(key) {
+    None => default_value
+    Some(Null) => default_value
+    Some(True) => true
+    Some(False) => false
+    Some(_) => raise delivery_config_error(key + " must be a boolean")
+  }
+}
+
+///|
+fn delivery_status_from_name(name : String) -> DeliveryMessageStatus raise {
+  match name {
+    "pending" => DeliveryMessageStatus::Pending
+    "inFlight" => DeliveryMessageStatus::InFlight
+    "acked" => DeliveryMessageStatus::Acked
+    "deadLettered" => DeliveryMessageStatus::DeadLettered
+    _ => raise delivery_config_error("unknown delivery message status: " + name)
+  }
+}
+
+///|
+fn decode_delivery_message_json(value : @json.Json) -> DeliveryMessage raise {
+  let obj = delivery_json_object(value, "delivery message")
+  let id = delivery_json_string(obj, "id", "")
+  if id == "" {
+    raise delivery_config_error("delivery message id is required")
+  }
+  DeliveryMessage::{
+    id,
+    subscription_id: delivery_json_string(obj, "subscriptionId", ""),
+    event_type: delivery_json_string(obj, "eventType", ""),
+    ordering_key: delivery_json_string(obj, "orderingKey", ""),
+    document_name: delivery_json_string(obj, "document", ""),
+    payload: delivery_json_string(obj, "payload", ""),
+    enqueue_time_millis: delivery_json_int64(obj, "enqueueTimeMs", 0L),
+    due_time_millis: delivery_json_int64(obj, "dueTimeMs", 0L),
+    ack_deadline_time_millis: delivery_json_int64(obj, "ackDeadlineTimeMs", 0L),
+    attempt_count: delivery_json_int32(obj, "attemptCount", 0),
+    status: delivery_status_from_name(
+      delivery_json_string(obj, "status", "pending"),
+    ),
+    duplicate_sent: delivery_json_bool(obj, "duplicateSent", false),
+  }
+}
+
+///|
+fn decode_delivery_attempt_json(value : @json.Json) -> DeliveryAttempt raise {
+  let obj = delivery_json_object(value, "delivery attempt")
+  DeliveryAttempt::{
+    message_id: delivery_json_string(obj, "messageId", ""),
+    subscription_id: delivery_json_string(obj, "subscriptionId", ""),
+    ordering_key: delivery_json_string(obj, "orderingKey", ""),
+    attempt: delivery_json_int32(obj, "attempt", 0),
+    scheduled_at_millis: delivery_json_int64(obj, "scheduledAtMs", 0L),
+    outcome: delivery_json_string(obj, "outcome", ""),
+    duplicate: delivery_json_bool(obj, "duplicate", false),
+  }
+}
+
+///|
+/// Decode the JSON checkpoint emitted by `encode_delivery_state_json`. The
+/// checkpoint is router-local recovery state, not part of the portable
+/// operation-log format.
+pub fn decode_delivery_state_json(text : String) -> DeliveryState raise {
+  let json = @json.parse(text) catch {
+    error =>
+      raise delivery_config_error("checkpoint JSON parse failed: \{error}")
+  }
+  let obj = delivery_json_object(json, "delivery checkpoint")
+  let branch = delivery_json_string(obj, "branch", "")
+  if branch == "" {
+    raise delivery_config_error("checkpoint branch is required")
+  }
+  let state = DeliveryState::new(branch, 1L)
+  state.next_sequence = delivery_json_int64(obj, "nextSequence", 1L)
+  state.rng_state = delivery_json_int64(obj, "rngState", state.rng_state)
+  for value in delivery_json_array(obj, "subscriptions") {
+    let subscription = parse_delivery_subscription(value.stringify())
+    state.subscriptions[subscription.id] = subscription
+  }
+  for value in delivery_json_array(obj, "messages") {
+    state.messages.push(decode_delivery_message_json(value))
+  }
+  for value in delivery_json_array(obj, "attempts") {
+    state.attempts.push(decode_delivery_attempt_json(value))
+  }
+  for value in delivery_json_array(obj, "deadLetters") {
+    state.dead_letters.push(decode_delivery_message_json(value))
+  }
+  for value in delivery_json_array(obj, "deliveredPayloads") {
+    match value {
+      String(payload) => state.delivered_payloads.push(payload)
+      _ => raise delivery_config_error("deliveredPayloads must contain strings")
+    }
+  }
+  state
+}
+
+///|
+/// Merge a router-held checkpoint into the delivery queue reconstructed from
+/// journaled inputs during automatic recovery. The checkpoint is authoritative
+/// for messages and attempts whose outcome reached the router. Messages present
+/// only in the reconstructed queue are crash-boundary/live-tail operations and
+/// remain pending so they are delivered after recovery. Journaled subscription
+/// inputs are overlaid because the operation journal is the control-plane
+/// authority.
+pub fn merge_delivery_recovery_checkpoint(
+  state : DeliveryState,
+  checkpoint : DeliveryState,
+) -> Unit {
+  let checkpoint_message_ids : Map[String, Bool] = Map([])
+  for message in checkpoint.messages {
+    checkpoint_message_ids[message.id] = true
+  }
+  let missing_messages : Array[DeliveryMessage] = []
+  for message in state.messages {
+    if checkpoint_message_ids.get(message.id) is None {
+      missing_messages.push(message)
+    }
+  }
+  let replayed_subscriptions : Map[String, DeliverySubscription] = Map([])
+  for key, subscription in state.subscriptions {
+    replayed_subscriptions[key] = subscription
+  }
+  let merged_subscriptions : Map[String, DeliverySubscription] = Map([])
+  for key, subscription in checkpoint.subscriptions {
+    merged_subscriptions[key] = subscription
+  }
+  for key, subscription in replayed_subscriptions {
+    merged_subscriptions[key] = subscription
+  }
+  state.subscriptions = merged_subscriptions
+  state.messages.clear()
+  for message in checkpoint.messages {
+    state.messages.push(message)
+  }
+  for message in missing_messages {
+    state.messages.push(message)
+  }
+  state.attempts.clear()
+  for attempt in checkpoint.attempts {
+    state.attempts.push(attempt)
+  }
+  state.dead_letters.clear()
+  for message in checkpoint.dead_letters {
+    state.dead_letters.push(message)
+  }
+  state.delivered_payloads.clear()
+  for payload in checkpoint.delivered_payloads {
+    state.delivered_payloads.push(payload)
+  }
+  if state.next_sequence < checkpoint.next_sequence {
+    state.next_sequence = checkpoint.next_sequence
+  }
+  state.rng_state = checkpoint.rng_state
+}

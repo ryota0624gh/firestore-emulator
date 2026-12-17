@@ -8,6 +8,7 @@ import {
   "ryota0624gh/firestore-emulator/emulator/seed",
   "ryota0624gh/firestore-emulator/emulator/simulation_state",
   "ryota0624gh/firestore-emulator/emulator/simulation",
+  "ryota0624gh/firestore-emulator/emulator/delivery",
   "ryota0624gh/firestore-emulator/emulator/branch",
   "ryota0624gh/firestore-emulator/emulator/ipc",
   "ryota0624gh/firestore-emulator/emulator/launch",

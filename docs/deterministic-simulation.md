@@ -85,14 +85,19 @@ Because `ConfigureDelivery` is journal input, portable replay also reconstructs
 subscriptions plus delivery queues, attempt history, deterministic `record://`
 results, and dead letters produced by journaled operations, without manually
 configuring subscriptions again.
-Automatic worker-restart recovery deliberately differs: it suppresses delivery
-side effects for already journaled historical operations, reinstalls the
-journaled subscriptions, and continues delivery for post-recovery mutations.
-That recovery rule prevents duplicate external HTTP pushes when the pre-crash
-delivery outcome is unknown, at the cost of not reconstructing volatile
-in-flight queue/attempt state; exact recovery of that volatile state is
-follow-up issue #111. Mutable-main recovery applies the same journal on every
-replica, but only the primary worker installs delivery subscriptions.
+Automatic worker-restart recovery deliberately differs. It suppresses delivery
+side effects while replaying journaled operations, reconstructs only the
+deterministic subscription/enqueue inputs, and then merges the router's newest
+post-RPC delivery checkpoint. That checkpoint restores queue positions, retry
+backoff deadlines, attempt history, dead letters, duplicate flags, and delivery
+randomness without re-executing checkpointed external HTTP pushes. Journal
+entries missing from the checkpoint are crash-boundary/live-tail operations and
+remain pending for at-least-once delivery. The checkpoint is router-local
+recovery state, unlike portable `FSELOG03` replay, and does not survive a router
+restart. Mutable-main recovery applies the same journal on every replica, but
+only the primary worker installs delivery subscriptions and restores the
+checkpoint. The detailed semantics are documented in
+[Eventarc delivery](eventarc-delivery.md).
 State fingerprints canonicalize document map ordering recursively, so seed
 export/import does not make fingerprints depend on protobuf map insertion
 order. Mutable-parent logs carry the worker-state snapshot needed for replay.
