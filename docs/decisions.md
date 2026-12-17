@@ -50,12 +50,15 @@
   GitHub Actions artifacts so manual runs can be inspected before tagging,
   but Actions artifacts are a short-lived validation/debug channel rather
   than the supported distribution mechanism.
-- Release archive names use `firestore-emulator-vX.Y.Z-<target>.tar.gz` and
-  the checksum manifest is `SHA256SUMS`. Each archive extracts to a directory
-  of the same base name containing the executable as `firestore-emulator`,
-  plus `LICENSE` and `README.md`. The quickstart depends on that stable
-  layout, so release automation must preserve it unless the quickstart is
-  updated in the same change.
+- Release archive names use `firestore-emulator-X.Y.Z-<target>.tar.gz` and
+  the checksum manifest is `SHA256SUMS`. The archive version omits the
+  leading `v` used by Git tags, matching both `moon.mod` and the published
+  `v0.1.0` assets. Release automation may receive the Git tag as input, but
+  normalizes it by stripping that leading `v` before naming artifacts. Each
+  archive extracts to a directory of the same base name containing the
+  executable as `firestore-emulator`, plus `LICENSE` and `README.md`. The
+  quickstart depends on that stable layout, so release automation must
+  preserve it unless the quickstart is updated in the same change.
 - Initial release targets are `linux-x86_64` and `linux-arm64`. macOS is not
   a release target; Windows is not a release target because router/worker IPC
   currently uses Unix domain sockets. musl and additional platforms are out

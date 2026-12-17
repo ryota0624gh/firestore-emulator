@@ -3,13 +3,14 @@
 Firestore emulator with database branches and deterministic failure simulation,
 implemented in MoonBit.
 
-Status: working implementation, pre-release. The emulator implements document
-CRUD, preconditions, transforms, BatchGet, ListDocuments, Commit, optimistic
-read-write/read-only transactions, StructuredQuery RunQuery, Listen/Write
-streams, database branch control, deterministic simulation, fault injection,
-production-strict validation, seed import/export, and Eventarc-style HTTP push
-delivery with retry simulation. Aggregation queries are not implemented.
-RunQuery responses are currently fully buffered before streaming.
+Status: working implementation, initial public release v0.1.0. The emulator
+implements document CRUD, preconditions, transforms, BatchGet, ListDocuments,
+Commit, optimistic read-write/read-only transactions, StructuredQuery RunQuery,
+Listen/Write streams, database branch control, deterministic simulation,
+fault injection, production-strict validation, seed import/export, and
+Eventarc-style HTTP push delivery with retry simulation. Aggregation queries
+are not implemented. RunQuery responses are currently fully buffered before
+streaming.
 
 ## Concept
 

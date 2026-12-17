@@ -11,13 +11,13 @@ of scope.
 ## 1. Get the binary
 
 Release archives are the intended GitHub Releases distribution for
-`linux-x86_64` and `linux-arm64`. Once the first release is published, the
-Linux x86_64 download is:
+`linux-x86_64` and `linux-arm64`. The first public release, `v0.1.0`, is
+published; the Linux x86_64 download is:
 
 ```sh
 version=0.1.0
 platform=linux-x86_64
-asset="firestore-emulator-v${version}-${platform}"
+asset="firestore-emulator-${version}-${platform}"
 curl -fLO "https://github.com/ryota0624gh/firestore-emulator/releases/download/v${version}/${asset}.tar.gz"
 curl -fLO "https://github.com/ryota0624gh/firestore-emulator/releases/download/v${version}/SHA256SUMS"
 grep "  ${asset}.tar.gz\$" SHA256SUMS | sha256sum -c -
@@ -27,7 +27,7 @@ cd "$asset"
 
 The archive contains the executable as `./firestore-emulator`.
 
-Until the first release asset is available, the same executable can be produced
+For development or unreleased changes, the same executable can be produced
 from a source checkout:
 
 ```sh
