@@ -75,13 +75,31 @@ extern "C" fn unlink_path_ffi(
 extern "C" fn monotonic_now_ns() -> Int64 = "router_worker_now_ns"
 
 ///|
-let eagain : Int32 = 11
+#cfg(target="native")
+extern "C" fn errno_eagain_ffi() -> Int32 = "router_worker_errno_eagain"
 
 ///|
-let eintr : Int32 = 4
+#cfg(target="native")
+extern "C" fn errno_eintr_ffi() -> Int32 = "router_worker_errno_eintr"
 
 ///|
-let einprogress : Int32 = 115
+#cfg(target="native")
+extern "C" fn errno_einprogress_ffi() -> Int32 = "router_worker_errno_einprogress"
+
+///|
+fn errno_eagain() -> Int32 {
+  errno_eagain_ffi()
+}
+
+///|
+fn errno_eintr() -> Int32 {
+  errno_eintr_ffi()
+}
+
+///|
+fn errno_einprogress() -> Int32 {
+  errno_einprogress_ffi()
+}
 
 ///|
 pub fn now_ns() -> Int64 {
@@ -142,7 +160,7 @@ pub async fn UnixConn::read_some(
       return Some(buf.unsafe_reinterpret_as_bytes()[:n.to_int()].to_owned())
     }
     let errno = -n
-    if errno != eagain && errno != eintr {
+    if errno != errno_eagain() && errno != errno_eintr() {
       raise io_error("UnixConn::read()", n)
     }
     spins += 1
@@ -165,7 +183,7 @@ pub async fn UnixConn::write_once(
       return n
     }
     let errno = -n
-    if errno != eagain && errno != eintr {
+    if errno != errno_eagain() && errno != errno_eintr() {
       raise io_error("UnixConn::write()", n)
     }
     spins += 1
@@ -210,7 +228,9 @@ pub async fn UnixConn::connect(path : String) -> UnixConn {
   let first = unix_connect_ffi(fd, encoded)
   if first < 0 {
     let errno = -first
-    if errno != einprogress && errno != eagain && errno != eintr {
+    if errno != errno_einprogress() &&
+      errno != errno_eagain() &&
+      errno != errno_eintr() {
       ignore(close_fd(fd))
       raise io_error(context, first)
     }
@@ -221,7 +241,7 @@ pub async fn UnixConn::connect(path : String) -> UnixConn {
         break
       }
       let ready_errno = -ready
-      if ready_errno != eagain && ready_errno != eintr {
+      if ready_errno != errno_eagain() && ready_errno != errno_eintr() {
         ignore(close_fd(fd))
         raise io_error(context, ready)
       }
@@ -272,7 +292,7 @@ pub async fn UnixListener::accept(self : UnixListener) -> UnixConn {
       return { fd: conn, }
     }
     let errno = -conn
-    if errno != eagain && errno != eintr {
+    if errno != errno_eagain() && errno != errno_eintr() {
       raise io_error("UnixListener::accept()", conn)
     }
     spins += 1
