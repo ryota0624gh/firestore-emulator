@@ -140,6 +140,19 @@ jobs:
             [ -f "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null || true
           done
 
+          # Delivery restart recovery needs mutable main, so run it against its
+          # own fresh router before the import/export checks.
+          mkdir -p "$dir/delivery-restart-recovery-socks"
+          "$exe" router --listen "127.0.0.1:$port" --workers 2 --socket-dir "$dir/delivery-restart-recovery-socks" >"$dir/delivery-restart-recovery-router.log" 2>&1 &
+          router_pid=$!
+          "$smoke_exe" delivery-restart-recovery-smoke "127.0.0.1:$port" "$dir/delivery-restart-recovery-socks"
+          kill "$router_pid" 2>/dev/null || true
+          wait "$router_pid" 2>/dev/null || true
+          router_pid=""
+          for pid_file in "$dir"/delivery-restart-recovery-socks/worker-*.pid; do
+            [ -f "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null || true
+          done
+
           # Seed from a JSON fixture, freeze main, export the official emulator
           # format, then seed a fresh router from that export.
           kill "$router_pid" 2>/dev/null || true

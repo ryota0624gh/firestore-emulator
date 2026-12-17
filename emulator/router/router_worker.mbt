@@ -229,6 +229,7 @@ fn replicate_main_rpc(branch : String, path : String) -> Bool {
   (
     path.has_prefix("/google.firestore.v1.Firestore/") ||
     path == advance_virtual_clock_path ||
+    path == configure_delivery_path ||
     path == create_index_path ||
     path == delete_index_path ||
     path == set_ttl_policy_path ||
@@ -314,6 +315,7 @@ async fn write_worker_unary(
   production_strict : Bool,
   pitr_enabled : Bool,
   payload : Bytes,
+  delivery_active~ : Bool = true,
 ) -> Unit {
   write_frame(
     conn,
@@ -325,6 +327,7 @@ async fn write_worker_unary(
         st.metadata,
         production_strict,
         pitr_enabled,
+        delivery_active~,
       ),
     ),
   )
@@ -353,6 +356,7 @@ async fn execute_replicated_main_rpc(
         server.production_strict,
         server.pitr_enabled,
         payload,
+        delivery_active=worker_id == st.worker_id,
       )
       conns.push(conn)
     }
@@ -400,6 +404,7 @@ async fn open_replicated_write_stream(
             st.metadata,
             server.production_strict,
             server.pitr_enabled,
+            delivery_active=worker_id == st.worker_id,
           ),
         ),
       )
@@ -556,7 +561,7 @@ async fn proxy_replicated_main_write_stream(
             }
             recovered_after_error = true
             try {
-              ensure_main_replicas(server)
+              ensure_main_replicas(server, recovery_live_tail=true)
               latest_main_journal_outcome(server)
             } catch {
               recovery_error => {
@@ -633,8 +638,22 @@ async fn try_worker_control_rpc(
   path : String,
   branch : String,
   payload : Bytes,
+  delivery_active~ : Bool = true,
+  recovery_replay~ : Bool = false,
+  recovery_live_tail~ : Bool = false,
 ) -> (Int32, Bytes, String)? {
-  Some(worker_control_rpc(server, worker_id, path, branch, payload)) catch {
+  Some(
+    worker_control_rpc(
+      server,
+      worker_id,
+      path,
+      branch,
+      payload,
+      delivery_active~,
+      recovery_replay~,
+      recovery_live_tail~,
+    ),
+  ) catch {
     _ => None
   }
 }
@@ -657,12 +676,23 @@ async fn replay_main_journal_on_worker(
   server : RouterServer,
   worker_id : Int32,
   payload : Bytes,
+  recovery_live_tail~ : Bool = false,
 ) -> Unit {
   let mut last_error = "worker is unavailable"
   for _ in 0..<150 {
     match
       try_worker_control_rpc(
-        server, worker_id, replay_main_baseline_path, "main", payload,
+        server,
+        worker_id,
+        replay_main_baseline_path,
+        "main",
+        payload,
+        delivery_active=match server.affinity.assignment("main") {
+          Some(primary_worker) => worker_id == primary_worker
+          None => true
+        },
+        recovery_replay=true,
+        recovery_live_tail~,
       ) {
       Some((0, _, _)) => return
       Some((_, _, message)) => last_error = message
@@ -763,16 +793,27 @@ async fn verify_main_replicas_locked(server : RouterServer) -> Unit {
 /// plus the router-owned journal, then verify canonical replication state.
 /// Replaying all replicas avoids deciding which replica is authoritative after
 /// a partial failure: the accepted journal is authoritative.
-async fn recover_main_replicas_locked(server : RouterServer) -> Unit {
+async fn recover_main_replicas_locked(
+  server : RouterServer,
+  recovery_live_tail~ : Bool = false,
+) -> Unit {
   let journal = encode_main_seed_journal(server)
   for worker_id in 0..<server.worker_paths.length() {
-    replay_main_journal_on_worker(server, worker_id, journal)
+    replay_main_journal_on_worker(
+      server,
+      worker_id,
+      journal,
+      recovery_live_tail~,
+    )
   }
   verify_main_replicas_locked(server)
 }
 
 ///|
-async fn ensure_main_replicas_locked(server : RouterServer) -> Unit {
+async fn ensure_main_replicas_locked(
+  server : RouterServer,
+  recovery_live_tail~ : Bool = false,
+) -> Unit {
   let consistent = try {
     verify_main_replicas_locked(server)
     true
@@ -780,15 +821,18 @@ async fn ensure_main_replicas_locked(server : RouterServer) -> Unit {
     _ => false
   }
   if !consistent {
-    recover_main_replicas_locked(server)
+    recover_main_replicas_locked(server, recovery_live_tail~)
   }
 }
 
 ///|
-async fn ensure_main_replicas(server : RouterServer) -> Unit {
+async fn ensure_main_replicas(
+  server : RouterServer,
+  recovery_live_tail~ : Bool = false,
+) -> Unit {
   server.baseline_lock.acquire()
   defer server.baseline_lock.release()
-  ensure_main_replicas_locked(server)
+  ensure_main_replicas_locked(server, recovery_live_tail~)
 }
 
 ///|
@@ -890,7 +934,7 @@ async fn proxy_replicated_main_stream(
   let outcome = execute_replicated_main_rpc(server, st, payload) catch {
     _ =>
       try {
-        recover_main_replicas_locked(server)
+        recover_main_replicas_locked(server, recovery_live_tail=true)
         latest_main_journal_outcome(server)
       } catch {
         recovery_error => {
@@ -1151,14 +1195,125 @@ fn pitr_enabled_from_metadata(metadata : Array[(Bytes, Bytes)]) -> Bool {
 }
 
 ///|
+let delivery_primary_metadata_key : String = "x-emulator-delivery-primary"
+
+///|
+fn metadata_with_delivery_primary(
+  metadata : Array[(Bytes, Bytes)],
+  active : Bool,
+) -> Array[(Bytes, Bytes)] {
+  let result : Array[(Bytes, Bytes)] = []
+  for pair in metadata {
+    if metadata_bytes_text(pair.0) != delivery_primary_metadata_key {
+      result.push(pair)
+    }
+  }
+  result.push(
+    (
+      @utf8.encode(delivery_primary_metadata_key),
+      @utf8.encode(if active { "true" } else { "false" }),
+    ),
+  )
+  result
+}
+
+///|
+fn delivery_primary_from_metadata(metadata : Array[(Bytes, Bytes)]) -> Bool {
+  for pair in metadata {
+    if metadata_bytes_text(pair.0) == delivery_primary_metadata_key {
+      return metadata_bytes_text(pair.1) != "false"
+    }
+  }
+  true
+}
+
+///|
+let recovery_replay_metadata_key : String = "x-emulator-recovery-replay"
+
+///|
+fn metadata_with_recovery_replay(
+  metadata : Array[(Bytes, Bytes)],
+  enabled : Bool,
+) -> Array[(Bytes, Bytes)] {
+  let result : Array[(Bytes, Bytes)] = []
+  for pair in metadata {
+    if metadata_bytes_text(pair.0) != recovery_replay_metadata_key {
+      result.push(pair)
+    }
+  }
+  result.push(
+    (
+      @utf8.encode(recovery_replay_metadata_key),
+      @utf8.encode(if enabled { "true" } else { "false" }),
+    ),
+  )
+  result
+}
+
+///|
+fn recovery_replay_from_metadata(metadata : Array[(Bytes, Bytes)]) -> Bool {
+  for pair in metadata {
+    if metadata_bytes_text(pair.0) == recovery_replay_metadata_key {
+      return metadata_bytes_text(pair.1) == "true"
+    }
+  }
+  false
+}
+
+///|
+let recovery_live_tail_metadata_key : String = "x-emulator-recovery-live-tail"
+
+///|
+fn metadata_with_recovery_live_tail(
+  metadata : Array[(Bytes, Bytes)],
+  enabled : Bool,
+) -> Array[(Bytes, Bytes)] {
+  let result : Array[(Bytes, Bytes)] = []
+  for pair in metadata {
+    if metadata_bytes_text(pair.0) != recovery_live_tail_metadata_key {
+      result.push(pair)
+    }
+  }
+  result.push(
+    (
+      @utf8.encode(recovery_live_tail_metadata_key),
+      @utf8.encode(if enabled { "true" } else { "false" }),
+    ),
+  )
+  result
+}
+
+///|
+fn recovery_live_tail_from_metadata(metadata : Array[(Bytes, Bytes)]) -> Bool {
+  for pair in metadata {
+    if metadata_bytes_text(pair.0) == recovery_live_tail_metadata_key {
+      return metadata_bytes_text(pair.1) == "true"
+    }
+  }
+  false
+}
+
+///|
 fn metadata_with_router_runtime(
   metadata : Array[(Bytes, Bytes)],
   production_strict : Bool,
   pitr_enabled : Bool,
+  delivery_active~ : Bool = true,
+  recovery_replay~ : Bool = false,
+  recovery_live_tail~ : Bool = false,
 ) -> Array[(Bytes, Bytes)] {
-  metadata_with_pitr_config(
-    metadata_with_production_profile(metadata, production_strict),
-    pitr_enabled,
+  metadata_with_recovery_live_tail(
+    metadata_with_recovery_replay(
+      metadata_with_delivery_primary(
+        metadata_with_pitr_config(
+          metadata_with_production_profile(metadata, production_strict),
+          pitr_enabled,
+        ),
+        delivery_active,
+      ),
+      recovery_replay,
+    ),
+    recovery_live_tail,
   )
 }
 
@@ -1205,6 +1360,9 @@ async fn worker_control_rpc(
   path : String,
   branch : String,
   payload : Bytes,
+  delivery_active~ : Bool = true,
+  recovery_replay~ : Bool = false,
+  recovery_live_tail~ : Bool = false,
 ) -> (Int32, Bytes, String) {
   let conn = UnixConn::connect(server.worker_paths[worker_id.to_int()])
   defer conn.close()
@@ -1218,6 +1376,9 @@ async fn worker_control_rpc(
         [],
         server.production_strict,
         server.pitr_enabled,
+        delivery_active~,
+        recovery_replay~,
+        recovery_live_tail~,
       ),
     ),
   )
@@ -2050,9 +2211,18 @@ async fn worker_control_rpc_with_retry(
   path : String,
   branch : String,
   payload : Bytes,
+  recovery_replay~ : Bool = false,
 ) -> (Int32, Bytes, String) {
   for _ in 0..<150 {
-    match try_worker_control_rpc(server, worker_id, path, branch, payload) {
+    match
+      try_worker_control_rpc(
+        server,
+        worker_id,
+        path,
+        branch,
+        payload,
+        recovery_replay~,
+      ) {
       Some(result) => return result
       None => ()
     }
@@ -2113,6 +2283,7 @@ async fn replay_branch_shadow_log(
     replay_operation_log_path,
     branch,
     encode_operation_log(log),
+    recovery_replay=true,
   )
   if status != 0 {
     raise failed_precondition(
@@ -2443,6 +2614,9 @@ async fn worker_connection(
       if !store.has_non_main_branch() {
         store.apply_pitr_runtime_config(pitr_enabled_from_metadata(metadata))
       }
+      let delivery_active = delivery_primary_from_metadata(metadata)
+      let recovery_replay = recovery_replay_from_metadata(metadata)
+      let recovery_live_tail = recovery_live_tail_from_metadata(metadata)
       let started = @async.now()
       let request_payloads : Array[Bytes] = []
       let listen_client = if path == listen_stream_path {
@@ -2500,7 +2674,13 @@ async fn worker_connection(
                     }
                   }
                   let outcome = execute_simulation_rpc_async(
-                    store, branch, path, normalized,
+                    store,
+                    branch,
+                    path,
+                    normalized,
+                    delivery_active~,
+                    recovery_replay~,
+                    recovery_live_tail~,
                   ) catch {
                     FaultCrashAfterCommit => {
                       eprintln(
@@ -2568,6 +2748,9 @@ async fn worker_connection(
               branch,
               path,
               request_payloads[0],
+              delivery_active~,
+              recovery_replay~,
+              recovery_live_tail~,
             ) catch {
               FaultCrashAfterCommit => {
                 eprintln(

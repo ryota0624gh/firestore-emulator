@@ -22,11 +22,13 @@ are 20-character alphanumeric IDs drawn from that seeded generator.
 
 Unary Firestore RPCs (including reads, because they advance virtual time and
 fault randomness), normalized Write-stream messages, branch-scoped index-admin
-RPCs, and virtual-clock advances are recorded per branch in a length-prefixed
-`FSELOG03` operation log. Listen streams are worker-local notification
-subscriptions and are not journaled. BranchControl lifecycle and
-production-profile operations are control-plane operations and are not recorded
-in that per-branch log. `SetPitrConfig` is also database-wide control-plane
+RPCs, virtual-clock advances, and `ConfigureDelivery` subscription input are
+recorded per branch in a length-prefixed `FSELOG03` operation log. Listen
+streams are worker-local notification subscriptions and are not journaled.
+BranchControl lifecycle and production-profile operations are control-plane
+operations and are not recorded in that per-branch log. `GetDeliveryState` and
+`ProcessDelivery` are delivery control-plane observation/trigger paths and are
+not journaled. `SetPitrConfig` is also database-wide control-plane
 state, but every accepted enable/disable transition is journaled as a
 `SetPitrConfig` entry in every existing branch operation log. The entry does
 not consume virtual time; it is a branch-local replay barrier. The ordering
@@ -79,6 +81,18 @@ Portable replay across process restarts for a main-baseline branch is: seed
 every worker from the original seed file (or from a frozen-`main` export whose
 re-imported baseline fingerprint matches), send the saved `FSELOG03` bytes to
 `ReplayOperationLog` on the same non-main branch, then compare `GetBranchState`.
+Because `ConfigureDelivery` is journal input, portable replay also reconstructs
+subscriptions plus delivery queues, attempt history, deterministic `record://`
+results, and dead letters produced by journaled operations, without manually
+configuring subscriptions again.
+Automatic worker-restart recovery deliberately differs: it suppresses delivery
+side effects for already journaled historical operations, reinstalls the
+journaled subscriptions, and continues delivery for post-recovery mutations.
+That recovery rule prevents duplicate external HTTP pushes when the pre-crash
+delivery outcome is unknown, at the cost of not reconstructing volatile
+in-flight queue/attempt state; exact recovery of that volatile state is
+follow-up issue #111. Mutable-main recovery applies the same journal on every
+replica, but only the primary worker installs delivery subscriptions.
 State fingerprints canonicalize document map ordering recursively, so seed
 export/import does not make fingerprints depend on protobuf map insertion
 order. Mutable-parent logs carry the worker-state snapshot needed for replay.
