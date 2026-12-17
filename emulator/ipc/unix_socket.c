@@ -11,10 +11,36 @@
 #include <signal.h>
 #include <time.h>
 
+static int32_t configure_socket_fd(int fd) {
+  int fd_flags = fcntl(fd, F_GETFD, 0);
+  if (fd_flags < 0) {
+    return -errno;
+  }
+  if (fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC) < 0) {
+    return -errno;
+  }
+  int status_flags = fcntl(fd, F_GETFL, 0);
+  if (status_flags < 0) {
+    return -errno;
+  }
+  if (fcntl(fd, F_SETFL, status_flags | O_NONBLOCK) < 0) {
+    return -errno;
+  }
+  return 0;
+}
+
 MOONBIT_FFI_EXPORT
 int32_t router_worker_unix_socket(void) {
-  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-  return fd < 0 ? -errno : fd;
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd < 0) {
+    return -errno;
+  }
+  int32_t ret = configure_socket_fd(fd);
+  if (ret < 0) {
+    close(fd);
+    return ret;
+  }
+  return fd;
 }
 
 MOONBIT_FFI_EXPORT
@@ -82,8 +108,16 @@ int32_t router_worker_unix_listen(int32_t fd, int32_t backlog) {
 
 MOONBIT_FFI_EXPORT
 int32_t router_worker_unix_accept(int32_t fd) {
-  int conn = accept4(fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
-  return conn < 0 ? -errno : conn;
+  int conn = accept(fd, NULL, NULL);
+  if (conn < 0) {
+    return -errno;
+  }
+  int32_t ret = configure_socket_fd(conn);
+  if (ret < 0) {
+    close(conn);
+    return ret;
+  }
+  return conn;
 }
 
 MOONBIT_FFI_EXPORT
