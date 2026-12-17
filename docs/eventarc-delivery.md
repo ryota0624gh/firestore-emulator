@@ -23,9 +23,14 @@ The emulator exposes these unary debug paths with opaque binary payloads:
   current branch virtual time without advancing it and returns the same state
   JSON.
 
-These are control-plane endpoints and are not entries in the Firestore
-operation log. To replay a delivery scenario, configure the same subscriptions
-before replaying the log.
+`ConfigureDelivery` is journaled as deterministic branch input, so operation
+logs are self-contained for subscriptions. This is intentional instead of a
+router-owned per-branch subscription registry: such a registry would be
+router-local control-plane state, would need its own replication/persistence
+rules, and would not make portable `FSELOG03` logs self-contained. Journaling
+reuses the branch shadow journals and mutable-main seed journal that recovery
+already owns. `GetDeliveryState` and `ProcessDelivery` are control-plane
+observations/triggers and are not journal entries.
 
 ## Subscription JSON
 
@@ -113,15 +118,30 @@ delivery, reordering, forced nacks, delayed delivery, and ack-deadline expiry.
 - `ackTimeoutProbability`: forces the attempt to remain in-flight until its
   virtual ack deadline, then schedules redelivery.
 
-The operation-log replay path reconstructs the same queue and attempt history
-when the same subscriptions are configured before replay.
+Portable operation-log replay reconstructs the same subscription, queue, and
+attempt history for delivery processing driven by journaled operations because
+journaled `ConfigureDelivery` entries are replayed with the mutations.
+Automatic worker-restart recovery uses the same journal differently: it resets
+volatile delivery state, suppresses delivery side effects for already journaled
+historical operations, and then reinstalls the journaled subscriptions. If a
+replicated mutable-main operation itself triggers recovery, that newest accepted
+journal entry is treated as the live tail so its delivery work is not lost.
+These rules avoid duplicate external HTTP pushes for work that may already have
+been delivered before the crash while allowing post-recovery mutations to
+enqueue and deliver normally. Recovery therefore restores subscriptions but
+does not reconstruct the pre-crash in-flight queue or attempt history; portable
+replay is the deterministic reconstruction path for journaled scenarios.
 
 ## Current limitations
 
-Delivery subscriptions are worker-local control-plane input. They are not
-restored by automatic worker-restart recovery, so delivery can stop after a
-worker restart until the subscription is configured again; recovery semantics
-are follow-up issue #99. HTTP delivery is synchronous inside the worker event
-loop and does not implement a wall-clock response timeout; ack-deadline expiry
-is simulated through `ackTimeoutProbability` and virtual time rather than by
-cancelling an in-progress socket read.
+Mutable-main subscription configuration is replicated to every worker through
+the authoritative seed journal, but only the primary worker installs the
+subscription for delivery. Replicas accept the journal entry without creating
+delivery state, preventing duplicate external pushes. After worker-restart
+recovery, subscriptions are restored from the journal on the primary worker.
+HTTP delivery is synchronous inside the worker event loop and does not implement
+a wall-clock response timeout; ack-deadline expiry is simulated through
+`ackTimeoutProbability` and virtual time rather than by cancelling an
+in-progress socket read. Automatic recovery does not preserve pre-crash
+in-flight delivery queues or attempt history; exact recovery of that volatile
+state is follow-up issue #111.

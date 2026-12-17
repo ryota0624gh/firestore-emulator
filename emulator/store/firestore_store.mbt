@@ -271,19 +271,17 @@ pub fn DocumentStore::configure_delivery_subscription(
 }
 
 ///|
-/// Reset volatile queue/attempt state for replay while preserving the
-/// subscriptions that are deterministic execution input.
+/// Reset volatile subscription, queue, and attempt state for replay.
+/// Journaled ConfigureDelivery entries reinstall the deterministic input while
+/// the log is replayed.
 pub fn DocumentStore::reset_delivery_state_for_replay(
   self : DocumentStore,
   branch : String,
 ) -> Unit {
-  let current = self.delivery_state(branch)
-  let reset = @delivery.DeliveryState::new(
+  self.delivery_states[branch] = @delivery.DeliveryState::new(
     branch,
     self.branch(branch).initial_seed,
   )
-  reset.subscriptions = current.subscriptions
-  self.delivery_states[branch] = reset
 }
 
 ///|

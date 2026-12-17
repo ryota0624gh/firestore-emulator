@@ -235,11 +235,88 @@ async test "operation log replay reproduces delivery attempts from the same seed
   )
 
   let replay_store = DocumentStore::new()
-  eventarc_configure(replay_store, branch, config)
   let replayed = replay_operation_log(replay_store, log)
   assert_eq(replayed, log.entries)
   assert_eq(
     @delivery.encode_delivery_state_json(replay_store.delivery_state(branch)),
     original_delivery,
   )
+}
+
+///|
+async test "recovery replay restores subscriptions without historical delivery attempts" {
+  let branch = "delivery-recovery-replay"
+  let config =
+    #|{"subscriptionId":"recovery","endpoint":"record://ack","ackDeadlineMs":5,"retryInitialBackoffMs":10,"retryMaxBackoffMs":20,"maxAttempts":2}
+  let store = DocumentStore::new()
+  store.create_branch(branch, "main", 11L)
+  eventarc_configure(store, branch, config)
+  eventarc_create(store, branch, "before-recovery")
+  eventarc_advance(store, branch, 0L)
+  assert_eq(store.delivery_state(branch).attempts.length(), 1)
+  let log = operation_log(store, branch)
+
+  let replay_store = DocumentStore::new()
+  let replayed = replay_operation_log(replay_store, log, recovery_replay=true)
+  assert_eq(replayed, log.entries)
+  let recovered = replay_store.delivery_state(branch)
+  assert_eq(recovered.subscriptions.length(), 1)
+  assert_eq(recovered.attempts.length(), 0)
+  assert_eq(recovered.messages.length(), 0)
+  eventarc_create(replay_store, branch, "after-recovery")
+  eventarc_advance(replay_store, branch, 0L)
+  assert_eq(recovered.attempts.length(), 1)
+  assert_true(recovered.delivered_payloads[0].contains("after-recovery"))
+}
+
+///|
+async test "recovery live tail keeps delivery for the operation that triggered recovery" {
+  let branch = "delivery-live-tail-recovery"
+  let config =
+    #|{"subscriptionId":"live-tail","endpoint":"record://ack"}
+  let store = DocumentStore::new()
+  store.create_branch(branch, "main", 13L)
+  eventarc_configure(store, branch, config)
+  eventarc_create(store, branch, "tail-write")
+  let log = operation_log(store, branch)
+
+  let replay_store = DocumentStore::new()
+  let replayed = replay_operation_log(
+    replay_store,
+    log,
+    recovery_replay=true,
+    recovery_live_tail=true,
+  )
+  assert_eq(replayed, log.entries)
+  let recovered = replay_store.delivery_state(branch)
+  assert_eq(recovered.subscriptions.length(), 1)
+  assert_eq(recovered.attempts.length(), 0)
+  assert_eq(recovered.messages.length(), 1)
+  eventarc_advance(replay_store, branch, 0L)
+  assert_eq(recovered.attempts.length(), 1)
+  assert_true(recovered.delivered_payloads[0].contains("tail-write"))
+}
+
+///|
+async test "inactive main replica accepts but does not install a delivery subscription" {
+  let store = DocumentStore::new()
+  let config =
+    #|{"subscriptionId":"main-events","endpoint":"record://ack"}
+  let outcome = execute_simulation_rpc_async(
+    store,
+    "main",
+    @simulation.configure_delivery_path,
+    @utf8.encode(config),
+    delivery_active=false,
+  )
+  assert_eq(outcome.status, 0)
+  assert_eq(store.delivery_state("main").subscriptions.length(), 0)
+  let active_outcome = execute_simulation_rpc_async(
+    store,
+    "main",
+    @simulation.configure_delivery_path,
+    @utf8.encode(config),
+  )
+  assert_eq(active_outcome.status, 0)
+  assert_eq(store.delivery_state("main").subscriptions.length(), 1)
 }

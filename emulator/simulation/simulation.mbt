@@ -287,7 +287,6 @@ pub fn should_record_operation(path : String) -> Bool {
   path != get_branch_state_path &&
   path != get_main_replication_state_path &&
   path != replay_main_baseline_path &&
-  path != configure_delivery_path &&
   path != get_delivery_state_path &&
   path != process_delivery_path &&
   path != export_main_path &&
@@ -392,6 +391,34 @@ fn clear_operation_log_replay(state : BranchDocuments) -> Unit {
 }
 
 ///|
+/// Reinstall successful ConfigureDelivery inputs after recovery replay has
+/// reset volatile delivery state.
+fn install_replayed_delivery_subscriptions(
+  store : DocumentStore,
+  branch : String,
+  entries : Array[OperationLogEntry],
+  delivery_active : Bool,
+) -> Unit raise {
+  if !delivery_active {
+    return
+  }
+  for entry in entries {
+    if entry.path == configure_delivery_path && entry.status == 0 {
+      let text = @utf8.decode(entry.payload[:]) catch {
+        _ =>
+          raise invalid_argument(
+            "replayed ConfigureDelivery payload must be UTF-8 JSON",
+          )
+      }
+      store.configure_delivery_subscription(
+        branch,
+        @delivery.parse_delivery_subscription(text),
+      )
+    }
+  }
+}
+
+///|
 /// Restore main from the worker's captured post-import baseline and replay the
 /// router-owned seed operation journal. The journal is authoritative once the
 /// router accepts a replicated main RPC; replaying it is the recovery mechanism
@@ -401,6 +428,9 @@ fn clear_operation_log_replay(state : BranchDocuments) -> Unit {
 async fn replay_main_baseline_log(
   self : DocumentStore,
   log : OperationLog,
+  delivery_active~ : Bool = true,
+  recovery_replay~ : Bool = false,
+  recovery_live_tail~ : Bool = false,
 ) -> Unit {
   require_argument(
     log.branch == "main",
@@ -412,17 +442,38 @@ async fn replay_main_baseline_log(
   )
   let was_frozen = self.main_frozen
   self.reset_main_to_seed_baseline()
+  self.reset_delivery_state_for_replay("main")
   defer self.set_main_frozen(was_frozen)
   let replay_state = self.branch("main")
   replay_state.replaying_operation_log = true
   defer clear_operation_log_replay(replay_state)
   let replayed : Array[OperationLogEntry] = []
-  for entry in log.entries {
+  for index, entry in log.entries {
+    let live_tail_entry = recovery_live_tail &&
+      index == log.entries.length() - 1
+    if recovery_replay && live_tail_entry {
+      install_replayed_delivery_subscriptions(
+        self, "main", replayed, delivery_active,
+      )
+    }
+    let historical_recovery = recovery_replay && !live_tail_entry
     replayed.push(
-      execute_simulation_rpc_unlocked(self, "main", entry.path, entry.payload),
+      execute_simulation_rpc_unlocked(
+        self,
+        "main",
+        entry.path,
+        entry.payload,
+        delivery_active~,
+        recovery_replay=historical_recovery,
+      ),
     )
   }
   replay_state.operation_log = copy_entries(replayed)
+  if recovery_replay {
+    install_replayed_delivery_subscriptions(
+      self, "main", replayed, delivery_active,
+    )
+  }
 }
 
 ///|
@@ -433,6 +484,9 @@ async fn replay_main_baseline_log(
 pub async fn replay_operation_log(
   self : DocumentStore,
   log : OperationLog,
+  delivery_active~ : Bool = true,
+  recovery_replay~ : Bool = false,
+  recovery_live_tail~ : Bool = false,
 ) -> Array[OperationLogEntry] {
   require_argument(
     log.initial_clock_millis == simulation_initial_clock_millis(),
@@ -444,17 +498,38 @@ pub async fn replay_operation_log(
   replay_state.replaying_operation_log = true
   defer clear_operation_log_replay(replay_state)
   let replayed : Array[OperationLogEntry] = []
-  for entry in log.entries {
+  for index, entry in log.entries {
+    let live_tail_entry = recovery_live_tail &&
+      index == log.entries.length() - 1
+    if recovery_replay && live_tail_entry {
+      install_replayed_delivery_subscriptions(
+        self,
+        log.branch,
+        replayed,
+        delivery_active,
+      )
+    }
+    let historical_recovery = recovery_replay && !live_tail_entry
     replayed.push(
       execute_simulation_rpc_unlocked(
         self,
         log.branch,
         entry.path,
         entry.payload,
+        delivery_active~,
+        recovery_replay=historical_recovery,
       ),
     )
   }
   replay_state.operation_log = copy_entries(replayed)
+  if recovery_replay {
+    install_replayed_delivery_subscriptions(
+      self,
+      log.branch,
+      replayed,
+      delivery_active,
+    )
+  }
   replayed
 }
 
@@ -464,6 +539,9 @@ async fn execute_simulation_payload(
   branch : String,
   path : String,
   payload : Bytes,
+  delivery_active~ : Bool = true,
+  recovery_replay~ : Bool = false,
+  recovery_live_tail~ : Bool = false,
 ) -> Array[Bytes] {
   if branch_control_path(path) {
     if path == set_pitr_config_path &&
@@ -483,7 +561,9 @@ async fn execute_simulation_payload(
         )
     }
     let subscription = @delivery.parse_delivery_subscription(text)
-    store.configure_delivery_subscription(branch, subscription)
+    if delivery_active && !recovery_replay {
+      store.configure_delivery_subscription(branch, subscription)
+    }
     return [@utf8.encode("{\"ok\":true}")]
   }
   if path == get_delivery_state_path {
@@ -515,7 +595,13 @@ async fn execute_simulation_payload(
       "ReplayMainBaseline must run on the main branch",
     )
     let log = decode_operation_log(payload)
-    replay_main_baseline_log(store, log)
+    replay_main_baseline_log(
+      store,
+      log,
+      delivery_active~,
+      recovery_replay~,
+      recovery_live_tail~,
+    )
     return [encode_branch_state(store, "main")]
   }
   if path == get_operation_log_path {
@@ -530,7 +616,13 @@ async fn execute_simulation_payload(
       log.branch == branch,
       "ReplayOperationLog metadata branch must match the log branch",
     )
-    let replayed = replay_operation_log(store, log)
+    let replayed = replay_operation_log(
+      store,
+      log,
+      delivery_active~,
+      recovery_replay~,
+      recovery_live_tail~,
+    )
     return [
       encode_operation_log(OperationLog::{
         branch: log.branch,
@@ -625,10 +717,21 @@ async fn execute_simulation_rpc_unlocked(
   branch : String,
   path : String,
   payload : Bytes,
+  delivery_active~ : Bool = true,
+  recovery_replay~ : Bool = false,
+  recovery_live_tail~ : Bool = false,
 ) -> OperationLogEntry {
   let mut status = 0
   let mut error_message = ""
-  let responses = execute_simulation_payload(store, branch, path, payload) catch {
+  let responses = execute_simulation_payload(
+    store,
+    branch,
+    path,
+    payload,
+    delivery_active~,
+    recovery_replay~,
+    recovery_live_tail~,
+  ) catch {
     FaultCrashAfterCommit => raise FaultCrashAfterCommit
     FaultDisconnect => {
       status = fault_disconnect_status
@@ -688,6 +791,9 @@ pub async fn execute_simulation_rpc_async(
   branch : String,
   path : String,
   payload : Bytes,
+  delivery_active~ : Bool = true,
+  recovery_replay~ : Bool = false,
+  recovery_live_tail~ : Bool = false,
 ) -> OperationLogEntry {
   if branch_control_path(path) {
     let locks : Array[@async.Mutex] = []
@@ -711,10 +817,26 @@ pub async fn execute_simulation_rpc_async(
     defer (for lock in locks {
       lock.release()
     })
-    return execute_simulation_rpc_unlocked(store, branch, path, payload)
+    return execute_simulation_rpc_unlocked(
+      store,
+      branch,
+      path,
+      payload,
+      delivery_active~,
+      recovery_replay~,
+      recovery_live_tail~,
+    )
   }
   let lock = store.branch(branch).rpc_lock
   lock.acquire()
   defer lock.release()
-  execute_simulation_rpc_unlocked(store, branch, path, payload)
+  execute_simulation_rpc_unlocked(
+    store,
+    branch,
+    path,
+    payload,
+    delivery_active~,
+    recovery_replay~,
+    recovery_live_tail~,
+  )
 }

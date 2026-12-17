@@ -110,9 +110,14 @@ The next branch-scoped data operation, index-admin operation, TTL-admin
 operation, virtual-clock operation, Listen stream, or operation-log/state
 debug operation first reinstalls the metadata on the replacement worker and
 replays the shadow journal. Successful-response operations, deterministic
-virtual-clock state, seeded randomness, fault-rule counters, and
-mutable-parent baseline snapshots are therefore restored automatically. The
-stateless debug echo path remains available without waiting for replay.
+virtual-clock state, seeded randomness, fault-rule counters, delivery
+subscription input, and mutable-parent baseline snapshots are therefore
+restored automatically. Delivery subscriptions are journaled deterministic
+input rather than a separate router registry. Recovery resets volatile delivery
+queues/attempts, suppresses side effects for historical entries, and reinstalls
+subscriptions so later mutations continue delivery without re-pushing historical
+events whose pre-crash delivery outcome is unknown. The stateless debug echo
+path remains available without waiting for replay.
 Shadow journals are router-memory state; router-process restart recovery is
 still the seed export/import plus explicit operation replay flow.
 

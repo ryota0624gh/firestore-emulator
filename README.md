@@ -9,8 +9,7 @@ read-write/read-only transactions, StructuredQuery RunQuery, Listen/Write
 streams, database branch control, deterministic simulation, fault injection,
 production-strict validation, seed import/export, and Eventarc-style HTTP push
 delivery with retry simulation. Aggregation queries are not implemented.
-RunQuery responses are currently fully buffered before streaming, and delivery
-subscriptions are not yet restored by automatic worker-restart recovery.
+RunQuery responses are currently fully buffered before streaming.
 
 ## Concept
 
