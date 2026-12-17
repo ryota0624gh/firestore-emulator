@@ -16,6 +16,7 @@ async test "cleartext HTTP transport POSTs a CloudEvent and treats 2xx as ack" {
       let port = listener.addr().port()
       let result = post_http_cloudevent(
         "http://127.0.0.1:" + port.to_string() + "/events",
+        "transport-branch",
         "{}",
       )
       assert_eq(result, DeliveryPushResult::PushAck)
@@ -28,6 +29,7 @@ async test "cleartext HTTP transport POSTs a CloudEvent and treats 2xx as ack" {
       "Content-Type: application/cloudevents+json; charset=utf-8",
     ),
   )
+  assert_true(seen_head.val.contains("x-emulator-branch: transport-branch"))
   assert_eq(seen_body.val, @utf8.encode("{}"))
 }
 
@@ -46,6 +48,7 @@ async test "cleartext HTTP transport treats non-2xx as nack" {
       let port = listener.addr().port()
       let result = post_http_cloudevent(
         "http://127.0.0.1:" + port.to_string() + "/events",
+        "transport-branch",
         "{}",
       )
       assert_eq(result, DeliveryPushResult::PushNack)
@@ -89,4 +92,5 @@ async test "subscription delivery POSTs an enqueued document event to local HTTP
       "Content-Type: application/cloudevents+json; charset=utf-8",
     ),
   )
+  assert_true(seen_head.val.contains("x-emulator-branch: http-integration"))
 }

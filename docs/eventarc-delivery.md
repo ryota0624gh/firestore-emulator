@@ -80,6 +80,26 @@ configured subscription key, or the document resource name when empty.
 representation of the after and before documents, as applicable. A multi-write
 commit emits at most one logical before-to-after event per affected document.
 
+Every push POST also carries the source branch in the `x-emulator-branch` HTTP
+header, and the structured CloudEvent carries the same value in the
+`emulatorbranch` extension attribute. Retries, duplicate pushes, and recovery
+redelivery use the same serialized event and branch-scoped delivery state, so
+both representations remain stable across repeated delivery attempts. The
+extension is the fallback when an intermediary rewrites or drops HTTP headers.
+
+Receiver implementations should copy the branch into Firestore client metadata
+when it is present and omit the metadata when it is absent:
+
+1. prefer the `x-emulator-branch` HTTP header;
+2. if the header is absent, use the CloudEvent `emulatorbranch` extension;
+3. if neither value is present, do not attach `x-emulator-branch` metadata.
+
+With that implementation shape, the same receiver also works unchanged behind
+production Eventarc: production delivery does not include this emulator-local
+branch value, so the receiver simply attaches no branch metadata. In emulator
+tests it reads and writes the same branch as the mutation producer instead of
+accidentally using `main`.
+
 ## Virtual-time delivery and retry
 
 Delivery does not consume wall-clock sleeps. Messages become due on the branch

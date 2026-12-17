@@ -453,6 +453,7 @@ fn encode_cloudevent(
     subscription.ordering_key
   }
   root["orderingkey"] = @json.Json::string(ordering_key)
+  root["emulatorbranch"] = @json.Json::string(state.branch)
   root["data"] = @json.Json::object(data_obj)
   (event_id, ordering_key, @json.Json::object(root).stringify())
 }
@@ -591,6 +592,7 @@ fn parse_http_endpoint(endpoint : String) -> (String, Int32, String)? raise {
 ///|
 async fn post_http_cloudevent(
   endpoint : String,
+  branch : String,
   payload : String,
 ) -> DeliveryPushResult {
   try {
@@ -603,7 +605,9 @@ async fn post_http_cloudevent(
           host +
           ":" +
           port.to_string() +
-          "\r\nContent-Type: application/cloudevents+json; charset=utf-8\r\nContent-Length: " +
+          "\r\nContent-Type: application/cloudevents+json; charset=utf-8\r\nx-emulator-branch: " +
+          branch +
+          "\r\nContent-Length: " +
           body.length().to_string() +
           "\r\nConnection: close\r\n\r\n"
         let conn = @tcp.dial(host, port~)
@@ -649,7 +653,7 @@ async fn push_delivery_payload(
       DeliveryPushResult::PushAck
     }
   } else {
-    post_http_cloudevent(subscription.endpoint, payload)
+    post_http_cloudevent(subscription.endpoint, state.branch, payload)
   }
 }
 

@@ -104,6 +104,7 @@ async test "duplicate delivery is seed fixed and carries an Eventarc CloudEvent"
     payload.contains("\"type\":\"google.cloud.firestore.document.v1.created\""),
   )
   assert_true(payload.contains("\"orderingkey\""))
+  assert_true(payload.contains("\"emulatorbranch\":\"delivery-duplicate\""))
   assert_true(payload.contains("\"time\":\"2024-01-01T00:00:00.001Z\""))
   assert_true(payload.contains("users/alpha"))
   assert_true(payload.contains("\"displayName\""))
@@ -176,6 +177,21 @@ async test "ack deadline expiry redelivers with virtual backoff then dead letter
     10L,
   )
   assert_eq(first.dead_letters.length(), 1)
+  assert_true(
+    first.delivered_payloads[0].contains(
+      "\"emulatorbranch\":\"delivery-redelivery\"",
+    ),
+  )
+  assert_true(
+    first.delivered_payloads[1].contains(
+      "\"emulatorbranch\":\"delivery-redelivery\"",
+    ),
+  )
+  assert_true(
+    first.dead_letters[0].payload.contains(
+      "\"emulatorbranch\":\"delivery-redelivery\"",
+    ),
+  )
   assert_eq(
     first.messages[0].status,
     @delivery.DeliveryMessageStatus::DeadLettered,
