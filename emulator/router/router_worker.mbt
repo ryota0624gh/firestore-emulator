@@ -2344,7 +2344,7 @@ pub async fn run_router(
     ensure_main_replicas(server)
     let (host, port) = parse_host_port(listen_addr)
     let bound = server.bind(host~, port~)
-    println(
+    eprintln(
       "mode=router status=serving listen=\{bound} workers=\{workers} socket-dir=\{socket_dir}",
     )
     server.serve()

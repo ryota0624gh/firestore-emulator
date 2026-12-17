@@ -35,7 +35,11 @@ differentiator.
 
 ## Minimal usage
 
-Start the router and worker processes as one binary:
+The verified end-to-end quickstart covers release-binary acquisition, startup,
+seed import, a direct gRPC write with `x-emulator-branch`, and branch-isolation
+checks: [Quickstart](docs/quickstart.md).
+
+For source development, start the router and worker processes as one binary:
 
 ```sh
 moon run cmd/firestore-emulator --target native -- router --listen 127.0.0.1:8080 --workers 4
@@ -61,6 +65,8 @@ fault rules, parent branch, and idle TTL.
 
 ## Features and detailed documentation
 
+- [Quickstart](docs/quickstart.md): binary acquisition, startup, seed import,
+  direct gRPC branch write, and isolation verification.
 - [Architecture, development, and current implementation details](docs/development.md):
   router/worker process-pool design, seed replication, freeze boundary,
   transactions, queries, and validation behavior.
