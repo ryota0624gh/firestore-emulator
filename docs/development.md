@@ -87,7 +87,11 @@ router-memory state, so worker restarts are covered while the router lives;
 router-process restart recovery remains the seed export/import plus operation
 replay flow. Non-main branch operations are likewise shadow-journaled through
 worker IPC outcome frames and replayed onto replacement workers as described
-in [Branch control API](branch-control-api.md).
+in [Branch control API](branch-control-api.md). Primary workers also emit
+router-memory delivery checkpoints after each RPC so worker-restart
+recovery can restore Eventarc queue, retry, and dead-letter state without
+replaying checkpointed external pushes; see
+[Eventarc delivery](eventarc-delivery.md).
 
 ## Freeze boundary and branch materialization
 

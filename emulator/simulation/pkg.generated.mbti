@@ -19,7 +19,7 @@ pub let debug_echo_path : String
 
 pub fn encode_branch_state(@store.DocumentStore, String) -> Bytes raise
 
-pub async fn execute_simulation_rpc_async(@store.DocumentStore, String, String, Bytes, delivery_active? : Bool, recovery_replay? : Bool, recovery_live_tail? : Bool) -> @simulation_types.OperationLogEntry
+pub async fn execute_simulation_rpc_async(@store.DocumentStore, String, String, Bytes, delivery_active? : Bool, recovery_replay? : Bool) -> @simulation_types.OperationLogEntry
 
 pub let get_branch_state_path : String
 
@@ -37,9 +37,11 @@ pub let process_delivery_path : String
 
 pub let replay_main_baseline_path : String
 
-pub async fn replay_operation_log(@store.DocumentStore, @simulation_types.OperationLog, delivery_active? : Bool, recovery_replay? : Bool, recovery_live_tail? : Bool) -> Array[@simulation_types.OperationLogEntry]
+pub async fn replay_operation_log(@store.DocumentStore, @simulation_types.OperationLog, delivery_active? : Bool, recovery_replay? : Bool) -> Array[@simulation_types.OperationLogEntry]
 
 pub let replay_operation_log_path : String
+
+pub let restore_delivery_checkpoint_path : String
 
 pub fn should_record_operation(String) -> Bool
 

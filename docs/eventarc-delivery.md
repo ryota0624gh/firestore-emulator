@@ -120,28 +120,72 @@ delivery, reordering, forced nacks, delayed delivery, and ack-deadline expiry.
 
 Portable operation-log replay reconstructs the same subscription, queue, and
 attempt history for delivery processing driven by journaled operations because
-journaled `ConfigureDelivery` entries are replayed with the mutations.
-Automatic worker-restart recovery uses the same journal differently: it resets
-volatile delivery state, suppresses delivery side effects for already journaled
-historical operations, and then reinstalls the journaled subscriptions. If a
-replicated mutable-main operation itself triggers recovery, that newest accepted
-journal entry is treated as the live tail so its delivery work is not lost.
-These rules avoid duplicate external HTTP pushes for work that may already have
-been delivered before the crash while allowing post-recovery mutations to
-enqueue and deliver normally. Recovery therefore restores subscriptions but
-does not reconstruct the pre-crash in-flight queue or attempt history; portable
-replay is the deterministic reconstruction path for journaled scenarios.
+journaled `ConfigureDelivery` entries are replayed with the mutations. This is
+the portable deterministic reconstruction path: it does not use router-local
+recovery checkpoints.
+
+## Worker-restart recovery checkpoints
+
+Automatic worker-restart recovery uses the same journal differently. While the
+router lives, the primary worker emits a JSON delivery checkpoint after each
+RPC that leaves non-empty delivery state. The router keeps the newest checkpoint
+per branch. It contains subscriptions, messages with their virtual due times,
+ack deadlines, attempt counts, status and duplicate flags, attempt history,
+dead letters, deterministic `record://` payloads, the next event sequence, and
+the delivery random-generator state.
+
+A post-RPC checkpoint was chosen over a per-attempt incremental journal because
+delivery processing is synchronous inside the serialized worker RPC boundary in
+this implementation. One checkpoint therefore represents a complete batch of
+enqueue, push, retry, duplicate, and dead-letter transitions without requiring
+a second replication protocol or additional router round trips inside delivery.
+The tradeoff is quadratic checkpoint rewrite cost for very large queues and a
+router-memory footprint proportional to retained delivery history. That is
+acceptable for the emulator's deterministic-test scope; if large-queue recovery
+becomes a goal, the checkpoint format can evolve into incremental attempt
+records without changing the recovery semantics. Operation-log journaling alone
+was rejected for external HTTP outcomes because receiver status is not a
+deterministic input that can be reconstructed after the worker process is gone.
+
+During recovery the worker first replays the operation journal with delivery
+side effects suppressed. Subscriptions are still installed and mutations still
+reconstruct the deterministic enqueue sequence, so event IDs and ordering are
+stable, but no external HTTP push or retry attempt is executed for historical
+entries. The router then merges its newest checkpoint into that reconstructed
+queue:
+
+- checkpointed `acked` messages are not pushed again;
+- checkpointed pending messages retain their original virtual due time rather
+  than restarting backoff;
+- attempt counts and attempt history are retained, so `maxAttempts` continues
+  from the pre-crash count instead of restarting at one;
+- checkpointed dead letters remain dead and are not retried;
+- duplicate flags and the delivery random-generator state are retained, keeping
+  later deterministic injection draws aligned.
+
+Messages reconstructed from the journal but missing from the checkpoint are
+crash-boundary/live-tail operations whose post-operation checkpoint did not
+reach the router. They remain pending and are delivered after recovery. If such
+an operation had already completed an external push before the crash, that push
+is inherently indistinguishable from an unsent push; the recovery semantics
+choose at-least-once redelivery for this narrow ambiguity. Exactly-once recovery
+would require receiver-side idempotency or a transactional external sink, which
+is out of scope. Every delivery outcome whose checkpoint reached the router is
+authoritative and is not duplicated by automatic recovery.
+
+Mutable-main subscription configuration is replicated to every worker through
+the authoritative seed journal, but only the primary worker installs delivery
+state or emits checkpoints. Replicas accept the journal entry without creating
+delivery state, preventing duplicate external pushes. Recovery applies the same
+journal on every replica and restores the checkpoint only on the primary worker.
+
+Delivery checkpoints are router-memory state for automatic worker restart, just
+like shadow journals. They are not part of portable `FSELOG03` operation logs
+and do not survive a router-process restart.
 
 ## Current limitations
 
-Mutable-main subscription configuration is replicated to every worker through
-the authoritative seed journal, but only the primary worker installs the
-subscription for delivery. Replicas accept the journal entry without creating
-delivery state, preventing duplicate external pushes. After worker-restart
-recovery, subscriptions are restored from the journal on the primary worker.
 HTTP delivery is synchronous inside the worker event loop and does not implement
 a wall-clock response timeout; ack-deadline expiry is simulated through
 `ackTimeoutProbability` and virtual time rather than by cancelling an
-in-progress socket read. Automatic recovery does not preserve pre-crash
-in-flight delivery queues or attempt history; exact recovery of that volatile
-state is follow-up issue #111.
+in-progress socket read.

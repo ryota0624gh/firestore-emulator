@@ -7,11 +7,15 @@ import {
 }
 
 // Values
+pub fn decode_delivery_state_json(String) -> DeliveryState raise
+
 pub fn default_delivery_subscription() -> DeliverySubscription
 
 pub fn encode_delivery_state_json(DeliveryState) -> String
 
 pub fn enqueue_document_mutation(DeliveryState, @v1.Document?, @v1.Document?, Int64) -> Unit
+
+pub fn merge_delivery_recovery_checkpoint(DeliveryState, DeliveryState) -> Unit
 
 pub fn parse_delivery_subscription(String) -> DeliverySubscription raise
 

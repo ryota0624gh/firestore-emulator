@@ -82,6 +82,7 @@ using @simulation {
   process_delivery_path,
   replay_main_baseline_path,
   replay_operation_log_path,
+  restore_delivery_checkpoint_path,
   should_record_operation,
 }
 

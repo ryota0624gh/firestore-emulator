@@ -242,8 +242,8 @@ pub fn DocumentStore::branch(
 ///|
 /// Return the branch-scoped delivery runtime, creating it from the branch's
 /// deterministic seed on first use. Subscriptions are simulation input and live
-/// outside document snapshots; delivery queue state is reset when a branch is
-/// reset or replayed.
+/// outside document snapshots; replay rebuilds delivery state from the initial
+/// seed before applying journal/checkpoint recovery semantics.
 pub fn DocumentStore::delivery_state(
   self : DocumentStore,
   branch : String,
@@ -271,9 +271,9 @@ pub fn DocumentStore::configure_delivery_subscription(
 }
 
 ///|
-/// Reset volatile subscription, queue, and attempt state for replay.
-/// Journaled ConfigureDelivery entries reinstall the deterministic input while
-/// the log is replayed.
+/// Reset subscription, queue, and attempt state before replay. Journaled
+/// ConfigureDelivery entries and mutations reconstruct deterministic inputs;
+/// automatic recovery can then merge the router-held outcome checkpoint.
 pub fn DocumentStore::reset_delivery_state_for_replay(
   self : DocumentStore,
   branch : String,

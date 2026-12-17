@@ -197,6 +197,8 @@ async fn forward_responses(
     match frame {
       ResponseOperation(payload) =>
         record_shadow_operation(server, st.branch, payload)
+      ResponseDeliveryCheckpoint(payload) =>
+        server.delivery_checkpoints[st.branch] = payload
       ResponseMessage(payload) =>
         if forward_to_client {
           send_frames(st.live, st.live.engine.push(st.stream_id, [payload])) catch {
@@ -273,6 +275,7 @@ priv struct WorkerRpcOutcome {
   status : Int32
   message : String
   responses : Array[Bytes]
+  delivery_checkpoint : Bytes?
 }
 
 ///|
@@ -297,11 +300,18 @@ fn worker_outcomes_equal(
 ///|
 async fn read_worker_outcome(conn : UnixConn) -> WorkerRpcOutcome {
   let responses : Array[Bytes] = []
+  let mut delivery_checkpoint : Bytes? = None
   for ;; {
     match read_frame(conn) {
       ResponseMessage(payload) => responses.push(payload)
+      ResponseDeliveryCheckpoint(payload) => delivery_checkpoint = Some(payload)
       ResponseEnd(status~, message~) =>
-        return WorkerRpcOutcome::{ status, message, responses, }
+        return WorkerRpcOutcome::{
+          status,
+          message,
+          responses,
+          delivery_checkpoint,
+        }
       _ => ()
     }
   }
@@ -381,6 +391,10 @@ async fn execute_replicated_main_rpc(
       )
     }
   }
+  match primary.delivery_checkpoint {
+    Some(checkpoint) => server.delivery_checkpoints["main"] = checkpoint
+    None => ()
+  }
   primary
 }
 
@@ -427,14 +441,26 @@ async fn open_replicated_write_stream(
 /// expected for stream errors or after the client half-closes.
 async fn read_write_stream_outcome(conn : UnixConn) -> WorkerRpcOutcome {
   let responses : Array[Bytes] = []
+  let mut delivery_checkpoint : Bytes? = None
   for ;; {
     match read_frame(conn) {
       ResponseMessage(payload) => {
         responses.push(payload)
-        return WorkerRpcOutcome::{ status: 0, message: "", responses, }
+        return WorkerRpcOutcome::{
+          status: 0,
+          message: "",
+          responses,
+          delivery_checkpoint,
+        }
       }
+      ResponseDeliveryCheckpoint(payload) => delivery_checkpoint = Some(payload)
       ResponseEnd(status~, message~) =>
-        return WorkerRpcOutcome::{ status, message, responses, }
+        return WorkerRpcOutcome::{
+          status,
+          message,
+          responses,
+          delivery_checkpoint,
+        }
       _ => ()
     }
   }
@@ -479,6 +505,10 @@ async fn execute_replicated_write_message(
     if !worker_outcomes_equal(primary, outcomes[i]) {
       raise Failure::Failure("replicated worker Write stream outcome diverged")
     }
+  }
+  match primary.delivery_checkpoint {
+    Some(checkpoint) => server.delivery_checkpoints["main"] = checkpoint
+    None => ()
   }
   primary
 }
@@ -561,7 +591,7 @@ async fn proxy_replicated_main_write_stream(
             }
             recovered_after_error = true
             try {
-              ensure_main_replicas(server, recovery_live_tail=true)
+              ensure_main_replicas(server)
               latest_main_journal_outcome(server)
             } catch {
               recovery_error => {
@@ -640,7 +670,6 @@ async fn try_worker_control_rpc(
   payload : Bytes,
   delivery_active~ : Bool = true,
   recovery_replay~ : Bool = false,
-  recovery_live_tail~ : Bool = false,
 ) -> (Int32, Bytes, String)? {
   Some(
     worker_control_rpc(
@@ -651,7 +680,6 @@ async fn try_worker_control_rpc(
       payload,
       delivery_active~,
       recovery_replay~,
-      recovery_live_tail~,
     ),
   ) catch {
     _ => None
@@ -676,7 +704,6 @@ async fn replay_main_journal_on_worker(
   server : RouterServer,
   worker_id : Int32,
   payload : Bytes,
-  recovery_live_tail~ : Bool = false,
 ) -> Unit {
   let mut last_error = "worker is unavailable"
   for _ in 0..<150 {
@@ -692,7 +719,6 @@ async fn replay_main_journal_on_worker(
           None => true
         },
         recovery_replay=true,
-        recovery_live_tail~,
       ) {
       Some((0, _, _)) => return
       Some((_, _, message)) => last_error = message
@@ -793,27 +819,21 @@ async fn verify_main_replicas_locked(server : RouterServer) -> Unit {
 /// plus the router-owned journal, then verify canonical replication state.
 /// Replaying all replicas avoids deciding which replica is authoritative after
 /// a partial failure: the accepted journal is authoritative.
-async fn recover_main_replicas_locked(
-  server : RouterServer,
-  recovery_live_tail~ : Bool = false,
-) -> Unit {
+async fn recover_main_replicas_locked(server : RouterServer) -> Unit {
   let journal = encode_main_seed_journal(server)
   for worker_id in 0..<server.worker_paths.length() {
-    replay_main_journal_on_worker(
-      server,
-      worker_id,
-      journal,
-      recovery_live_tail~,
-    )
+    replay_main_journal_on_worker(server, worker_id, journal)
+  }
+  match server.affinity.assignment("main") {
+    Some(primary_worker) =>
+      restore_delivery_checkpoint_on_worker(server, primary_worker, "main")
+    None => ()
   }
   verify_main_replicas_locked(server)
 }
 
 ///|
-async fn ensure_main_replicas_locked(
-  server : RouterServer,
-  recovery_live_tail~ : Bool = false,
-) -> Unit {
+async fn ensure_main_replicas_locked(server : RouterServer) -> Unit {
   let consistent = try {
     verify_main_replicas_locked(server)
     true
@@ -821,18 +841,15 @@ async fn ensure_main_replicas_locked(
     _ => false
   }
   if !consistent {
-    recover_main_replicas_locked(server, recovery_live_tail~)
+    recover_main_replicas_locked(server)
   }
 }
 
 ///|
-async fn ensure_main_replicas(
-  server : RouterServer,
-  recovery_live_tail~ : Bool = false,
-) -> Unit {
+async fn ensure_main_replicas(server : RouterServer) -> Unit {
   server.baseline_lock.acquire()
   defer server.baseline_lock.release()
-  ensure_main_replicas_locked(server, recovery_live_tail~)
+  ensure_main_replicas_locked(server)
 }
 
 ///|
@@ -896,6 +913,7 @@ async fn latest_main_journal_outcome(server : RouterServer) -> WorkerRpcOutcome 
             status: entry.status,
             message: entry.message,
             responses: entry.responses,
+            delivery_checkpoint: None,
           }
         }
       }
@@ -934,7 +952,7 @@ async fn proxy_replicated_main_stream(
   let outcome = execute_replicated_main_rpc(server, st, payload) catch {
     _ =>
       try {
-        recover_main_replicas_locked(server, recovery_live_tail=true)
+        recover_main_replicas_locked(server)
         latest_main_journal_outcome(server)
       } catch {
         recovery_error => {
@@ -1261,59 +1279,22 @@ fn recovery_replay_from_metadata(metadata : Array[(Bytes, Bytes)]) -> Bool {
 }
 
 ///|
-let recovery_live_tail_metadata_key : String = "x-emulator-recovery-live-tail"
-
-///|
-fn metadata_with_recovery_live_tail(
-  metadata : Array[(Bytes, Bytes)],
-  enabled : Bool,
-) -> Array[(Bytes, Bytes)] {
-  let result : Array[(Bytes, Bytes)] = []
-  for pair in metadata {
-    if metadata_bytes_text(pair.0) != recovery_live_tail_metadata_key {
-      result.push(pair)
-    }
-  }
-  result.push(
-    (
-      @utf8.encode(recovery_live_tail_metadata_key),
-      @utf8.encode(if enabled { "true" } else { "false" }),
-    ),
-  )
-  result
-}
-
-///|
-fn recovery_live_tail_from_metadata(metadata : Array[(Bytes, Bytes)]) -> Bool {
-  for pair in metadata {
-    if metadata_bytes_text(pair.0) == recovery_live_tail_metadata_key {
-      return metadata_bytes_text(pair.1) == "true"
-    }
-  }
-  false
-}
-
-///|
 fn metadata_with_router_runtime(
   metadata : Array[(Bytes, Bytes)],
   production_strict : Bool,
   pitr_enabled : Bool,
   delivery_active~ : Bool = true,
   recovery_replay~ : Bool = false,
-  recovery_live_tail~ : Bool = false,
 ) -> Array[(Bytes, Bytes)] {
-  metadata_with_recovery_live_tail(
-    metadata_with_recovery_replay(
-      metadata_with_delivery_primary(
-        metadata_with_pitr_config(
-          metadata_with_production_profile(metadata, production_strict),
-          pitr_enabled,
-        ),
-        delivery_active,
+  metadata_with_recovery_replay(
+    metadata_with_delivery_primary(
+      metadata_with_pitr_config(
+        metadata_with_production_profile(metadata, production_strict),
+        pitr_enabled,
       ),
-      recovery_replay,
+      delivery_active,
     ),
-    recovery_live_tail,
+    recovery_replay,
   )
 }
 
@@ -1362,7 +1343,6 @@ async fn worker_control_rpc(
   payload : Bytes,
   delivery_active~ : Bool = true,
   recovery_replay~ : Bool = false,
-  recovery_live_tail~ : Bool = false,
 ) -> (Int32, Bytes, String) {
   let conn = UnixConn::connect(server.worker_paths[worker_id.to_int()])
   defer conn.close()
@@ -1378,7 +1358,6 @@ async fn worker_control_rpc(
         server.pitr_enabled,
         delivery_active~,
         recovery_replay~,
-        recovery_live_tail~,
       ),
     ),
   )
@@ -1521,6 +1500,7 @@ async fn router_create_branch(server : RouterServer, payload : Bytes) -> Bytes {
     server.affinity.release(info.branch_id)
     server.branch_worker_restarts.remove(info.branch_id)
     server.branch_shadow_logs.remove(info.branch_id)
+    server.delivery_checkpoints.remove(info.branch_id)
   }
   send_create_to_worker(server, worker_id, info)
   capture_branch_shadow_log(server, worker_id, info.branch_id)
@@ -1566,6 +1546,7 @@ async fn router_delete_branch(server : RouterServer, payload : Bytes) -> Bytes {
   server.branch_worker_restarts.remove(info.branch_id)
   server.baseline_synced_branches.remove(info.branch_id)
   server.branch_shadow_logs.remove(info.branch_id)
+  server.delivery_checkpoints.remove(info.branch_id)
   b""
 }
 
@@ -1627,6 +1608,7 @@ async fn router_reset_branch(server : RouterServer, payload : Bytes) -> Bytes {
     raise failed_precondition("worker rejected ResetBranch: " + message)
   }
   capture_branch_shadow_log(server, worker_id, info.branch_id)
+  server.delivery_checkpoints.remove(info.branch_id)
   server.record_branch_worker_state(info.branch_id, worker_id)
   let now = @async.now()
   info.created_at_unix_ms = now
@@ -1851,6 +1833,7 @@ async fn expire_idle_branches(server : RouterServer) -> Unit {
       server.branch_worker_restarts.remove(branch)
       server.baseline_synced_branches.remove(branch)
       server.branch_shadow_logs.remove(branch)
+      server.delivery_checkpoints.remove(branch)
       match worker_id {
         Some(worker) => {
           let key = BranchKey::{ branch_id: branch, }
@@ -2108,6 +2091,7 @@ pub struct RouterServer {
   priv mut main_replication_pending : Int32
   priv baseline_synced_branches : Map[String, Bool]
   priv branch_shadow_logs : Map[String, OperationLog]
+  priv delivery_checkpoints : Map[String, Bytes]
   priv branch_locks : Map[String, @async.Mutex]
   priv lifecycle_lock : @async.Mutex
 }
@@ -2138,6 +2122,7 @@ fn router_server(
     main_replication_pending: 0,
     baseline_synced_branches: Map([]),
     branch_shadow_logs: Map([]),
+    delivery_checkpoints: Map([]),
     branch_locks: Map([]),
     lifecycle_lock: @async.Mutex::Mutex(),
   }
@@ -2271,6 +2256,32 @@ async fn capture_branch_shadow_log(
 }
 
 ///|
+async fn restore_delivery_checkpoint_on_worker(
+  server : RouterServer,
+  worker_id : Int32,
+  branch : String,
+) -> Unit {
+  match server.delivery_checkpoints.get(branch) {
+    Some(checkpoint) => {
+      let (status, _payload, message) = worker_control_rpc_with_retry(
+        server,
+        worker_id,
+        restore_delivery_checkpoint_path,
+        branch,
+        checkpoint,
+        recovery_replay=true,
+      )
+      if status != 0 {
+        raise failed_precondition(
+          "worker rejected delivery checkpoint restore: " + message,
+        )
+      }
+    }
+    None => ()
+  }
+}
+
+///|
 async fn replay_branch_shadow_log(
   server : RouterServer,
   worker_id : Int32,
@@ -2290,6 +2301,7 @@ async fn replay_branch_shadow_log(
       "worker rejected branch operation-log replay: " + message,
     )
   }
+  restore_delivery_checkpoint_on_worker(server, worker_id, branch)
 }
 
 ///|
@@ -2548,6 +2560,34 @@ async fn write_operation_journal_frame(
 }
 
 ///|
+/// Emit the primary worker's post-RPC delivery checkpoint. The router keeps
+/// only the newest checkpoint; operation journals remain the authority for
+/// document state and for crash-boundary operations missing from it.
+async fn write_delivery_checkpoint_frame(
+  conn : UnixConn,
+  store : DocumentStore,
+  branch : String,
+  delivery_active : Bool,
+) -> Unit {
+  if !delivery_active {
+    return
+  }
+  let state = store.delivery_state(branch)
+  if state.subscriptions.length() == 0 &&
+    state.messages.length() == 0 &&
+    state.attempts.length() == 0 &&
+    state.dead_letters.length() == 0 {
+    return
+  }
+  write_frame(
+    conn,
+    ResponseDeliveryCheckpoint(
+      @utf8.encode(@delivery.encode_delivery_state_json(state)),
+    ),
+  )
+}
+
+///|
 fn debug_echo_response(
   worker_id : Int32,
   branch : String,
@@ -2616,7 +2656,6 @@ async fn worker_connection(
       }
       let delivery_active = delivery_primary_from_metadata(metadata)
       let recovery_replay = recovery_replay_from_metadata(metadata)
-      let recovery_live_tail = recovery_live_tail_from_metadata(metadata)
       let started = @async.now()
       let request_payloads : Array[Bytes] = []
       let listen_client = if path == listen_stream_path {
@@ -2680,7 +2719,6 @@ async fn worker_connection(
                     normalized,
                     delivery_active~,
                     recovery_replay~,
-                    recovery_live_tail~,
                   ) catch {
                     FaultCrashAfterCommit => {
                       eprintln(
@@ -2701,6 +2739,11 @@ async fn worker_connection(
                     }
                   }
                   write_operation_journal_frame(conn, branch, path, outcome) catch {
+                    _ => return
+                  }
+                  write_delivery_checkpoint_frame(
+                    conn, store, branch, delivery_active,
+                  ) catch {
                     _ => return
                   }
                   if outcome.status != 0 {
@@ -2750,7 +2793,6 @@ async fn worker_connection(
               request_payloads[0],
               delivery_active~,
               recovery_replay~,
-              recovery_live_tail~,
             ) catch {
               FaultCrashAfterCommit => {
                 eprintln(
@@ -2771,6 +2813,11 @@ async fn worker_connection(
               }
             }
             write_operation_journal_frame(conn, branch, path, outcome) catch {
+              _ => return
+            }
+            write_delivery_checkpoint_frame(
+              conn, store, branch, delivery_active,
+            ) catch {
               _ => return
             }
             if outcome.status != 0 {

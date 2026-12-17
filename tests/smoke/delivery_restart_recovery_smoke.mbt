@@ -207,25 +207,35 @@ pub async fn run_delivery_restart_recovery_smoke(
         received_bodies.val[0].contains("main-before-restart"),
         "mutable main push did not contain the pre-recovery document",
       )
+      delivery_restart_recovery_create(
+        channel, "main", "main-queued-before-restart",
+      )
       delivery_restart_recovery_restart_worker(
         channel, socket_dir, "main", "main-before-restart",
       )
       delivery_restart_recovery_create(channel, "main", "main-after-restart")
       delivery_restart_recovery_advance(channel, "main", 0L)
       delivery_restart_recovery_expect(
-        received_bodies.val.length() == 2,
-        "mutable main receiver got \{received_bodies.val.length()} pushes, expected one additional push",
+        received_bodies.val.length() == 3,
+        "mutable main receiver got \{received_bodies.val.length()} pushes, expected the queued and post-recovery pushes",
       )
       delivery_restart_recovery_expect(
-        received_bodies.val[1].contains("main-after-restart"),
+        received_bodies.val[1].contains("main-queued-before-restart"),
+        "mutable main recovery did not deliver the pre-restart queued document exactly once",
+      )
+      delivery_restart_recovery_expect(
+        received_bodies.val[2].contains("main-after-restart"),
         "mutable main push did not contain the post-recovery document",
       )
 
       // Non-main recovery: the branch shadow journal carries ConfigureDelivery,
-      // so recovery reinstalls the same subscription for later mutations.
+      // and the router-held delivery checkpoint restores queue/attempt state.
       let branch = "delivery-restart-branch"
       delivery_restart_recovery_configure(
         channel, branch, "branch-events", endpoint,
+      )
+      delivery_restart_recovery_create(
+        channel, branch, "branch-queued-before-restart",
       )
       delivery_restart_recovery_restart_worker(
         channel, socket_dir, branch, "branch-before-restart",
@@ -233,11 +243,15 @@ pub async fn run_delivery_restart_recovery_smoke(
       delivery_restart_recovery_create(channel, branch, "branch-after-restart")
       delivery_restart_recovery_advance(channel, branch, 0L)
       delivery_restart_recovery_expect(
-        received_bodies.val.length() == 3,
-        "non-main branch receiver got \{received_bodies.val.length()} total pushes, expected one additional push",
+        received_bodies.val.length() == 5,
+        "non-main branch receiver got \{received_bodies.val.length()} total pushes, expected the queued and post-recovery pushes",
       )
       delivery_restart_recovery_expect(
-        received_bodies.val[2].contains("branch-after-restart"),
+        received_bodies.val[3].contains("branch-queued-before-restart"),
+        "non-main branch recovery did not deliver the pre-restart queued document exactly once",
+      )
+      delivery_restart_recovery_expect(
+        received_bodies.val[4].contains("branch-after-restart"),
         "non-main branch push did not contain the post-recovery document",
       )
       let state_text = delivery_restart_recovery_state(channel, branch)

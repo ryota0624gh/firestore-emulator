@@ -14,6 +14,7 @@ pub(all) enum IpcFrame {
   Cancel
   ResponseMessage(Bytes)
   ResponseOperation(Bytes)
+  ResponseDeliveryCheckpoint(Bytes)
   ResponseEnd(status~ : Int32, message~ : String)
 }
 
@@ -61,6 +62,10 @@ fn encode_payload(frame : IpcFrame) -> Bytes {
     }
     ResponseOperation(payload) => {
       buf.write_byte(b'\x07')
+      buf.write_bytesview(payload[:])
+    }
+    ResponseDeliveryCheckpoint(payload) => {
+      buf.write_byte(b'\x08')
       buf.write_bytesview(payload[:])
     }
     ResponseEnd(status~, message~) => {
@@ -192,6 +197,7 @@ pub fn decode_frame_payload(payload : Bytes) -> IpcFrame raise {
     b'\x04' => Cancel
     b'\x05' => ResponseMessage(reader.read_rest())
     b'\x07' => ResponseOperation(reader.read_rest())
+    b'\x08' => ResponseDeliveryCheckpoint(reader.read_rest())
     b'\x06' => {
       let status = reader.read_int()
       let message = reader.read_len_string()

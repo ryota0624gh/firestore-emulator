@@ -244,7 +244,7 @@ async test "operation log replay reproduces delivery attempts from the same seed
 }
 
 ///|
-async test "recovery replay restores subscriptions without historical delivery attempts" {
+async test "recovery replay reconstructs the queue without delivery side effects" {
   let branch = "delivery-recovery-replay"
   let config =
     #|{"subscriptionId":"recovery","endpoint":"record://ack","ackDeadlineMs":5,"retryInitialBackoffMs":10,"retryMaxBackoffMs":20,"maxAttempts":2}
@@ -262,39 +262,140 @@ async test "recovery replay restores subscriptions without historical delivery a
   let recovered = replay_store.delivery_state(branch)
   assert_eq(recovered.subscriptions.length(), 1)
   assert_eq(recovered.attempts.length(), 0)
-  assert_eq(recovered.messages.length(), 0)
+  assert_eq(recovered.messages.length(), 1)
+  assert_eq(
+    recovered.messages[0].status,
+    @delivery.DeliveryMessageStatus::Pending,
+  )
   eventarc_create(replay_store, branch, "after-recovery")
   eventarc_advance(replay_store, branch, 0L)
-  assert_eq(recovered.attempts.length(), 1)
-  assert_true(recovered.delivered_payloads[0].contains("after-recovery"))
+  assert_eq(recovered.attempts.length(), 2)
+  assert_true(recovered.delivered_payloads[0].contains("before-recovery"))
+  assert_true(recovered.delivered_payloads[1].contains("after-recovery"))
 }
 
 ///|
-async test "recovery live tail keeps delivery for the operation that triggered recovery" {
-  let branch = "delivery-live-tail-recovery"
+async test "delivery checkpoint round trips retry backoff and dead letters" {
+  let state = eventarc_redelivery_scenario()
+  let encoded = @delivery.encode_delivery_state_json(state)
+  let decoded = @delivery.decode_delivery_state_json(encoded)
+  assert_eq(@delivery.encode_delivery_state_json(decoded), encoded)
+  assert_eq(decoded.attempts.length(), 2)
+  assert_eq(decoded.dead_letters.length(), 1)
+  assert_eq(decoded.messages[0].attempt_count, 2)
+  assert_eq(
+    decoded.messages[0].status,
+    @delivery.DeliveryMessageStatus::DeadLettered,
+  )
+}
+
+///|
+async test "recovery checkpoint restores acknowledged state without redelivery" {
+  let branch = "delivery-checkpoint-recovery"
   let config =
-    #|{"subscriptionId":"live-tail","endpoint":"record://ack"}
+    #|{"subscriptionId":"checkpoint","endpoint":"record://ack","ackDeadlineMs":5,"retryInitialBackoffMs":10,"retryMaxBackoffMs":20,"maxAttempts":2}
   let store = DocumentStore::new()
-  store.create_branch(branch, "main", 13L)
+  store.create_branch(branch, "main", 17L)
   eventarc_configure(store, branch, config)
-  eventarc_create(store, branch, "tail-write")
+  eventarc_create(store, branch, "before-recovery")
+  eventarc_advance(store, branch, 0L)
+  let checkpoint_text = @delivery.encode_delivery_state_json(
+    store.delivery_state(branch),
+  )
   let log = operation_log(store, branch)
 
   let replay_store = DocumentStore::new()
-  let replayed = replay_operation_log(
-    replay_store,
-    log,
-    recovery_replay=true,
-    recovery_live_tail=true,
-  )
-  assert_eq(replayed, log.entries)
+  ignore(replay_operation_log(replay_store, log, recovery_replay=true))
   let recovered = replay_store.delivery_state(branch)
-  assert_eq(recovered.subscriptions.length(), 1)
   assert_eq(recovered.attempts.length(), 0)
   assert_eq(recovered.messages.length(), 1)
+  @delivery.merge_delivery_recovery_checkpoint(
+    recovered,
+    @delivery.decode_delivery_state_json(checkpoint_text),
+  )
+  assert_eq(@delivery.encode_delivery_state_json(recovered), checkpoint_text)
+
+  eventarc_create(replay_store, branch, "after-recovery")
   eventarc_advance(replay_store, branch, 0L)
+  assert_eq(recovered.attempts.length(), 2)
+  assert_eq(recovered.delivered_payloads.length(), 2)
+  assert_true(recovered.delivered_payloads[0].contains("before-recovery"))
+  assert_true(recovered.delivered_payloads[1].contains("after-recovery"))
+}
+
+///|
+async test "recovery checkpoint continues retry backoff and dead letters deterministically" {
+  let branch = "delivery-checkpoint-retry"
+  let config =
+    #|{"subscriptionId":"retry-checkpoint","endpoint":"record://ack","ackTimeoutProbability":1.0,"ackDeadlineMs":5,"retryInitialBackoffMs":10,"retryMaxBackoffMs":20,"maxAttempts":2}
+  let store = DocumentStore::new()
+  store.create_branch(branch, "main", 3L)
+  eventarc_configure(store, branch, config)
+  eventarc_create(store, branch, "retry-write")
+  eventarc_advance(store, branch, 0L)
+  assert_eq(store.delivery_state(branch).attempts.length(), 1)
+  let checkpoint_text = @delivery.encode_delivery_state_json(
+    store.delivery_state(branch),
+  )
+  let log = operation_log(store, branch)
+
+  let replay_store = DocumentStore::new()
+  ignore(replay_operation_log(replay_store, log, recovery_replay=true))
+  let recovered = replay_store.delivery_state(branch)
+  assert_eq(recovered.attempts.length(), 0)
+  @delivery.merge_delivery_recovery_checkpoint(
+    recovered,
+    @delivery.decode_delivery_state_json(checkpoint_text),
+  )
+  assert_eq(@delivery.encode_delivery_state_json(recovered), checkpoint_text)
+
+  eventarc_advance(replay_store, branch, 9L)
   assert_eq(recovered.attempts.length(), 1)
-  assert_true(recovered.delivered_payloads[0].contains("tail-write"))
+  eventarc_advance(replay_store, branch, 1L)
+  assert_eq(recovered.attempts.length(), 2)
+  assert_eq(recovered.messages[0].attempt_count, 2)
+  assert_eq(
+    recovered.messages[0].status,
+    @delivery.DeliveryMessageStatus::DeadLettered,
+  )
+  assert_eq(recovered.dead_letters.length(), 1)
+  eventarc_advance(replay_store, branch, 20L)
+  assert_eq(recovered.attempts.length(), 2)
+}
+
+///|
+async test "recovery merge keeps journaled messages missing from the checkpoint pending" {
+  let branch = "delivery-checkpoint-live-tail"
+  let config =
+    #|{"subscriptionId":"tail-checkpoint","endpoint":"record://ack","delayMs":10,"ackDeadlineMs":5,"retryInitialBackoffMs":10,"retryMaxBackoffMs":20,"maxAttempts":2}
+  let store = DocumentStore::new()
+  store.create_branch(branch, "main", 19L)
+  eventarc_configure(store, branch, config)
+  eventarc_create(store, branch, "checkpointed-write")
+  let checkpoint_text = @delivery.encode_delivery_state_json(
+    store.delivery_state(branch),
+  )
+  eventarc_create(store, branch, "uncheckpointed-write")
+  let log = operation_log(store, branch)
+
+  let replay_store = DocumentStore::new()
+  ignore(replay_operation_log(replay_store, log, recovery_replay=true))
+  let recovered = replay_store.delivery_state(branch)
+  @delivery.merge_delivery_recovery_checkpoint(
+    recovered,
+    @delivery.decode_delivery_state_json(checkpoint_text),
+  )
+  assert_eq(recovered.messages.length(), 2)
+  assert_eq(recovered.messages[0].id, branch + "-delivery-1")
+  assert_eq(recovered.messages[1].id, branch + "-delivery-2")
+  assert_eq(recovered.next_sequence, 3L)
+  assert_eq(recovered.attempts.length(), 0)
+
+  eventarc_advance(replay_store, branch, 10L)
+  assert_eq(recovered.attempts.length(), 2)
+  assert_eq(recovered.delivered_payloads.length(), 2)
+  assert_true(recovered.delivered_payloads[0].contains("checkpointed-write"))
+  assert_true(recovered.delivered_payloads[1].contains("uncheckpointed-write"))
 }
 
 ///|
