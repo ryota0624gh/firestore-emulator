@@ -61,14 +61,47 @@ fn eventarc_delivery_content_length(head : String) -> Int32 {
 }
 
 ///|
+fn eventarc_delivery_header_value(head : String, name : String) -> String {
+  match head.split_once(name + ": ") {
+    Some((_before, suffix)) =>
+      match suffix.split_once("\r\n") {
+        Some((value, _rest)) => value.to_owned()
+        None => ""
+      }
+    None => ""
+  }
+}
+
+///|
+fn eventarc_delivery_receiver_write_request() -> @firestore.CreateDocumentRequest {
+  let document : @firestore.Document = Default::default()
+  document.fields["displayName"] = string_value("receiver-write")
+  let request : @firestore.CreateDocumentRequest = Default::default()
+  request.parent = document_crud_smoke_parent()
+  request.collection_id = "users"
+  request.document_id = "receiver-write"
+  request.document = Some(document)
+  request
+}
+
+///|
+fn eventarc_delivery_receiver_get_request() -> @firestore.GetDocumentRequest {
+  let request : @firestore.GetDocumentRequest = Default::default()
+  request.name = document_crud_smoke_parent() + "/users/receiver-write"
+  request
+}
+
+///|
 /// End-to-end Eventarc delivery smoke check. The receiver is a real cleartext
 /// local HTTP server and every emulator RPC crosses router/worker IPC.
 pub async fn run_eventarc_delivery_smoke(listen_addr : String) -> Unit {
   let (host, port) = @ipc.parse_host_port(listen_addr)
   let received_bodies : Ref[Array[String]] = Ref([])
+  let received_heads : Ref[Array[String]] = Ref([])
   let handler = async fn(conn : @tcp.Conn, _peer : @socket.Addr) {
     let head = conn.read_until("\r\n\r\n").unwrap_or("")
     let body = conn.read_exactly(eventarc_delivery_content_length(head))
+    received_heads.val.push(head)
     received_bodies.val.push(@utf8.decode(body[:]) catch { _ => "" })
     conn.write(
       "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -137,6 +170,28 @@ pub async fn run_eventarc_delivery_smoke(listen_addr : String) -> Unit {
         received_bodies.val[0].contains("\"time\":\"2024-01-01T00:00:00.001Z\""),
         "CloudEvent virtual RFC3339 time was not delivered",
       )
+      eventarc_delivery_smoke_expect(
+        received_bodies.val[0].contains(
+          "\"emulatorbranch\":\"\{eventarc_delivery_smoke_branch()}\"",
+        ),
+        "CloudEvent branch extension was not delivered",
+      )
+      let delivered_branch = eventarc_delivery_header_value(
+        received_heads.val[0],
+        "x-emulator-branch",
+      )
+      eventarc_delivery_smoke_expect(
+        delivered_branch == eventarc_delivery_smoke_branch(),
+        "receiver got branch header \{delivered_branch}, expected \{eventarc_delivery_smoke_branch()}",
+      )
+      eventarc_delivery_smoke_expect(
+        eventarc_delivery_header_value(
+          received_heads.val[1],
+          "x-emulator-branch",
+        ) ==
+        delivered_branch,
+        "duplicate request did not carry the same branch header",
+      )
       let state_payload = eventarc_delivery_smoke_single_response(
         eventarc_delivery_smoke_rpc(
           channel, @simulation.get_delivery_state_path, b"",
@@ -152,6 +207,36 @@ pub async fn run_eventarc_delivery_smoke(listen_addr : String) -> Unit {
       eventarc_delivery_smoke_expect(
         state_text.contains("duplicateAck"),
         "delivery state did not record duplicateAck",
+      )
+      ignore(
+        eventarc_delivery_smoke_single_response(
+          document_crud_smoke_rpc(
+            channel,
+            delivered_branch,
+            create_document_path,
+            document_crud_smoke_encode(
+              eventarc_delivery_receiver_write_request(),
+            ),
+          ),
+          "receiver-branch CreateDocument",
+        ),
+      )
+      let receiver_get_payload = eventarc_delivery_smoke_single_response(
+        document_crud_smoke_rpc(
+          channel,
+          delivered_branch,
+          get_document_path,
+          document_crud_smoke_encode(eventarc_delivery_receiver_get_request()),
+        ),
+        "receiver-branch GetDocument",
+      )
+      let receiver_document = document_crud_smoke_decode_document(
+        receiver_get_payload,
+      )
+      eventarc_delivery_smoke_expect(
+        receiver_document.fields.get("displayName") ==
+        Some(string_value("receiver-write")),
+        "receiver could not read its write on the delivered branch",
       )
       channel.close()
       pump.cancel()
