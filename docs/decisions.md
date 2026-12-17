@@ -29,3 +29,38 @@
   - No merge or promotion; branches are disposable.
 - Determinism scope is per branch. Branches are independent, so workers run
   in parallel without breaking per-branch replay.
+
+## Release and distribution policy (2026-12-17)
+
+- License: **Apache License 2.0**. The repository root contains the full
+  `LICENSE`, matching the existing `license = "Apache-2.0"` declaration in
+  `moon.mod`. Apache-2.0 keeps adoption simple while providing an explicit
+  patent grant; the emulator, documentation, and release binaries use the
+  same license.
+- Versioning follows [Semantic Versioning](https://semver.org/). The first
+  public release is `v0.1.0`; Git tags use the `vX.Y.Z` form while
+  `moon.mod` stores `X.Y.Z` without the leading `v`. Tags are created only
+  from verified `main` commits and are immutable once pushed. During the
+  `0.x` series, minor releases may contain breaking changes, which must be
+  called out in release notes; patch releases are for backwards-compatible
+  fixes.
+- GitHub Releases are the canonical binary distribution channel. Each
+  release contains platform-specific `.tar.gz` archives plus a SHA-256
+  checksum manifest. The release workflow also uploads the same files as
+  GitHub Actions artifacts so manual runs can be inspected before tagging,
+  but Actions artifacts are a short-lived validation/debug channel rather
+  than the supported distribution mechanism.
+- Initial release targets are `linux-x86_64`, `linux-arm64`, and
+  `macos-arm64`. Windows is not a release target because router/worker IPC
+  currently uses Unix domain sockets. musl and additional platforms are out
+  of scope until they have the same automated build and startup validation.
+- Build each target on a matching native GitHub Actions runner (currently
+  `ubuntu-24.04` for Linux x64, `ubuntu-24.04-arm` for Linux arm64, and an
+  arm64 macOS runner for macOS arm64) and run at least a startup smoke check
+  on that runner. MoonBit native
+  cross-compilation is possible through the global `MOON_CC`/`MOON_AR`
+  mechanism, but the upstream documentation describes it as best-effort;
+  cross builds use generated C, omit host-only prebuilt runtime objects,
+  and cannot run native tests for a different OS. Cross-compilation is
+  therefore not the primary release build path and must not be used to add
+  an unverified supported target.
