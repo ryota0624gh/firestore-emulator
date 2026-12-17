@@ -93,6 +93,8 @@ fault rules, parent branch, and idle TTL.
   are currently fully buffered and the incremental streaming direction.
 - [Feasibility gates](docs/feasibility-gates.md): architecture validation
   spikes and their current results.
+- [Release checklist](docs/release-checklist.md): pre-public-release verification
+  status, evidence, and explicitly unfinished items.
 
 ## Non-goals for v0.1
 
