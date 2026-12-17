@@ -12,7 +12,7 @@ version=$3
 output_dir=$4
 
 case "$target" in
-  linux-x86_64 | linux-arm64 | macos-arm64) ;;
+  linux-x86_64 | linux-arm64) ;;
   *)
     echo "unsupported release target: $target" >&2
     exit 2

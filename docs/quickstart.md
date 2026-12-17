@@ -11,8 +11,8 @@ of scope.
 ## 1. Get the binary
 
 Release archives are the intended GitHub Releases distribution for
-`linux-x86_64`, `linux-arm64`, and `macos-arm64`. Once the first release is
-published, the Linux x86_64 download is:
+`linux-x86_64` and `linux-arm64`. Once the first release is published, the
+Linux x86_64 download is:
 
 ```sh
 version=0.1.0
@@ -25,8 +25,7 @@ tar -xzf "${asset}.tar.gz"
 cd "$asset"
 ```
 
-On macOS, use `shasum -a 256 -c` instead of `sha256sum -c`. The archive contains
-the executable as `./firestore-emulator`.
+The archive contains the executable as `./firestore-emulator`.
 
 Until the first release asset is available, the same executable can be produced
 from a source checkout:
