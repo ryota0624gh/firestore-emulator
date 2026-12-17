@@ -56,14 +56,13 @@
   plus `LICENSE` and `README.md`. The quickstart depends on that stable
   layout, so release automation must preserve it unless the quickstart is
   updated in the same change.
-- Initial release targets are `linux-x86_64`, `linux-arm64`, and
-  `macos-arm64`. Windows is not a release target because router/worker IPC
+- Initial release targets are `linux-x86_64` and `linux-arm64`. macOS is not
+  a release target; Windows is not a release target because router/worker IPC
   currently uses Unix domain sockets. musl and additional platforms are out
   of scope until they have the same automated build and startup validation.
 - Build each target on a matching native GitHub Actions runner (currently
-  `ubuntu-24.04` for Linux x64, `ubuntu-24.04-arm` for Linux arm64, and an
-  arm64 macOS runner for macOS arm64) and run at least a startup smoke check
-  on that runner. MoonBit native
+  `ubuntu-24.04` for Linux x64 and `ubuntu-24.04-arm` for Linux arm64) and
+  run at least a startup smoke check on that runner. MoonBit native
   cross-compilation is possible through the global `MOON_CC`/`MOON_AR`
   mechanism, but the upstream documentation describes it as best-effort;
   cross builds use generated C, omit host-only prebuilt runtime objects,
