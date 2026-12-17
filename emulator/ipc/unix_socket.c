@@ -11,6 +11,21 @@
 #include <signal.h>
 #include <time.h>
 
+MOONBIT_FFI_EXPORT
+int32_t router_worker_errno_eagain(void) {
+  return EAGAIN;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t router_worker_errno_eintr(void) {
+  return EINTR;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t router_worker_errno_einprogress(void) {
+  return EINPROGRESS;
+}
+
 static int32_t configure_socket_fd(int fd) {
   int fd_flags = fcntl(fd, F_GETFD, 0);
   if (fd_flags < 0) {
