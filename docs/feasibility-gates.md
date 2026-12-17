@@ -11,6 +11,7 @@
    Result: [protobuf generation spike passed](../spikes/gate-002-protobuf/README.md).
 3. Router forwarding + worker pool throughput under 32 parallel branches
    (mixed CRUD/query, p99 latency), compared with the official emulator.
+   Result: [router performance spike passed](../spikes/gate-003-router-perf/README.md).
 4. A MoonBit client connects over plaintext gRPC and branch selection via
    metadata header works end to end.
    Result: [MoonBit client spike passed](../spikes/gate-004-moonbit-client/README.md).

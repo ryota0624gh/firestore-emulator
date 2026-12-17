@@ -10,8 +10,9 @@ of scope.
 
 ## 1. Get the binary
 
-Release archives are published on GitHub Releases for `linux-x86_64`,
-`linux-arm64`, and `macos-arm64`. For the Linux x86_64 example:
+Release archives are the intended GitHub Releases distribution for
+`linux-x86_64`, `linux-arm64`, and `macos-arm64`. Once the first release is
+published, the Linux x86_64 download is:
 
 ```sh
 version=0.1.0
