@@ -1,0 +1,88 @@
+namespace blood_gates
+
+pub const USAGE: str = "usage: blood-gates [--branches N] [--writes N] [--rounds N]\n"
+
+pub enum Fault {
+    Usage { message: str },
+    Numeric { message: str },
+}
+
+fn parse_u64_arg(flag: str, text: str) -> u64 fails { Fault } {
+    std.num.parse_u64(text) catch {
+        std.Malformed { .. } => fail Fault.Numeric { message: "$flag expects a u64, got `$text`" },
+        std.Overflow { .. } => fail Fault.Numeric { message: "$flag is too large: `$text`" },
+    }
+}
+
+fn parse_args(args: Vec<str>) -> (u64, u64, u64) fails { Fault } {
+    let branches: u64 = 8
+    let writes: u64 = 100_000
+    let rounds: u64 = 32
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--branches" {
+            if i + 1 >= args.len() { fail Fault.Usage { message: "--branches requires a value" } }
+            branches = parse_u64_arg("--branches", args[i + 1])?
+            i += 2
+        } else if args[i] == "--writes" {
+            if i + 1 >= args.len() { fail Fault.Usage { message: "--writes requires a value" } }
+            writes = parse_u64_arg("--writes", args[i + 1])?
+            i += 2
+        } else if args[i] == "--rounds" {
+            if i + 1 >= args.len() { fail Fault.Usage { message: "--rounds requires a value" } }
+            rounds = parse_u64_arg("--rounds", args[i + 1])?
+            i += 2
+        } else if args[i] == "--help" || args[i] == "-h" {
+            fail Fault.Usage { message: USAGE }
+        } else {
+            fail Fault.Usage { message: "unknown argument `${args[i]}`\n$USAGE" }
+        }
+    }
+    if branches == 0 { fail Fault.Usage { message: "--branches must be positive" } }
+    if rounds == 0 { fail Fault.Usage { message: "--rounds must be positive" } }
+    (branches, writes, rounds)
+}
+
+pub fn run_benchmark(branches: u64, writes: u64, rounds: u64) -> BenchmarkReport needs { std.tasks.Tasks } {
+    let workloads: Vec<BranchWorkload> = make_workloads(branches, writes, rounds)
+    let width: u64 = std.tasks.Tasks.width()
+    let warmup_workloads: Vec<BranchWorkload> = make_workloads(width, 1_000, 1)
+    let _warmup_outcomes: Vec<BranchOutcome> = std.tasks.par_map(warmup_workloads.view_of(), { workload => run_branch_workload(workload) })
+    let start_ns: u64 = std.perf.now_ns()
+    let outcomes: Vec<BranchOutcome> = std.tasks.par_map(workloads.view_of(), { workload => run_branch_workload(workload) })
+    let end_ns: u64 = std.perf.now_ns()
+    let wall_ns: u64 = end_ns - start_ns
+    let total_writes: u64 = branches * writes
+    let writes_per_second: u64 = if wall_ns == 0 { 0 } else { total_writes * 1_000_000_000 / wall_ns }
+    BenchmarkReport {
+        branches,
+        writes_per_branch: writes,
+        rounds_per_write: rounds,
+        task_width: width,
+        total_writes,
+        wall_ns,
+        writes_per_second,
+        checksum: checksum_outcomes(outcomes),
+    }
+}
+
+pub fn run_cli() -> u8 needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
+    let args: Vec<str> = std.os.args()
+    let (branches, writes, rounds) = parse_args(args)?
+    let report: BenchmarkReport = run_benchmark(branches, writes, rounds)
+    let out: str = std.json.encode(report)
+    std.sys.Stdio.write_out("$out\n")?
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, std.tasks.PoolTasks } {
+        try {
+            run_cli()?
+        } catch {
+            Fault.Usage { message } => { std.sys.Stdio.eprintln(message); 2u8 },
+            Fault.Numeric { message } => { std.sys.Stdio.eprintln(message); 2u8 },
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("io error (${path}): $kind"); 2u8 },
+        }
+    }
+}

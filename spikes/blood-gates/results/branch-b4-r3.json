@@ -1,0 +1,15 @@
+{
+  "average_cores_used": 3.344827586206897,
+  "branches": 4,
+  "checksum": 973061798615497998,
+  "elapsed_seconds_time": 0.58,
+  "gnu_time_cpu_percent": "334%",
+  "rounds_per_write": 64,
+  "system_cpu_seconds": 0.0,
+  "task_width": 8,
+  "total_writes": 8000000,
+  "user_cpu_seconds": 1.94,
+  "wall_ns": 575873889,
+  "writes_per_branch": 2000000,
+  "writes_per_second": 13891930
+}

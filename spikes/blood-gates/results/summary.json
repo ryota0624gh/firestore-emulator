@@ -1,0 +1,94 @@
+{
+  "branch_counts": [
+    1,
+    2,
+    4,
+    8,
+    16,
+    32
+  ],
+  "repeats": 3,
+  "rounds_per_write": 64,
+  "rows": [
+    {
+      "branches": 1,
+      "machine_core_utilization": 0.125,
+      "median_average_cores_used": 1.0,
+      "median_wall_ns": 1747170589,
+      "median_writes_per_second": 4578831,
+      "parallel_efficiency": 1.0,
+      "repeats": 3,
+      "rounds_per_write": 64,
+      "speedup_vs_one_branch": 1.0,
+      "task_width": 8,
+      "writes_per_branch": 8000000
+    },
+    {
+      "branches": 2,
+      "machine_core_utilization": 0.24515503875968989,
+      "median_average_cores_used": 1.961240310077519,
+      "median_wall_ns": 1091942653,
+      "median_writes_per_second": 7326392,
+      "parallel_efficiency": 0.8000286536017599,
+      "repeats": 3,
+      "rounds_per_write": 64,
+      "speedup_vs_one_branch": 1.6000573072035198,
+      "task_width": 8,
+      "writes_per_branch": 4000000
+    },
+    {
+      "branches": 4,
+      "machine_core_utilization": 0.4296875,
+      "median_average_cores_used": 3.4375,
+      "median_wall_ns": 575873889,
+      "median_writes_per_second": 13891930,
+      "parallel_efficiency": 0.7584867185532727,
+      "repeats": 3,
+      "rounds_per_write": 64,
+      "speedup_vs_one_branch": 3.0339468742130906,
+      "task_width": 8,
+      "writes_per_branch": 2000000
+    },
+    {
+      "branches": 8,
+      "machine_core_utilization": 0.9010416666666667,
+      "median_average_cores_used": 7.208333333333334,
+      "median_wall_ns": 239864276,
+      "median_writes_per_second": 33352194,
+      "parallel_efficiency": 0.9104996995958139,
+      "repeats": 3,
+      "rounds_per_write": 64,
+      "speedup_vs_one_branch": 7.283997596766511,
+      "task_width": 8,
+      "writes_per_branch": 1000000
+    },
+    {
+      "branches": 16,
+      "machine_core_utilization": 0.9261363636363635,
+      "median_average_cores_used": 7.409090909090908,
+      "median_wall_ns": 216320495,
+      "median_writes_per_second": 36982163,
+      "parallel_efficiency": 1.0095961993355946,
+      "repeats": 3,
+      "rounds_per_write": 64,
+      "speedup_vs_one_branch": 8.076769594684757,
+      "task_width": 8,
+      "writes_per_branch": 500000
+    },
+    {
+      "branches": 32,
+      "machine_core_utilization": 0.8405172413793104,
+      "median_average_cores_used": 6.724137931034483,
+      "median_wall_ns": 283008403,
+      "median_writes_per_second": 28267711,
+      "parallel_efficiency": 0.7716956303912506,
+      "repeats": 3,
+      "rounds_per_write": 64,
+      "speedup_vs_one_branch": 6.173565043130004,
+      "task_width": 8,
+      "writes_per_branch": 250000
+    }
+  ],
+  "started_at": "2026-12-26T08:45:10+0000",
+  "total_writes_per_run": 8000000
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "blood_gates"
+    version: "0.1.0"
+    entry: "blood_gates.main"
+    toolchain: "0.0.23"
+    caps: [.Env, .Stdio, .Scheduler]
+    test_caps: [.Env, .Stdio, .Scheduler]
+}
