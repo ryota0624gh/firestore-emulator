@@ -15,3 +15,8 @@
 4. A MoonBit client connects over plaintext gRPC and branch selection via
    metadata header works end to end.
    Result: [MoonBit client spike passed](../spikes/gate-004-moonbit-client/README.md).
+
+## Blood migration gates
+
+1. Blood `pkg/grpc` h2c unary/server-streaming/bidi-streaming/metadata spike.
+   Result: [basic shapes passed, with an event-driven Listen push limitation](../spikes/blood-gates/grpc-streams/README.md).
