@@ -16,7 +16,7 @@ canonical descriptor を前処理なしで入力すると失敗する。失敗�
 <descriptor-set>:1:2099: proto[E06] invalid_descriptor: explicit default values are not allowed in proto3
 ```
 
-canonical FileDescriptorSet は 26 files / 52,397 bytes。先頭付近にある `google/protobuf/descriptor.proto` は proto2 で explicit default value を持つが、bproto の descriptor reader は proto2 syntax を復元できず proto3 として検証するため、この診断で停止する。custom option payload だけを削ってもこのファイルが残るため失敗する。一方、`google/protobuf/descriptor.proto` と `google/api/*.proto` を closure から落とせば、custom option payload を残したままでも生成できることを確認した。
+canonical FileDescriptorSet は 26 files / 52,397 bytes。先頭付近にある `google/protobuf/descriptor.proto` は proto2 で explicit default value を持つ。bproto / proto.gen は proto3 schema 生成を対象としており、descriptor reader が FieldDescriptorProto の explicit default value を proto3 非対応として拒否するため、この診断で停止する。custom option payload だけを削ってもこのファイルが残るため失敗する。一方、`google/protobuf/descriptor.proto` と `google/api/*.proto` を closure から落とせば、custom option payload を残したままでも生成できることを確認した。
 
 ## 採用した descriptor 前処理
 
