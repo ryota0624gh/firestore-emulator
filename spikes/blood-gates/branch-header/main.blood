@@ -1,0 +1,185 @@
+namespace blood_branch_header
+
+priv const WRITE_PATH: str = "/emulator.v1.BranchGate/Write"
+priv const READ_PATH: str = "/emulator.v1.BranchGate/Read"
+priv const BRANCH_KEY: str = "x-emulator-branch"
+priv const DEFAULT_BRANCH: str = "main"
+
+priv struct BranchGateService {
+    values: Map<str, Vec<u8>>,
+}
+
+impl grpc.ServerHandler for BranchGateService {
+    fn start(mut h: Self, mut call: grpc.ServerCall) fails { grpc.Status } {
+        let path: str = call.path()
+        if path == WRITE_PATH || path == READ_PATH { return }
+        fail grpc.Status.unimplemented("unknown method: $path")
+    }
+
+    fn message(mut h: Self, mut call: grpc.ServerCall, payload: Vec<u8>) fails { grpc.Status } {
+        let path: str = call.path()
+        let request_metadata: grpc.Metadata = call.metadata()
+        let branch: str = request_metadata.get(BRANCH_KEY) ?? DEFAULT_BRANCH
+        if path == WRITE_PATH {
+            h.values.insert(branch, payload.clone())
+            call.send_message(std.bytes.of_str("ok"))?
+            call.finish(grpc.Status.ok())
+            return
+        }
+        if path == READ_PATH {
+            let empty: Vec<u8> = Vec.new()
+            let value: Vec<u8> = h.values.lookup_str(branch) ?? empty
+            call.send_message(move value)?
+            call.finish(grpc.Status.ok())
+            return
+        }
+    }
+
+    fn half_close(mut h: Self, mut call: grpc.ServerCall) fails { grpc.Status } {
+        let _ = call.id()
+    }
+
+    fn cancel(mut h: Self, mut call: grpc.ServerCall, cause: grpc.CancelCause) {
+        let _ = call.id()
+        let _ = cause
+    }
+}
+
+priv fn gate_server_run(move socket: http.H2Socket) -> ()
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let service = BranchGateService { values: Map.new<str, Vec<u8>>() }
+    let conn = grpc.ServerConnection.new(move socket, move service)
+    let started: u64 = std.sys.Clock.now()
+    while !conn.is_closed() && std.sys.Clock.now() - started < 8_000_000_000 {
+        let until: u64 = std.sys.Clock.now() + 2_000_000
+        conn.poll(until)
+    }
+    conn.close()
+}
+
+priv fn gate_serve(listener: std.os.Fd) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    let accepted: Option<std.os.Fd> = try { .Some(std.sys.Net.accept(listener)?) } catch { _err => { std.sys.Stdio.eprintln("branch gate accept failed"); .None } }
+    match accepted {
+        .Some { value: peer } => {
+            let socket: http.H2Socket = try {
+                http.H2Socket.accept(move peer, http.H2Config.streaming())?
+            } catch { _err => { std.sys.Stdio.eprintln("branch gate operation failed"); return false } }
+            gate_server_run(move socket)
+            true
+        },
+        .None => false,
+    }
+}
+
+priv fn gate_channel(port: u16) -> grpc.Channel
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup }
+    fails { grpc.Status } {
+    let cfg = grpc.ChannelConfig.cleartext("127.0.0.1", port)?
+        .with_private_ips()
+        .with_connect_timeout_ms(1_000)
+        .with_default_timeout_ms(2_000)
+    grpc.Channel.open(move cfg)?
+}
+
+priv fn bytes_eq(actual: Vec<u8>, expected: str) -> bool {
+    std.bytes.eq(actual.view_of(), expected)
+}
+
+priv fn unary_call(mut ch: grpc.Channel, path: str, payload: str, branch: str) -> Vec<u8>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { grpc.Status } {
+    let metadata = grpc.Metadata.new()
+    if !branch.is_empty() {
+        metadata.append(BRANCH_KEY, branch)?
+    }
+    let opts = grpc.CallOptions.default()
+        .with_timeout_ms(2_000)
+        .with_metadata(move metadata)
+    let reply = grpc.Channel.unary(mut ch, path, std.bytes.of_str(payload), move opts)?
+    reply.payload
+}
+
+priv fn expect_read(mut ch: grpc.Channel, branch: str, expected: str) -> ()
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { grpc.Status } {
+    let actual = unary_call(mut ch, READ_PATH, "", branch)?
+    if !bytes_eq(actual, expected) {
+        fail grpc.Status.internal("unexpected read payload")
+    }
+}
+
+priv fn expect_write(mut ch: grpc.Channel, value: str, branch: str) -> ()
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { grpc.Status } {
+    let actual = unary_call(mut ch, WRITE_PATH, value, branch)?
+    if !bytes_eq(actual, "ok") {
+        fail grpc.Status.internal("unexpected write payload")
+    }
+}
+
+priv fn gate_client_run(port: u16) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.HostLookup } {
+    let ch: grpc.Channel = try { gate_channel(port)? } catch { _err => { std.sys.Stdio.eprintln("branch gate operation failed"); return false } }
+    let ok: bool = try {
+        expect_read(mut ch, "branch-a", "")?
+        expect_write(mut ch, "alpha", "branch-a")?
+        expect_read(mut ch, "branch-a", "alpha")?
+        expect_read(mut ch, "branch-b", "")?
+
+        expect_write(mut ch, "beta", "branch-b")?
+        expect_read(mut ch, "branch-b", "beta")?
+        expect_read(mut ch, "branch-a", "alpha")?
+
+        expect_read(mut ch, "", "")?
+        expect_write(mut ch, "main-value", "")?
+        expect_read(mut ch, "", "main-value")?
+        expect_read(mut ch, "branch-a", "alpha")?
+        expect_read(mut ch, "branch-b", "beta")?
+        true
+    } catch { _err => { std.sys.Stdio.eprintln("branch gate client failed"); false } }
+    grpc.Channel.close(move ch)
+    ok
+}
+
+/// Runs the loopback branch-header gate. Returns true only when state written
+/// through one x-emulator-branch value is invisible to other branch values and
+/// to requests without the header.
+pub fn run_gate() -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.HostLookup, std.tasks.Tasks } {
+    let listener: std.os.Fd = try {
+        std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+    } catch { _err => { std.sys.Stdio.eprintln("branch gate operation failed"); return false } }
+    defer { std.sys.Net.close(move listener) ?? () }
+    let port: u16 = try { std.sys.Net.local_port(listener)? } catch { _err => { std.sys.Stdio.eprintln("branch gate operation failed"); return false } }
+    let both: bool = scope {
+        let task: std.tasks.Task<bool, std.tasks.NoError> = fork {
+            gate_client_run(port)
+        }
+        let server_ok: bool = gate_serve(listener)
+        let joined: Result<bool, std.tasks.NoError> = std.tasks.Task.join<bool, std.tasks.NoError>(move task)
+        let client_ok: bool = match joined { .Ok { value } => value, .Err { .. } => false }
+        server_ok && client_ok
+    }
+    both
+}
+
+priv fn write_result(ok: bool) -> u8 needs { std.sys.Stdio } {
+    let line: str = if ok { "blood branch header gate: pass\n" } else { "blood branch header gate: fail\n" }
+    match (try std.sys.Stdio.write_out(std.bytes.of_str(line))) {
+        .Ok(_) => if ok { 0 } else { 1 },
+        .Err(_) => 1,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { http.LiteralLookup, std.tasks.PoolTasks } {
+        write_result(run_gate())
+    }
+}
+
+test "branch header separates unary state" {
+    provide { std.sys.Host, http.LiteralLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+        assert run_gate()
+    }
+}
