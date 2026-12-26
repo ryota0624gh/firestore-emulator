@@ -106,3 +106,63 @@ upstream は外部 pull request を受け付けない方針なので、修正は
 - upstream reactor internals は performance 最適化で変更が入りやすく、fork patch の rebase cost が見積もりより増える可能性がある。
 - `ServerStreamKey` を public にする設計は upstream の ownership/visibility 方針と衝突する可能性がある。fork 内では pre-alpha 方針に従って破壊的変更を許容できるが、upstream 追従時に再設計が必要になる場合がある。
 - typed dispatcher 経由の API は今回の scope 外である。最初は raw bytes push で Firestore protobuf encoder と接続し、必要になれば typed API を別 issue で設計する。
+
+## 実装結果と採用 pin
+
+### 採用 pin
+
+- upstream base: `anomalyco/blood` v0.0.23 (`f3fc22cb0beab5bef698feaf274a7d472deb61af`)
+- 差分: [`pkg-grpc-push.patch`](pkg-grpc-push.patch)（`pkg/grpc` とその test のみ）
+- **fork の commit pin はまだ無い。** fork 作成が `HTTP 403: Resource not accessible by integration` で失敗したため、差分を patch として本 repository に保持する。fork を用意できたら patch を commit して push し、`.Git { url: <fork>, rev: <commit>, path: "pkg/grpc" }` の `rev` をここに記録する。
+
+適用手順（`blood-fork` は upstream の clone）:
+
+```sh
+git -C blood-fork checkout -b listen-push-api f3fc22cb0beab5bef698feaf274a7d472deb61af
+git -C blood-fork am /path/to/pkg-grpc-push.patch
+```
+
+### API
+
+- `serve_reactor_push(addr, port, workers, bus.share(), make_handler)`
+- `ServerCall.stream_key()` / `ServerCall.publish(data)`
+- `ServerPushBus.push_message(key, payload)`（`NotFound` / `QueueFull` / `MessageTooLarge`）
+- `ServerPushBus.take_events()`（`Published` / `Closed`）/ `ServerPushBus.wake_on_events(waker)`
+
+詳細は patch 内の `pkg/grpc/README.md`「Pushing from outside the server」を参照。
+
+方式決定からの差分:
+
+- handler は bus（linear 値）を保持できないため、購読登録は `publish` と `Published` event で application に渡す。
+- publish した stream は終了理由を問わず `Closed` event を出す。購読 cleanup は close hook ではなくこの event で行う。
+- 外部 push の上限は worker inbox ではなく stream ごと（64 messages / 8 MiB）。transport が詰まっている間は bus 側に保持する。
+
+### fork 更新手順
+
+1. `git fetch upstream --tags` で新しい tag を取得する。
+2. `listen-push-api` を新しい tag へ rebase（fork 上で共有済みなら tag を merge）する。
+3. `git diff --stat <tag>..HEAD` で差分が `pkg/grpc` 配下だけであることを確認する。
+4. 下記の検証を実行する。
+5. patch を `git format-patch <tag>..HEAD --stdout` で再生成し（fork がある場合は `rev` を更新し）、本節の pin を更新する。
+
+### 検証
+
+`BLOOD_STD_STORE=0 BLOOD_CALLS=off BLOOD_CC=/usr/bin/clang-18`、`--db target/grpc-verify/db`:
+
+| コマンド | 結果 |
+| --- | --- |
+| `blood check pkg/grpc/ pkg/proto/gen/ apps/bproto/` | ok |
+| `blood test --engine native pkg/grpc/ pkg/proto/gen/ apps/bproto/` | 411/411 pass |
+| 上記 test を `pkg/grpc/` に対し `BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1` | 203/203 pass |
+| `BASE_REF=f3fc22cb tools/kaizen-check --strict` | exit 0 |
+| `blood lint pkg/grpc/` | exit 1（未変更の upstream も exit 1。新規の指摘なし） |
+
+### 未検証事項
+
+- fork の commit を `.Git` 依存として解決・build すること（fork が無いため）。
+- `serve_reactor_push` 自体の起動経路。test は内部の `serve_reactor_shards_push` を使う。
+- `blood-dev ci ratchet-diff`（対象が `std` / `compiler` のみ）。
+- Linux x86_64 以外の platform。
+- 高負荷時の性能。新規 request と call 終了のたびに bus の lock を 1 回取る。
+- `take_events` の event queue は上限が無い。application が取り出し続ける必要がある。
+- typed dispatcher / `ServerConnection` からの push、server-initiated finish/error push（scope 外）。

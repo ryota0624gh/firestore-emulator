@@ -1,0 +1,1609 @@
+From 445fcf384d82e13b60bc904c7ef1b3c07249d908 Mon Sep 17 00:00:00 2001
+From: rt su <ryota0624.0101+gh@gmail.com>
+Date: Sat, 26 Dec 2026 11:56:03 +0000
+Subject: [PATCH] feat(grpc): push messages into pending reactor server streams
+
+Co-Authored-By: Devin AI <158243242+devin-ai-integration[bot]@users.noreply.github.com>
+---
+ pkg/grpc/README.md                    |   9 +
+ pkg/grpc/push.blood                   | 369 ++++++++++++++++++++++
+ pkg/grpc/push_tests.blood             | 432 ++++++++++++++++++++++++++
+ pkg/grpc/reactor_server.blood         |  31 +-
+ pkg/grpc/reactor_server/handler.blood | 360 +++++++++++++++++++--
+ pkg/grpc/server.blood                 |  22 ++
+ 6 files changed, 1195 insertions(+), 28 deletions(-)
+ create mode 100644 pkg/grpc/push.blood
+ create mode 100644 pkg/grpc/push_tests.blood
+
+diff --git a/pkg/grpc/README.md b/pkg/grpc/README.md
+index a5c699e3..1e2ba903 100644
+--- a/pkg/grpc/README.md
++++ b/pkg/grpc/README.md
+@@ -66,6 +66,15 @@ conn.close()
+ 
+ The app owns listener, accept loop, TLS identity/config and connection table; the runtime starts no thread/accept loop. `ServerConnection.poll` caps wait at the earliest active call deadline, treats read timeout as non-terminal, never throws to the accept loop. TLS uses `tls.ServerIdentity.from_pem(cert, key, names)`, `tls.TlsServer.from_config(tls.ServerConfig { identities, fallback: ..., alpn: ["h2"] })`, `http.accept_tls(fd, server, http.H2Config.streaming(), deadline)`; h2c uses `http.H2Socket.accept(fd, http.H2Config.streaming())`.
+ 
++## Pushing from outside the server
++
++`serve_reactor_push(addr, port, workers, bus.share(), make_handler)` is `serve_reactor` with every call addressable through a `ServerPushBus`, so an event elsewhere (another client's write) can send on a call a hook left pending. Raw `ServerHandler` only; `ServerConnection`, the typed dispatchers and `serve_unary_reactor` have no push.
++
++- **Subscribe.** Handlers cannot hold the bus (it is linear), so a hook calls `call.publish(data)` and the application's own task receives `ServerPushEvent.Published { key, data }` from `bus.take_events()`. `ServerStreamKey` is opaque, `Copy` and never reused. Every published stream later reports `Closed { key }` exactly once, however it ends; drop the subscription there.
++- **Waiting.** `bus.wake_on_events(poll.waker(std.sys.WAKE_TOKEN)?)` wakes a `Poll.wait` when events arrive. The event queue is unbounded: take it promptly.
++- **Push.** `bus.push_message(key, payload)` takes raw protobuf bytes, never blocks on the peer, and fails `PushError.NotFound`, `QueueFull` (64 messages or 8 MiB per stream) or `MessageTooLarge` (`max_send_message_bytes`). Order is FIFO per stream. Success means queued, not delivered. Initial metadata goes out with the first message if the handler sent none; there is no pushed finish or error.
++- **Backpressure.** A message stays in the bus while the stream's transport still holds unsent bytes (flow control) or the connection's output is above its high-water mark, so a slow reader ends in `QueueFull` without stalling sibling calls.
++
+ ## Configuration
+ 
+ - `cleartext(host, port)`/`cleartext_url(url)` is the only h2c opt-in (no TLS fallback); private/loopback stay refused until `.with_private_ips()`. `tls(host, port, roots)`/`tls_url(url, roots)` never cleartext, verifies only the supplied `tls.TrustStore` (never system/user store), verifies `url.host` as identity and requires ALPN `h2` over TLS 1.3; no insecure-skip-verify; private/loopback also need `.with_private_ips()`.
+diff --git a/pkg/grpc/push.blood b/pkg/grpc/push.blood
+new file mode 100644
+index 00000000..78b17b51
+--- /dev/null
++++ b/pkg/grpc/push.blood
+@@ -0,0 +1,369 @@
++/// Cross-thread message push into pending server streams served by [[serve_reactor_push]].
++namespace grpc;
++
++/// Opaque address of one server stream. Connection serials are never reused by a bus, so a key
++/// whose stream ended stays `NotFound` even when a later connection or stream reuses the same
++/// worker slot, socket or HTTP/2 stream id. Only meaningful to the bus that served the call.
++@derive(Copy, Eq, Show)
++pub struct ServerStreamKey {
++    priv lane: u64
++    priv connection: u64
++    priv stream: u32
++}
++
++/// Why [[ServerPushBus.push_message]] did not accept a message.
++@derive(Copy, Eq, Show)
++pub enum PushError {
++    /// The stream finished, was cancelled or expired, or its connection or server is gone.
++    NotFound
++    /// The stream already holds 64 messages or would exceed 8 MiB of undelivered payload.
++    QueueFull
++    /// The payload is larger than the call's `max_send_message_bytes`.
++    MessageTooLarge
++}
++
++/// What the server reports to the application, taken with [[ServerPushBus.take_events]].
++pub enum ServerPushEvent {
++    /// A handler hook called [[ServerCall.publish]].
++    Published { key: ServerStreamKey, data: Vec<u8> }
++    /// A stream that had published ended for any reason: drop its subscription.
++    Closed { key: ServerStreamKey }
++}
++
++priv struct PushStream {
++    published: bool = false
++    stream: u32
++    max_send: u64
++    queue: Vec<Vec<u8>>
++    bytes: u64 = 0
++    /// Set while the owning worker knows this stream has messages to deliver.
++    scheduled: bool = false
++}
++
++priv struct PushConn {
++    lane: u64
++    slot: u64
++    gen: u64
++    streams: Vec<PushStream>
++}
++
++@derive(Copy)
++priv struct PushReady {
++    slot: u64
++    gen: u64
++    stream: u32
++}
++
++priv linear struct PushLane {
++    waker: std.sys.Waker
++    ready: Vec<PushReady>
++}
++
++priv linear struct PushState {
++    lanes: Vec<PushLane>
++    conns: std.Map<u64, PushConn>
++    events: Vec<ServerPushEvent> = []
++    /// Woken when `events` stops being empty.
++    listeners: Vec<std.sys.Waker>
++    connections: u64 = 0
++}
++
++/// Shareable handle to the live streams of a push-enabled server. Producers call
++/// [[ServerPushBus.push_message]] from any thread; every handle must be
++/// [[ServerPushBus.release]]d.
++pub struct ServerPushBus {
++    priv enabled: bool
++    /// The worker this handle belongs to; meaningless on producer handles.
++    priv lane: u64 = 0
++    priv state: std.sync.Shared<std.sync.Mutex<PushState>>
++}
++
++priv fn server_push_bus(enabled: bool) -> ServerPushBus {
++    let lanes: Vec<PushLane> = Vec.new_linear<PushLane>()
++    let conns: std.Map<u64, PushConn> = std.Map.new()
++    let listeners: Vec<std.sys.Waker> = Vec.new_linear<std.sys.Waker>()
++    ServerPushBus {
++        enabled,
++        state: std.sync.Shared.new_mutex<PushState>(PushState { lanes, conns, listeners }),
++    }
++}
++
++pub fn ServerPushBus.new() -> ServerPushBus { server_push_bus(true) }
++
++pub fn ServerPushBus.share(bus: ServerPushBus) -> ServerPushBus {
++    ServerPushBus { enabled: bus.enabled, lane: bus.lane, state: std.sync.Shared.share(bus.state) }
++}
++
++pub fn ServerPushBus.release(move bus: ServerPushBus) {
++    let ServerPushBus { enabled, lane, state } = move bus
++    let _ = (enabled, lane)
++    std.sync.Shared.release_mutex_with<PushState>(move state, |move st: PushState| {
++        let PushState { lanes, conns, events, listeners, connections } = move st
++        let _ = (conns, events, connections)
++        std.Vec.drain_with<std.sys.Waker>(move listeners, |move waker: std.sys.Waker| { waker.release() })
++        std.Vec.drain_with<PushLane>(move lanes, |move lane: PushLane| {
++            let PushLane { waker, ready } = move lane
++            let _ = ready
++            waker.release()
++        })
++    })
++}
++
++/// Queues one raw response message (the protobuf bytes, without the gRPC envelope) for the
++/// stream `key` names and wakes its worker. Never blocks on the peer: messages the transport
++/// cannot take yet stay queued, up to 64 messages and 8 MiB per stream.
++///
++/// Messages of one stream are sent in the order they were accepted; initial metadata goes out
++/// with the first one if the handler has not sent it. Acceptance is not delivery: a stream that
++/// ends before the message is written discards it; drop the subscription on
++/// [[ServerPushEvent.Closed]].
++pub fn ServerPushBus.push_message(bus: ServerPushBus, key: ServerStreamKey, move payload: Vec<u8>) fails { PushError } {
++    let wake: Option<std.sys.Waker> = bus.state.with_mutex(|mut st: PushState| -> Option<std.sys.Waker> {
++        let .Some(conn) = st.conns.remove(key.connection) else { fail PushError.NotFound }
++        let outcome: std.Result<Option<PushReady>, PushError> = push_conn_enqueue(mut conn, key.stream, move payload)
++        let lane: u64 = conn.lane
++        st.conns.insert(key.connection, move conn)
++        match move outcome {
++            .Err { error } => fail error,
++            .Ok { value } => match move value {
++                .None => Option.None,
++                .Some(ready) => {
++                    st.lanes[lane].ready.push(move ready)
++                    Option.Some { value: st.lanes[lane].waker.share() }
++                },
++            },
++        }
++    })
++    server_push_wake(move wake)
++}
++
++priv fn server_push_wake(move wake: Option<std.sys.Waker>) {
++    match move wake {
++        .Some(waker) => {
++            waker.wake()
++            waker.release()
++        },
++        .None => (),
++    }
++}
++
++/// The events queued since the last call, oldest first. They accumulate until taken.
++pub fn ServerPushBus.take_events(bus: ServerPushBus) -> Vec<ServerPushEvent> {
++    bus.state.with_mutex(|mut st: PushState| -> Vec<ServerPushEvent> {
++        let none: Vec<ServerPushEvent> = []
++        std.mem.replace(mut st.events, move none)
++    })
++}
++
++/// Wakes `waker` whenever an event arrives in an empty queue, so a consumer can block in
++/// `Poll.wait` and then call [[ServerPushBus.take_events]]. The bus releases it.
++pub fn ServerPushBus.wake_on_events(bus: ServerPushBus, move waker: std.sys.Waker) {
++    let wake: Option<std.sys.Waker> = bus.state.with_mutex(|mut st: PushState| -> Option<std.sys.Waker> {
++        let now: Option<std.sys.Waker> = if st.events.len() > 0 { Option.Some { value: waker.share() } } else { Option.None }
++        st.listeners.push_linear(move waker)
++        now
++    })
++    server_push_wake(move wake)
++}
++
++/// Queues an event under the bus lock; the returned wakers are woken after it is released.
++priv fn push_state_emit(mut st: PushState, move event: ServerPushEvent, mut wakes: Vec<std.sys.Waker>) {
++    if st.events.len() == 0 {
++        for i in 0..st.listeners.len() { wakes.push_linear(st.listeners[i].share()) }
++    }
++    st.events.push(move event)
++}
++
++priv fn push_wake_all(move wakes: Vec<std.sys.Waker>) {
++    std.Vec.drain_with<std.sys.Waker>(move wakes, |move waker: std.sys.Waker| {
++        waker.wake()
++        waker.release()
++    })
++}
++
++priv fn push_state_closed(mut st: PushState, connection: u64, conn: PushConn, i: u64, mut wakes: Vec<std.sys.Waker>) {
++    if !conn.streams[i].published { return }
++    let key = ServerStreamKey { lane: conn.lane, connection, stream: conn.streams[i].stream }
++    push_state_emit(mut st, .Closed { key }, mut wakes)
++}
++
++priv fn push_state_drop_connection(mut st: PushState, connection: u64, mut wakes: Vec<std.sys.Waker>) {
++    let .Some(conn) = st.conns.remove(connection) else { return }
++    for i in 0..conn.streams.len() { push_state_closed(mut st, connection, conn, i, mut wakes) }
++}
++
++priv fn server_push_publish(bus: ServerPushBus, connection: u64, stream: u32, move data: Vec<u8>) {
++    let wakes: Vec<std.sys.Waker> = bus.state.with_mutex(|mut st: PushState| -> Vec<std.sys.Waker> {
++        let out: Vec<std.sys.Waker> = Vec.new_linear<std.sys.Waker>()
++        let .Some(conn) = st.conns.remove(connection) else { return out }
++        if push_conn_find(conn, stream) is .Some(i) {
++            conn.streams[i].published = true
++            let key = ServerStreamKey { lane: conn.lane, connection, stream }
++            push_state_emit(mut st, .Published { key, data }, mut out)
++        }
++        st.conns.insert(connection, move conn)
++        out
++    })
++    push_wake_all(move wakes)
++}
++
++priv fn push_conn_find(conn: PushConn, stream: u32) -> Option<u64> {
++    for i in 0..conn.streams.len() {
++        if conn.streams[i].stream == stream { return Option.Some { value: i } }
++    }
++    Option.None
++}
++
++/// Appends to a stream's queue; the returned entry must be handed to the worker.
++/// Appends to a stream's queue; the returned entry must be handed to the worker.
++priv fn push_conn_enqueue(mut conn: PushConn, stream: u32, move payload: Vec<u8>) -> std.Result<Option<PushReady>, PushError> {
++    let .Some(i) = push_conn_find(conn, stream) else { return std.Result.Err { error: PushError.NotFound } }
++    let n: u64 = payload.len()
++    if n > conn.streams[i].max_send { return std.Result.Err { error: PushError.MessageTooLarge } }
++    if conn.streams[i].queue.len() >= SERVER_MAX_QUEUED_ACTIONS
++        || n > SERVER_MAX_QUEUED_BYTES
++        || conn.streams[i].bytes > SERVER_MAX_QUEUED_BYTES - n {
++        return std.Result.Err { error: PushError.QueueFull }
++    }
++    conn.streams[i].queue.push(move payload)
++    conn.streams[i].bytes += n
++    if conn.streams[i].scheduled { return std.Result.Ok { value: Option.None } }
++    conn.streams[i].scheduled = true
++    std.Result.Ok { value: Option.Some { value: PushReady { slot: conn.slot, gen: conn.gen, stream } } }
++}
++
++/// Registers a worker; its `waker` is kept until the bus is released.
++priv fn server_push_attach(bus: ServerPushBus, move waker: std.sys.Waker) -> ServerPushBus {
++    let lane: u64 = bus.state.with_mutex(|mut st: PushState| -> u64 {
++        let index: u64 = st.lanes.len()
++        let ready: Vec<PushReady> = []
++        st.lanes.push_linear(PushLane { waker, ready })
++        index
++    })
++    ServerPushBus { enabled: bus.enabled, lane, state: std.sync.Shared.share(bus.state) }
++}
++
++/// Makes `stream` pushable. `connection` is 0 until the connection's first stream.
++priv fn server_push_open_stream(
++    bus: ServerPushBus,
++    mut connection: u64,
++    slot: u64,
++    gen: u64,
++    stream: u32,
++    max_send: u64,
++) {
++    let known: u64 = connection
++    connection = bus.state.with_mutex(|mut st: PushState| -> u64 {
++        let id: u64 = known
++        if id == 0 {
++            st.connections += 1
++            id = st.connections
++        }
++        let conn: PushConn = match st.conns.remove(id) {
++            .Some(found) => found,
++            .None => PushConn { lane: bus.lane, slot, gen, streams: [] },
++        }
++        if push_conn_find(conn, stream) is .None {
++            let queue: Vec<Vec<u8>> = []
++            conn.streams.push(PushStream { stream, max_send, queue })
++        }
++        st.conns.insert(id, move conn)
++        id
++    })
++}
++
++priv fn server_push_close_stream(bus: ServerPushBus, connection: u64, stream: u32) {
++    if !bus.enabled || connection == 0 { return }
++    let wakes: Vec<std.sys.Waker> = bus.state.with_mutex(|mut st: PushState| -> Vec<std.sys.Waker> {
++        let out: Vec<std.sys.Waker> = Vec.new_linear<std.sys.Waker>()
++        let .Some(conn) = st.conns.remove(connection) else { return out }
++        if push_conn_find(conn, stream) is .Some(i) {
++            push_state_closed(mut st, connection, conn, i, mut out)
++            try {
++                let _ = conn.streams.swap_remove(i)?
++            } catch {
++                std.NotFound { .. } => assert false,
++            }
++        }
++        st.conns.insert(connection, move conn)
++        out
++    })
++    push_wake_all(move wakes)
++}
++
++priv fn server_push_close_connection(bus: ServerPushBus, connection: u64) {
++    if !bus.enabled || connection == 0 { return }
++    let wakes: Vec<std.sys.Waker> = bus.state.with_mutex(|mut st: PushState| -> Vec<std.sys.Waker> {
++        let out: Vec<std.sys.Waker> = Vec.new_linear<std.sys.Waker>()
++        push_state_drop_connection(mut st, connection, mut out)
++        out
++    })
++    push_wake_all(move wakes)
++}
++
++/// The streams waiting for this worker.
++priv fn server_push_take_ready(bus: ServerPushBus) -> Vec<PushReady> {
++    let lane: u64 = bus.lane
++    bus.state.with_mutex(|mut st: PushState| -> Vec<PushReady> {
++        let none: Vec<PushReady> = []
++        std.mem.replace(mut st.lanes[lane].ready, move none)
++    })
++}
++
++/// Hands a stream that still has messages back to its worker's next event-loop turn.
++priv fn server_push_reschedule(bus: ServerPushBus, slot: u64, gen: u64, stream: u32) {
++    let lane: u64 = bus.lane
++    let wake: Option<std.sys.Waker> = bus.state.with_mutex(|mut st: PushState| -> Option<std.sys.Waker> {
++        st.lanes[lane].ready.push(PushReady { slot, gen, stream })
++        Option.Some { value: st.lanes[lane].waker.share() }
++    })
++    server_push_wake(move wake)
++}
++
++/// Takes the oldest queued message of a stream, clearing its schedule once none is left.
++priv fn server_push_pop(bus: ServerPushBus, connection: u64, stream: u32) -> Option<Vec<u8>> {
++    bus.state.with_mutex(|mut st: PushState| -> Option<Vec<u8>> {
++        let .Some(conn) = st.conns.remove(connection) else { return Option.None }
++        let out: Option<Vec<u8>> = Option.None
++        if push_conn_find(conn, stream) is .Some(i) {
++            let taken: Option<Vec<u8>> = try {
++                Option.Some { value: conn.streams[i].queue.remove(0)? }
++            } catch {
++                std.NotFound { .. } => Option.None,
++            }
++            if taken is .Some(payload) { conn.streams[i].bytes -= payload.len() }
++            if conn.streams[i].queue.len() == 0 { conn.streams[i].scheduled = false }
++            out = move taken
++        }
++        st.conns.insert(connection, move conn)
++        out
++    })
++}
++
++priv fn server_push_has_queued(bus: ServerPushBus, connection: u64, stream: u32) -> bool {
++    bus.state.with_mutex(|mut st: PushState| -> bool {
++        let .Some(conn) = st.conns.remove(connection) else { return false }
++        let queued: bool = match push_conn_find(conn, stream) {
++            .Some(i) => conn.streams[i].queue.len() > 0,
++            .None => false,
++        }
++        st.conns.insert(connection, move conn)
++        queued
++    })
++}
++
++/// Drops every stream a stopping worker owned.
++priv fn server_push_close_lane(bus: ServerPushBus) {
++    let lane: u64 = bus.lane
++    let wakes: Vec<std.sys.Waker> = bus.state.with_mutex(|mut st: PushState| -> Vec<std.sys.Waker> {
++        let out: Vec<std.sys.Waker> = Vec.new_linear<std.sys.Waker>()
++        for id in st.conns.keys() {
++            if st.conns.get_view(id) is .Some(conn) && conn.lane == lane {
++                push_state_drop_connection(mut st, id, mut out)
++            }
++        }
++        st.lanes[lane].ready = []
++        out
++    })
++    push_wake_all(move wakes)
++}
+diff --git a/pkg/grpc/push_tests.blood b/pkg/grpc/push_tests.blood
+new file mode 100644
+index 00000000..a3a4be58
+--- /dev/null
++++ b/pkg/grpc/push_tests.blood
+@@ -0,0 +1,432 @@
++/// Pushes from outside the reactor into pending server streams, over loopback h2c.
++namespace grpc;
++
++/// `/t.S/sub` stays pending and publishes its request, `/t.S/write` publishes a change, `/t.S/done`
++/// finishes on its first message.
++@derive(Copy)
++priv struct PsSvc {}
++
++impl ServerHandler for PsSvc {
++    fn start(mut _h: Self, mut _call: ServerCall) fails { Status } { () }
++    fn message(mut _h: Self, mut call: ServerCall, payload: Vec<u8>) fails { Status } {
++        if call.path_eq("/t.S/sub") { let _ = call.publish(payload.clone()) }
++        else if call.path_eq("/t.S/write") {
++            let _ = call.publish(payload.clone())
++            call.send_message(b"written".to_vec())?
++            call.finish(Status.ok())
++        } else {
++            call.finish(Status.ok())
++        }
++    }
++    fn half_close(mut _h: Self, mut _call: ServerCall) fails { Status } { () }
++    fn cancel(mut _h: Self, mut _call: ServerCall, _cause: CancelCause) { () }
++}
++
++/// The application side: what the bus reported so far.
++priv struct PsApp {
++    keys: Vec<ServerStreamKey> = []
++    requests: Vec<Vec<u8>> = []
++    closed: Vec<ServerStreamKey> = []
++}
++
++priv fn PsApp.drain(mut app: PsApp, push: ServerPushBus) {
++    for event in move push.take_events() {
++        match move event {
++            .Published { key, data } => {
++                app.keys.push(key)
++                app.requests.push(move data)
++            },
++            .Closed { key } => app.closed.push(key),
++        }
++    }
++}
++
++priv fn PsApp.await_published(mut app: PsApp, push: ServerPushBus, count: u64) needs { std.sys.Clock } {
++    let until: u64 = ps_give_up()
++    while app.keys.len() < count {
++        assert std.sys.Clock.now() < until
++        ps_tick()
++        app.drain(push)
++    }
++}
++
++priv fn PsApp.await_closed(mut app: PsApp, push: ServerPushBus, key: ServerStreamKey) needs { std.sys.Clock } {
++    let until: u64 = ps_give_up()
++    loop {
++        app.drain(push)
++        for closed in app.closed { if closed == key { return } }
++        assert std.sys.Clock.now() < until
++        ps_tick()
++    }
++}
++
++priv struct PsStream {
++    id: u32
++    data: std.bytes.Bytes
++    status: str = ""
++    reset: bool = false
++}
++
++priv struct PsClient {
++    fd: std.os.Fd
++    conn: http.H2Conn
++    out: std.bytes.Bytes
++    rx: std.bytes.Bytes
++    at: u64 = 0
++    streams: Vec<PsStream> = []
++    /// Return flow-control credit as data arrives.
++    credit: bool = true
++}
++
++priv fn ps_dead<T: ?Discard, X>(error: X) -> T {
++    assert false
++    ps_dead<T, X>(error)
++}
++
++priv fn ps_connect(port: u16) -> PsClient needs { std.sys.Net } {
++    let fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None) catch { e => ps_dead<std.os.Fd, std.sys.IoError>(e) }
++    std.sys.Net.set_nonblocking(fd, true) ?? ()
++    let out = std.bytes.Bytes.new()
++    let config = http.H2Config.streaming()
++    config.initial_stream_window = 65_535
++    let conn = http.H2Conn.open(.Client, config, mut out)
++    PsClient { fd, conn, out, rx: std.bytes.Bytes.new() }
++}
++
++priv fn PsClient.close(move c: PsClient) needs { std.sys.Net } {
++    let PsClient { fd, .. } = move c
++    std.sys.Net.close(move fd) ?? ()
++}
++
++priv fn PsClient.open(mut c: PsClient, path: str, timeout: str, body: [u8]) -> u32
++    needs { std.sys.Net } {
++    let headers: Vec<http.H2Field> = [
++        http.H2Field.new(":method", "POST"),
++        http.H2Field.new(":scheme", "http"),
++        http.H2Field.new(":authority", "localhost"),
++        http.H2Field.new(":path", path),
++        http.H2Field.new("content-type", "application/grpc"),
++        http.H2Field.new("te", "trailers"),
++    ]
++    if timeout != "" { headers.push(http.H2Field.new("grpc-timeout", timeout)) }
++    let id: u32 = c.conn.open_stream(move headers, false, mut c.out) catch { e => ps_dead<u32, http.H2Error>(e) }
++    let env = std.bytes.Bytes.new()
++    rt_grpc_env(mut env, body)
++    c.conn.send_data(id, env.view_of(), true, mut c.out) catch { _ => assert false }
++    c.streams.push(PsStream { id, data: std.bytes.Bytes.new() })
++    c.flush()
++    id
++}
++
++priv fn PsClient.flush(mut c: PsClient) needs { std.sys.Net } {
++    if c.out.len() == 0 { return }
++    std.sys.Net.send(c.fd, c.out.view_of()) catch { _ => assert false }
++    c.out.clear()
++}
++
++priv fn PsClient.find(c: PsClient, id: u32) -> u64 {
++    for i in 0..c.streams.len() {
++        if c.streams[i].id == id { return i }
++    }
++    0
++}
++
++/// Reads whatever the server has sent.
++priv fn PsClient.poll(mut c: PsClient) needs { std.sys.Net } {
++    ec_recv_avail(c.fd, mut c.rx)
++    while c.at < c.rx.len() {
++        let next: Option<http.H2StreamEvent> = c.conn.receive_stream(c.rx.view_of(), mut c.at, mut c.out) catch { e => ps_dead<Option<http.H2StreamEvent>, http.H2Error>(e) }
++        match move next {
++            .Some(.Headers { stream, headers, end_stream }) => {
++                if end_stream { c.streams[c.find(stream)].status = fail_sink_field(headers, "grpc-status") }
++            },
++            .Some(.Data { stream, bytes, end_stream: _ }) => {
++                c.streams[c.find(stream)].data.push_bytes(bytes.view_of())
++                if c.credit { c.grant(stream, bytes.len()) }
++            },
++            .Some(.Trailers { stream, trailers }) => {
++                c.streams[c.find(stream)].status = fail_sink_field(trailers, "grpc-status")
++            },
++            .Some(.Reset { stream, code: _ }) => c.streams[c.find(stream)].reset = true,
++            .Some(_) => (),
++            .None => break,
++        }
++    }
++    c.flush()
++}
++
++priv fn PsClient.grant(mut c: PsClient, id: u32, n: u64) {
++    c.conn.release_stream_capacity(id, n, mut c.out) catch { _ => assert false }
++}
++
++/// The complete response messages of stream `id`.
++priv fn PsClient.messages(c: PsClient, id: u32) -> Vec<Vec<u8>> {
++    let src: [u8] = c.streams[c.find(id)].data.view_of()
++    let out: Vec<Vec<u8>> = []
++    let at: u64 = 0
++    while at + 5 <= src.len {
++        let n: u64 = std.bytes.load_u32_be(src, at + 1u64).to_u64()
++        if at + 5 + n > src.len { break }
++        let message: Vec<u8> = []
++        message.push_bytes(src[at + 5 .. at + 5 + n])
++        out.push(move message)
++        at += 5 + n
++    }
++    out
++}
++
++priv fn ps_tick() needs { std.sys.Clock } {
++    std.sys.Clock.sleep(std.time.millis(1))
++}
++
++priv fn ps_give_up() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + 5_000_000_000 }
++
++priv fn ps_await_messages(mut c: PsClient, id: u32, count: u64)
++    needs { std.sys.Net, std.sys.Clock } {
++    let until: u64 = ps_give_up()
++    while c.messages(id).len() < count {
++        assert std.sys.Clock.now() < until
++        c.poll()
++        ps_tick()
++    }
++}
++
++priv fn ps_await_status(mut c: PsClient, id: u32)
++    needs { std.sys.Net, std.sys.Clock } {
++    let until: u64 = ps_give_up()
++    while c.streams[c.find(id)].status == "" {
++        assert std.sys.Clock.now() < until
++        c.poll()
++        ps_tick()
++    }
++}
++
++priv fn ps_push(push: ServerPushBus, key: ServerStreamKey, move payload: Vec<u8>) -> str {
++    try {
++        push.push_message(key, move payload)?
++        "ok"
++    } catch {
++        e => match e {
++            .NotFound => "NotFound",
++            .QueueFull => "QueueFull",
++            .MessageTooLarge => "MessageTooLarge",
++        },
++    }
++}
++
++priv fn ps_filled(n: u64, byte: u8) -> Vec<u8> { Vec.filled<u8>(n, byte) }
++
++/// Runs `body` against a push-enabled server with `workers` shard workers.
++@inline
++priv fn ps_serve(workers: u64, body: |u16, ServerPushBus| -> ())
++    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
++    let listener = http.listen(0)?
++    defer std.sys.Net.close_quiet(move listener)
++    std.sys.Net.set_nonblocking(listener, true)?
++    let port: u16 = std.sys.Net.local_port(listener)?
++    let fds: Vec<i32> = []
++    for _ in 0..workers { fds.push(listener.borrow().raw_fd()) }
++    let push = ServerPushBus.new()
++    defer push.release()
++    scope {
++        let tok = std.tasks.scope_token()
++        let server: std.tasks.Task<(), std.sys.IoError> = fork {
++            serve_reactor_shards_push<PsSvc>(push, fds, |_id: u64| -> PsSvc { PsSvc {} })?
++        }
++        body(port, push)
++        std.tasks.CancelToken.cancel(tok)
++        server.join()?
++    }
++}
++
++test "another client's write is pushed into pending streams in order, across workers" {
++    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
++        ps_serve(2, |port, push| {
++            let app = PsApp {}
++            let watcher = ps_connect(port)
++            let writer = ps_connect(port)
++            let sub: u32 = watcher.open("/t.S/sub", "", b"listen")
++            app.await_published(push, 1)
++            assert app.requests[0] == b"listen".to_vec() && watcher.messages(sub).len() == 0
++
++            let write: u32 = writer.open("/t.S/write", "", b"doc-1")
++            ps_await_status(mut writer, write)
++            assert writer.streams[0].status == "0"
++            app.await_published(push, 2)
++            assert ps_push(push, app.keys[0], app.requests[1].clone()) == "ok"
++            ps_await_messages(mut watcher, sub, 1)
++            // The finished write's key is dead, and reported so.
++            app.await_closed(push, app.keys[1])
++            assert ps_push(push, app.keys[1], b"late".to_vec()) == "NotFound"
++
++            for i in 0u64..20u64 { assert ps_push(push, app.keys[0], ps_filled(3, i.to_u8())) == "ok" }
++            ps_await_messages(mut watcher, sub, 21)
++            let got = watcher.messages(sub)
++            assert got[0] == b"doc-1".to_vec()
++            for i in 0u64..20u64 { assert got[i + 1] == ps_filled(3, i.to_u8()) }
++            assert watcher.streams[0].status == ""
++            watcher.close()
++            writer.close()
++        })?
++    }
++}
++
++test "a stream key never addresses a later connection or stream" {
++    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
++        ps_serve(1, |port, push| {
++            let app = PsApp {}
++            let first = ps_connect(port)
++            let second = ps_connect(port)
++            let a: u32 = first.open("/t.S/sub", "", b"")
++            app.await_published(push, 1)
++            let b: u32 = second.open("/t.S/sub", "", b"")
++            app.await_published(push, 2)
++            assert a == b && app.keys[0] != app.keys[1]
++
++            // The next connection takes the closed one's slot and socket number.
++            first.close()
++            app.await_closed(push, app.keys[0])
++            assert ps_push(push, app.keys[0], b"stale".to_vec()) == "NotFound"
++            let third = ps_connect(port)
++            let c: u32 = third.open("/t.S/sub", "", b"")
++            app.await_published(push, 3)
++            assert c == a && app.keys[2] != app.keys[0]
++            assert ps_push(push, app.keys[0], b"stale".to_vec()) == "NotFound"
++            assert ps_push(push, app.keys[2], b"fresh".to_vec()) == "ok"
++            ps_await_messages(mut third, c, 1)
++            assert third.messages(c)[0] == b"fresh".to_vec()
++            second.close()
++            third.close()
++        })?
++    }
++}
++
++test "cancelled and expired streams refuse pushes" {
++    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
++        ps_serve(1, |port, push| {
++            let app = PsApp {}
++            let client = ps_connect(port)
++            let cancelled: u32 = client.open("/t.S/sub", "", b"")
++            app.await_published(push, 1)
++            client.conn.reset(cancelled, http.H2Code.Cancel, mut client.out)
++            client.flush()
++            app.await_closed(push, app.keys[0])
++            assert ps_push(push, app.keys[0], b"late".to_vec()) == "NotFound"
++
++            let expiring: u32 = client.open("/t.S/sub", "200m", b"")
++            app.await_published(push, 2)
++            app.await_closed(push, app.keys[1])
++            assert ps_push(push, app.keys[1], b"late".to_vec()) == "NotFound"
++            ps_await_status(mut client, expiring)
++            assert client.streams[client.find(expiring)].status == "4"
++            assert client.messages(expiring).len() == 0
++            client.close()
++        })?
++    }
++}
++
++test "a stopping server closes its streams and wakes the event consumer" {
++    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
++        let listener = http.listen(0)?
++        defer std.sys.Net.close_quiet(move listener)
++        std.sys.Net.set_nonblocking(listener, true)?
++        let port: u16 = std.sys.Net.local_port(listener)?
++        let fds: Vec<i32> = [listener.borrow().raw_fd()]
++        let client = ps_connect(port)
++        defer client.close()
++        let _ = client.open("/t.S/sub", "", b"")
++        let poll = std.sys.Poll.open()?
++        defer std.sys.Poll.close(mut poll) ?? ()
++        let bus = ServerPushBus.new()
++        defer bus.release()
++        bus.wake_on_events(poll.waker(std.sys.WAKE_TOKEN)?)
++        let events: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
++        let app = PsApp {}
++        scope {
++            let tok = std.tasks.scope_token()
++            let server: std.tasks.Task<(), std.sys.IoError> = fork {
++                serve_reactor_shards_push<PsSvc>(bus, fds, |_id: u64| -> PsSvc { PsSvc {} })?
++            }
++            assert (std.sys.Poll.wait(mut poll, mut events, .Some(5_000_000_000)) ?? 0u64) == 1
++            app.drain(bus)
++            std.tasks.CancelToken.cancel(tok)
++            server.join()?
++        }
++        app.drain(bus)
++        assert app.keys.len() == 1 && app.closed.len() == 1 && app.closed[0] == app.keys[0]
++        assert ps_push(bus, app.keys[0], b"late".to_vec()) == "NotFound"
++    }
++}
++
++test "flow control holds pushes in a bounded queue without blocking other calls" {
++    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
++        ps_serve(1, |port, push| {
++            let app = PsApp {}
++            let client = ps_connect(port)
++            client.credit = false
++            let slow: u32 = client.open("/t.S/sub", "", b"")
++            app.await_published(push, 1)
++            let other: u32 = client.open("/t.S/sub", "", b"")
++            app.await_published(push, 2)
++
++            assert ps_push(push, app.keys[0], ps_filled(4_194_305, 1)) == "MessageTooLarge"
++            // Larger than the stream window: the tail waits for credit in the transport.
++            assert ps_push(push, app.keys[0], ps_filled(100_000, 0)) == "ok"
++            let until: u64 = ps_give_up()
++            while client.streams[0].data.len() < 60_000 {
++                assert std.sys.Clock.now() < until
++                client.poll()
++                ps_tick()
++            }
++            for i in 0u64..64u64 { assert ps_push(push, app.keys[0], ps_filled(10, i.to_u8())) == "ok" }
++            assert ps_push(push, app.keys[0], ps_filled(10, 64)) == "QueueFull"
++
++            // A sibling stream and another call on the same connection still complete.
++            client.credit = true
++            assert ps_push(push, app.keys[1], b"sibling".to_vec()) == "ok"
++            ps_await_messages(mut client, other, 1)
++            let done: u32 = client.open("/t.S/done", "", b"")
++            ps_await_status(mut client, done)
++            assert client.streams[client.find(done)].status == "0"
++            assert client.messages(slow).len() == 0
++
++            client.grant(slow, client.streams[0].data.len())
++            client.flush()
++            ps_await_messages(mut client, slow, 65)
++            let got = client.messages(slow)
++            assert got[0].len() == 100_000
++            for i in 0u64..64u64 { assert got[i + 1] == ps_filled(10, i.to_u8()) }
++            assert ps_push(push, app.keys[0], b"after".to_vec()) == "ok"
++            ps_await_messages(mut client, slow, 66)
++            client.close()
++        })?
++    }
++}
++
++test "the push queue is bounded by bytes and drains large messages" {
++    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
++        ps_serve(1, |port, push| {
++            let app = PsApp {}
++            let client = ps_connect(port)
++            client.credit = false
++            let sub: u32 = client.open("/t.S/sub", "", b"")
++            app.await_published(push, 1)
++            assert ps_push(push, app.keys[0], ps_filled(100_000, 0)) == "ok"
++            let until: u64 = ps_give_up()
++            while client.streams[0].data.len() < 60_000 {
++                assert std.sys.Clock.now() < until
++                client.poll()
++                ps_tick()
++            }
++            for _ in 0u64..2u64 { assert ps_push(push, app.keys[0], ps_filled(4_194_304, 2)) == "ok" }
++            assert ps_push(push, app.keys[0], b"x".to_vec()) == "QueueFull"
++            client.credit = true
++            client.grant(sub, client.streams[0].data.len())
++            client.flush()
++            ps_await_messages(mut client, sub, 3)
++            assert client.messages(sub)[2].len() == 4_194_304
++            client.close()
++        })?
++    }
++}
++
+diff --git a/pkg/grpc/reactor_server.blood b/pkg/grpc/reactor_server.blood
+index 206c17cc..6457fa5e 100644
+--- a/pkg/grpc/reactor_server.blood
++++ b/pkg/grpc/reactor_server.blood
+@@ -1013,19 +1013,44 @@ pub fn serve_reactor<H: ServerHandler>(
+     port: u16,
+     workers: u64,
+     make_handler: |u64| -> H from {},
++) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
++    let push: ServerPushBus = server_push_bus(false)
++    let outcome: std.Result<(), std.sys.IoError> = try {
++        serve_reactor_push<H>(addr, port, workers, push, make_handler)?
++        std.Result.Ok { value: () }
++    } catch {
++        err => std.Result.Err { error: err }
++    }
++    push.release()
++    match outcome {
++        .Ok { .. } => (),
++        .Err { error } => fail error,
++    }
++}
++
++/// [[serve_reactor]], with every call addressable through `push`: handlers read
++/// [[ServerCall.stream_key]] or call [[ServerCall.publish]], and other tasks take
++/// [[ServerPushBus.take_events]] and send with [[ServerPushBus.push_message]].
++/// Each new request and ended call takes the bus lock once.
++pub fn serve_reactor_push<H: ServerHandler>(
++    addr: u32,
++    port: u16,
++    workers: u64,
++    push: ServerPushBus,
++    make_handler: |u64| -> H from {},
+ ) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+     let count: u64 = if workers < 1 { 1 } else { workers }
+     if count <= 1 {
+         let (lfd, lraw) = rc_single_setup(addr, port)?
+         defer std.sys.Net.close_quiet(move lfd)
+-        reactor_worker_in_place<H>(0, lraw, make_handler)?
++        reactor_worker_in_place<H>(push, 0, lraw, make_handler)?
+         return
+     }
+     if std.os.SO_REUSEPORT == 15 {
+         let shards: http.ListenerShards = http.listen_shards(addr, port, count)?
+         let fds = rc_shard_fds(shards, count)
+         defer shards.close()
+-        serve_reactor_shards<H>(fds, make_handler)?
++        serve_reactor_shards_push<H>(push, fds, make_handler)?
+         return
+     }
+     let (lfd, lraw, acceptor, acc_wake) = rc_acceptor_open(addr, port)?
+@@ -1037,7 +1062,7 @@ pub fn serve_reactor<H: ServerHandler>(
+         let jobs: Vec<std.tasks.Task<(), std.sys.IoError>> = Vec.new_linear()
+         for i in 0..count {
+             let job: std.tasks.Task<(), std.sys.IoError> = fork {
+-                run_reactor_worker<H>(i, -1, inboxes, ready_ch, stop, root_err, acc_wake, true, make_handler)?
++                run_reactor_worker_push<H>(i, -1, inboxes, ready_ch, stop, root_err, acc_wake, true, push, make_handler)?
+             }
+             jobs.push_linear(move job)
+         }
+diff --git a/pkg/grpc/reactor_server/handler.blood b/pkg/grpc/reactor_server/handler.blood
+index b282745f..6bad4833 100644
+--- a/pkg/grpc/reactor_server/handler.blood
++++ b/pkg/grpc/reactor_server/handler.blood
+@@ -5,6 +5,11 @@ namespace grpc;
+ // Generic ServerHandler reactor connection state
+ // ---------------------------------------------------------------------------
+ 
++priv struct PushRecord {
++    stream: u32
++    data: Vec<u8>
++}
++
+ priv struct ReactorSlot<H: ServerHandler> {
+     gen: u64
+     fd: i32
+@@ -32,6 +37,13 @@ priv struct ReactorSlot<H: ServerHandler> {
+     active_deadlines: u64
+     early_pending: u64
+     scratch_actions: Vec<ServerAction>
++    /// Push address of this connection; `push_connection` stays 0 without a push bus.
++    push_lane: u64 = 0
++    push_connection: u64 = 0
++    /// Streams whose pushed messages wait for the transport.
++    push_blocked: Vec<u32> = []
++    /// Data published by calls that are no longer in `calls`.
++    push_outbox: Vec<PushRecord> = []
+ }
+ 
+ priv fn reactor_slot_new<H: ServerHandler>(gen: u64, fd: i32, move handler: H) -> ReactorSlot<H> {
+@@ -188,6 +200,10 @@ priv fn ReactorSlot.take_call<H: ServerHandler>(mut s: ReactorSlot<H>, stream: u
+ }
+ 
+ priv fn ReactorSlot.retire_call<H: ServerHandler>(mut s: ReactorSlot<H>, move call: ServerCall) {
++    if s.push_connection != 0 {
++        let stream: u32 = call.id()
++        for data in move server_call_take_published(mut call) { s.push_outbox.push(PushRecord { stream, data }) }
++    }
+     if call.is_request_open() || !call.is_closed() {
+         let cid: u32 = call.id()
+         if call.deadline_ns() is .Some { s.active_deadlines += 1 }
+@@ -319,6 +335,9 @@ priv fn ReactorSlot.on_headers<H: ServerHandler>(
+     )
+     let accepted: AcceptedEncodings = if accepts_gzip { .IdentityOrGzip } else { .IdentityOnly }
+     server_call_set_accepted_encodings(mut call, accepted)
++    if s.push_connection != 0 {
++        server_call_set_stream_key(mut call, ServerStreamKey { lane: s.push_lane, connection: s.push_connection, stream })
++    }
+     if call.is_deadline_due(now) {
+         call.finish(Status.deadline_exceeded("deadline exceeded"))
+         s.apply_call_actions(mut call)
+@@ -737,6 +756,118 @@ priv fn ReactorSlot.handle_event<H: ServerHandler>(
+     }
+ }
+ 
++// ---------------------------------------------------------------------------
++// Pushed messages
++// ---------------------------------------------------------------------------
++
++/// Makes a new request stream pushable before its `start` hook can publish the key.
++priv fn reactor_push_open<H: ServerHandler>(mut s: ReactorSlot<H>, push: ServerPushBus, idx: u64, stream: u32) {
++    if !push.enabled { return }
++    s.push_lane = push.lane
++    server_push_open_stream(push, mut s.push_connection, idx, s.gen, stream, s.limits.max_send_message_bytes)
++}
++
++priv fn reactor_push_reconcile<H: ServerHandler>(mut s: ReactorSlot<H>, push: ServerPushBus, stream: u32) {
++    if s.push_connection == 0 { return }
++    let retired: Vec<PushRecord> = move s.push_outbox
++    s.push_outbox = []
++    for record in move retired {
++        let PushRecord { stream: from, data } = move record
++        server_push_publish(push, s.push_connection, from, move data)
++    }
++    if s.find_call(stream) is .Some(i) {
++        for data in move server_call_take_published(mut s.calls[i]) {
++            server_push_publish(push, s.push_connection, stream, move data)
++        }
++    }
++    let live: bool = match s.find_call(stream) {
++        .Some { value: i } => !s.calls[i].is_closed(),
++        .None => false,
++    }
++    if !live { server_push_close_stream(push, s.push_connection, stream) }
++}
++
++/// `handle_event`, keeping the bus in step with the streams it opens and ends.
++priv fn reactor_slot_dispatch<H: ServerHandler>(
++    mut s: ReactorSlot<H>,
++    move event: http.H2StreamEvent,
++    push: ServerPushBus,
++    idx: u64,
++) needs { std.sys.Clock } {
++    if !push.enabled {
++        s.handle_event(move event)
++        return
++    }
++    let stream: u32 = match event {
++        .Headers { stream, .. } => {
++            reactor_push_open<H>(mut s, push, idx, stream)
++            stream
++        },
++        .Data { stream, .. } => stream,
++        .Trailers { stream, .. } => stream,
++        .Reset { stream, .. } => {
++            server_push_close_stream(push, s.push_connection, stream)
++            stream
++        },
++        .Informational { .. } => 0u32,
++        .GoAway { .. } => 0u32,
++    }
++    s.handle_event(move event)
++    if stream != 0 { reactor_push_reconcile<H>(mut s, push, stream) }
++}
++
++/// Expires due calls, retiring their keys before the cancel hooks run.
++priv fn reactor_slot_expire<H: ServerHandler>(mut s: ReactorSlot<H>, push: ServerPushBus, now: u64) {
++    if s.push_connection != 0 && s.active_deadlines > 0 {
++        for i in 0..s.calls.len() {
++            if s.calls[i].is_deadline_due(now) {
++                server_push_close_stream(push, s.push_connection, s.calls[i].id())
++            }
++        }
++    }
++    s.expire_due(now)
++}
++
++priv fn reactor_slot_transport_full<H: ServerHandler>(s: ReactorSlot<H>, stream: u32) -> bool {
++    s.conn.queued_out(stream) > 0 || rc_queued_len(s.out_at, s.output) >= RC_OUT_HIGH_WATER
++}
++
++/// Moves one blocked stream's messages into the transport while flow control and the socket
++/// buffer take them, at most one queue's worth per turn. Returns whether messages remain.
++priv fn reactor_slot_deliver<H: ServerHandler>(mut s: ReactorSlot<H>, push: ServerPushBus, stream: u32) -> bool
++    needs { std.sys.Clock } {
++    let sent: u64 = 0
++    while sent < SERVER_MAX_QUEUED_ACTIONS && !s.conn_failed {
++        let idx: u64 = match s.find_call(stream) {
++            .Some { value: i } => i,
++            .None => return false,
++        }
++        if s.calls[idx].is_closed() { return false }
++        if s.calls[idx].deadline_ns() is .Some && s.calls[idx].is_deadline_due(std.sys.Clock.now()) {
++            return false
++        }
++        if reactor_slot_transport_full<H>(s, stream) { return true }
++        let payload: Vec<u8> = match server_push_pop(push, s.push_connection, stream) {
++            .Some(next) => next,
++            .None => return false,
++        }
++        let call: ServerCall = match s.take_call_at(idx) {
++            .Some(found) => found,
++            .None => return false,
++        }
++        try {
++            call.send_message(move payload)?
++        } catch {
++            status => call.finish(status)
++        }
++        s.apply_call_actions(mut call)
++        s.retire_call(move call)
++        reactor_push_reconcile<H>(mut s, push, stream)
++        sent += 1
++    }
++    server_push_has_queued(push, s.push_connection, stream)
++}
++
+ // ---------------------------------------------------------------------------
+ // Generic ServerHandler worker
+ // ---------------------------------------------------------------------------
+@@ -907,7 +1038,13 @@ priv fn reactor_scan<H: ServerHandler>(w: ReactorWorker<H>) -> (Option<u64>, boo
+     (earliest, any_early)
+ }
+ 
+-priv fn ReactorWorker.expire_slot<H: ServerHandler>(mut w: ReactorWorker<H>, i: u64, now: u64, slot_due: bool) -> Option<H>
++priv fn ReactorWorker.expire_slot<H: ServerHandler>(
++    mut w: ReactorWorker<H>,
++    push: ServerPushBus,
++    i: u64,
++    now: u64,
++    slot_due: bool,
++) -> Option<H>
+     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+     let taken: Option<ReactorSlot<H>> = rc_take<ReactorSlot<H>>(mut w.slots[i])
+     let s: ReactorSlot<H> = match move taken {
+@@ -915,10 +1052,16 @@ priv fn ReactorWorker.expire_slot<H: ServerHandler>(mut w: ReactorWorker<H>, i:
+         .None => return Option.None,
+     }
+     if slot_due {
+-        s.expire_due(now)
++        reactor_slot_expire<H>(mut s, push, now)
+     } else {
+         s.cleanup_early_responses()
+     }
++    w.settle_slot(push, i, move s)
++}
++
++/// Flushes a slot taken out of `w.slots[i]` and puts it back, or closes it.
++priv fn ReactorWorker.settle_slot<H: ServerHandler>(mut w: ReactorWorker<H>, push: ServerPushBus, i: u64, move s: ReactorSlot<H>) -> Option<H>
++    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+     let before_q: u64 = rc_queued_len(s.out_at, s.output)
+     let ok: bool = match s.flush() {
+         .Failed => false,
+@@ -927,6 +1070,7 @@ priv fn ReactorWorker.expire_slot<H: ServerHandler>(mut w: ReactorWorker<H>, i:
+     if ok {
+         let queued: u64 = rc_queued_len(s.out_at, s.output)
+         if s.conn_failed {
++            server_push_close_connection(push, s.push_connection)
+             s.disconnect()
+             if queued == 0 {
+                 ok = false
+@@ -944,12 +1088,13 @@ priv fn ReactorWorker.expire_slot<H: ServerHandler>(mut w: ReactorWorker<H>, i:
+         w.slots[i] = Option.Some { value: move s }
+         return Option.None
+     }
++    server_push_close_connection(push, s.push_connection)
+     reactor_slot_close<H>(mut s, mut w.poll)
+     let ReactorSlot { handler, .. } = move s
+     Option.Some { value: move handler }
+ }
+ 
+-priv fn ReactorWorker.expire_all<H: ServerHandler>(mut w: ReactorWorker<H>)
++priv fn ReactorWorker.expire_all<H: ServerHandler>(mut w: ReactorWorker<H>, push: ServerPushBus)
+     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+     let (earliest, any_early) = reactor_scan<H>(w)
+     let now: u64 = 0
+@@ -971,15 +1116,87 @@ priv fn ReactorWorker.expire_all<H: ServerHandler>(mut w: ReactorWorker<H>)
+             .None => (false, false, false),
+         }
+         if close_now {
++            w.forget_slot(push, i)
+             w.close_slot_at(i)
+             continue
+         }
+         if !slot_due && !slot_early { continue }
+-        let _ = w.expire_slot(i, now, slot_due)
++        let _ = w.expire_slot(push, i, now, slot_due)
++    }
++}
++
++/// Retires the keys of a slot that is about to close.
++priv fn ReactorWorker.forget_slot<H: ServerHandler>(w: ReactorWorker<H>, push: ServerPushBus, i: u64) {
++    match w.slots[i] {
++        .Some { value: s } => server_push_close_connection(push, s.push_connection),
++        .None => (),
+     }
+ }
+ 
+-priv fn ReactorWorker.prepare_wait<H: ServerHandler>(mut w: ReactorWorker<H>) -> (Option<u64>, Option<u64>)
++/// Delivers pushed messages to the slot at `idx`: first `added`, then every blocked stream.
++priv fn ReactorWorker.pump_slot<H: ServerHandler>(
++    mut w: ReactorWorker<H>,
++    push: ServerPushBus,
++    idx: u64,
++    gen: u64,
++    added: Option<u32>,
++) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
++    if idx >= w.slots.len() { return }
++    let taken: Option<ReactorSlot<H>> = rc_take<ReactorSlot<H>>(mut w.slots[idx])
++    let s: ReactorSlot<H> = match move taken {
++        .Some(found) => found,
++        .None => return,
++    }
++    if s.gen != gen || s.closing {
++        w.slots[idx] = Option.Some { value: move s }
++        return
++    }
++    if added is .Some(stream) { s.push_blocked.push(stream) }
++    if s.active_deadlines > 0 { reactor_slot_expire<H>(mut s, push, std.sys.Clock.now()) }
++    let waiting: Vec<u32> = move s.push_blocked
++    s.push_blocked = []
++    for stream in waiting {
++        if reactor_slot_deliver<H>(mut s, push, stream) { s.push_blocked.push(stream) }
++    }
++    let _ = w.settle_slot(push, idx, move s)
++    // Streams the flushed transport can take again get no socket event, so take another turn.
++    let kept_slot: Option<ReactorSlot<H>> = rc_take<ReactorSlot<H>>(mut w.slots[idx])
++    let s2: ReactorSlot<H> = match move kept_slot {
++        .Some(found) => found,
++        .None => return,
++    }
++    let still: Vec<u32> = move s2.push_blocked
++    s2.push_blocked = []
++    for stream in still {
++        if reactor_slot_transport_full<H>(s2, stream) {
++            s2.push_blocked.push(stream)
++        } else {
++            server_push_reschedule(push, idx, gen, stream)
++        }
++    }
++    w.slots[idx] = Option.Some { value: move s2 }
++}
++
++priv fn ReactorWorker.drain_push<H: ServerHandler>(mut w: ReactorWorker<H>, push: ServerPushBus)
++    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
++    if !push.enabled { return }
++    for ready in server_push_take_ready(push) {
++        w.pump_slot(push, ready.slot, ready.gen, Option.Some { value: ready.stream })
++    }
++}
++
++/// Resumes blocked deliveries after socket activity opened a window or drained output.
++priv fn ReactorWorker.resume_push<H: ServerHandler>(mut w: ReactorWorker<H>, push: ServerPushBus, idx: u64, gen: u64)
++    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
++    if !push.enabled || idx >= w.slots.len() { return }
++    let blocked: bool = match w.slots[idx] {
++        .Some { value: s } => s.gen == gen && s.push_blocked.len() > 0,
++        .None => false,
++    }
++    if blocked { w.pump_slot(push, idx, gen, Option.None) }
++}
++
++priv fn ReactorWorker.prepare_wait<H: ServerHandler>(mut w: ReactorWorker<H>, push: ServerPushBus) -> (Option<u64>, Option<u64>)
+     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+     let (earliest, any_early) = reactor_scan<H>(w)
+     let now: u64 = 0
+@@ -993,7 +1210,7 @@ priv fn ReactorWorker.prepare_wait<H: ServerHandler>(mut w: ReactorWorker<H>) ->
+         .None => false,
+     }
+     let next_earliest: Option<u64> = if due || any_early {
+-        w.expire_all()
++        w.expire_all(push)
+         have_now = false
+         let (e2, _) = reactor_scan<H>(w)
+         e2
+@@ -1010,7 +1227,12 @@ priv fn ReactorWorker.prepare_wait<H: ServerHandler>(mut w: ReactorWorker<H>) ->
+     (timeout, next_earliest)
+ }
+ 
+-priv fn ReactorWorker.handle_readable<H: ServerHandler>(mut w: ReactorWorker<H>, idx: u64, expected_gen: u64)
++priv fn ReactorWorker.handle_readable<H: ServerHandler>(
++    mut w: ReactorWorker<H>,
++    push: ServerPushBus,
++    idx: u64,
++    expected_gen: u64,
++)
+     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+     let taken: Option<ReactorSlot<H>> = rc_take<ReactorSlot<H>>(mut w.slots[idx])
+     let slot = match taken {
+@@ -1062,6 +1284,7 @@ priv fn ReactorWorker.handle_readable<H: ServerHandler>(mut w: ReactorWorker<H>,
+             } catch {
+                 http.H2Error { stream, code } => {
+                     if stream != 0 {
++                        server_push_close_stream(push, s.push_connection, stream)
+                         s.on_reset(stream, code.to_u32())
+                         if s.in_at > before { retry_frame = true }
+                     } else {
+@@ -1074,9 +1297,10 @@ priv fn ReactorWorker.handle_readable<H: ServerHandler>(mut w: ReactorWorker<H>,
+             if retry_frame { continue }
+             match move fast_ev {
+                 .DataSlice { stream, start, stop, end_stream } => {
+-                    if s.active_deadlines > 0 { s.expire_due(std.sys.Clock.now()) }
++                    if s.active_deadlines > 0 { reactor_slot_expire<H>(mut s, push, std.sys.Clock.now()) }
+                     if s.conn_failed { conn_failed = true; break }
+                     s.on_data_slice(stream, start, stop, end_stream)
++                    reactor_push_reconcile<H>(mut s, push, stream)
+                     if s.conn_failed { conn_failed = true; break }
+                     continue
+                 },
+@@ -1090,6 +1314,7 @@ priv fn ReactorWorker.handle_readable<H: ServerHandler>(mut w: ReactorWorker<H>,
+             } catch {
+                 http.H2Error { stream, code } => {
+                     if stream != 0 {
++                        server_push_close_stream(push, s.push_connection, stream)
+                         s.on_reset(stream, code.to_u32())
+                         if s.in_at > before { retry_frame = true }
+                     } else {
+@@ -1103,9 +1328,9 @@ priv fn ReactorWorker.handle_readable<H: ServerHandler>(mut w: ReactorWorker<H>,
+             match ev {
+                 .None => break,
+                 .Some { value: event } => {
+-                    if s.active_deadlines > 0 { s.expire_due(std.sys.Clock.now()) }
++                    if s.active_deadlines > 0 { reactor_slot_expire<H>(mut s, push, std.sys.Clock.now()) }
+                     if s.conn_failed { conn_failed = true; break }
+-                    s.handle_event(move event)
++                    reactor_slot_dispatch<H>(mut s, move event, push, idx)
+                     if s.conn_failed { conn_failed = true; break }
+                 },
+             }
+@@ -1127,11 +1352,13 @@ priv fn ReactorWorker.handle_readable<H: ServerHandler>(mut w: ReactorWorker<H>,
+         let _: bool = try { s.conn.finish()?; true } catch { http.H2Error { .. } => false }
+     }
+     if io_failed || flush_failed {
++        server_push_close_connection(push, s.push_connection)
+         reactor_slot_close<H>(mut s, mut w.poll)
+         return
+     }
+     let queued: u64 = rc_queued_len(s.out_at, s.output)
+     if eof || conn_failed {
++        server_push_close_connection(push, s.push_connection)
+         s.disconnect()
+         if queued == 0 {
+             rc_deregister(mut w.poll, s.fd)
+@@ -1143,13 +1370,19 @@ priv fn ReactorWorker.handle_readable<H: ServerHandler>(mut w: ReactorWorker<H>,
+         s.close_deadline = rc_saturating_add(std.sys.Clock.now(), RC_CLOSE_DRAIN_NS)
+     }
+     if !reactor_slot_sync_interest<H>(mut w.poll, mut s, idx, queued, false) {
++        server_push_close_connection(push, s.push_connection)
+         reactor_slot_close<H>(mut s, mut w.poll)
+         return
+     }
+     w.slots[idx] = Option.Some { value: move s }
+ }
+ 
+-priv fn ReactorWorker.handle_writable<H: ServerHandler>(mut w: ReactorWorker<H>, idx: u64, expected_gen: u64)
++priv fn ReactorWorker.handle_writable<H: ServerHandler>(
++    mut w: ReactorWorker<H>,
++    push: ServerPushBus,
++    idx: u64,
++    expected_gen: u64,
++)
+     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+     let taken: Option<ReactorSlot<H>> = rc_take<ReactorSlot<H>>(mut w.slots[idx])
+     let slot = match taken {
+@@ -1165,6 +1398,7 @@ priv fn ReactorWorker.handle_writable<H: ServerHandler>(mut w: ReactorWorker<H>,
+     let keep: bool = true
+     match s.flush() {
+         .Failed => {
++            server_push_close_connection(push, s.push_connection)
+             reactor_slot_close<H>(mut s, mut w.poll)
+             keep = false
+         },
+@@ -1173,10 +1407,12 @@ priv fn ReactorWorker.handle_writable<H: ServerHandler>(mut w: ReactorWorker<H>,
+     if keep {
+         let queued: u64 = rc_queued_len(s.out_at, s.output)
+         if queued == 0 && s.closing {
++            server_push_close_connection(push, s.push_connection)
+             reactor_slot_close<H>(mut s, mut w.poll)
+             return
+         }
+         if !reactor_slot_sync_interest<H>(mut w.poll, mut s, idx, queued, queued < before_queued) {
++            server_push_close_connection(push, s.push_connection)
+             reactor_slot_close<H>(mut s, mut w.poll)
+             keep = false
+         }
+@@ -1212,6 +1448,32 @@ priv fn run_reactor_worker<H: ServerHandler>(
+     acc_wake: Vec<std.sys.Waker>,
+     publish: bool,
+     make_handler: |u64| -> H from {},
++) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
++    let push: ServerPushBus = server_push_bus(false)
++    let outcome: std.Result<(), std.sys.IoError> = try {
++        run_reactor_worker_push<H>(worker_id, listener, inboxes, wakers, stop, root_err, acc_wake, publish, push, make_handler)?
++        std.Result.Ok { value: () }
++    } catch {
++        err => std.Result.Err { error: err }
++    }
++    push.release()
++    match outcome {
++        .Ok { .. } => (),
++        .Err { error } => fail error,
++    }
++}
++
++priv fn run_reactor_worker_push<H: ServerHandler>(
++    worker_id: u64,
++    listener: i32,
++    inboxes: std.sync.Shared<std.sync.Mutex<Vec<Vec<i32>>>>,
++    wakers: std.sync.Channel<RcWorkerWake>,
++    stop: std.sync.WaitFlag,
++    root_err: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>,
++    acc_wake: Vec<std.sys.Waker>,
++    publish: bool,
++    push: ServerPushBus,
++    make_handler: |u64| -> H from {},
+ ) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+     let .Some(poll) = rc_open_worker_poll(worker_id, listener, wakers, stop, root_err, publish)? else { return }
+     let events: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+@@ -1220,10 +1482,15 @@ priv fn run_reactor_worker<H: ServerHandler>(
+         poll, events, slots, listener, worker_id, gen_next: 1,
+         accept: RcAcceptState { armed: listener >= 0 },
+     }
++    let lane: ServerPushBus = if push.enabled {
++        server_push_attach(push, w.poll.waker(std.sys.WAKE_TOKEN)?)
++    } else {
++        push.share()
++    }
+     let loop_err: Option<std.sys.IoError> = Option.None
+     loop {
+         if rc_stopping(stop) || w.listener < -1 { break }
+-        let (timeout, next_earliest) = w.prepare_wait()
++        let (timeout, next_earliest) = w.prepare_wait(lane)
+         let ready_n: u64 = match rc_prepare_and_wait(w.listener, mut w.accept, mut w.poll, mut w.events, timeout, false, 0u64) {
+             .Ok { value: n } => n,
+             .Err { error } => {
+@@ -1233,7 +1500,7 @@ priv fn run_reactor_worker<H: ServerHandler>(
+         }
+         if rc_stopping(stop) { break }
+         if next_earliest is .Some(at) && std.sys.Clock.now() >= at {
+-            w.expire_all()
++            w.expire_all(lane)
+             let (e2, _) = reactor_scan<H>(w)
+             next_earliest = e2
+         }
+@@ -1253,6 +1520,7 @@ priv fn run_reactor_worker<H: ServerHandler>(
+             }
+             if raw == std.sys.WAKE_TOKEN.raw {
+                 w.drain_inbox(inboxes, make_handler)
++                w.drain_push(lane)
+                 continue
+             }
+             let idx: u64 = raw & 0xffff_ffffu64
+@@ -1260,7 +1528,7 @@ priv fn run_reactor_worker<H: ServerHandler>(
+             if idx >= w.slots.len() { continue }
+             if ev.readable || ev.hangup {
+                 if next_earliest is .Some(at) && std.sys.Clock.now() >= at {
+-                    w.expire_all()
++                    w.expire_all(lane)
+                     let (e3, _) = reactor_scan<H>(w)
+                     next_earliest = e3
+                 }
+@@ -1269,7 +1537,8 @@ priv fn run_reactor_worker<H: ServerHandler>(
+                     .None => false,
+                 }
+                 if alive {
+-                    w.handle_readable(idx, gen)
++                    w.handle_readable(lane, idx, gen)
++                    w.resume_push(lane, idx, gen)
+                     let may_have_dl: bool = match w.slots[idx] {
+                         .Some { value: s } => s.active_deadlines > 0 || s.closing || s.stall_deadline > 0,
+                         .None => false,
+@@ -1285,23 +1554,32 @@ priv fn run_reactor_worker<H: ServerHandler>(
+                     .Some { value: s } => s.gen == gen,
+                     .None => false,
+                 }
+-                if exists { w.handle_writable(idx, gen) }
++                if exists {
++                    w.handle_writable(lane, idx, gen)
++                    w.resume_push(lane, idx, gen)
++                }
+             }
+             if ev.error {
+                 let exists: bool = match w.slots[idx] {
+                     .Some { value: s } => s.gen == gen,
+                     .None => false,
+                 }
+-                if exists { w.close_slot_at(idx) }
++                if exists {
++                    w.forget_slot(lane, idx)
++                    w.close_slot_at(idx)
++                }
+             }
+         }
+         if accept_failed { break }
+     }
++    if lane.enabled { server_push_close_lane(lane) }
++    lane.release()
+     reactor_worker_shutdown<H>(move w)
+     if loop_err is .Some(err) { fail err }
+ }
+ 
+ priv fn reactor_worker_shared<H: ServerHandler>(
++    push: ServerPushBus,
+     worker_id: u64,
+     listener: i32,
+     wakers: std.sync.Channel<RcWorkerWake>,
+@@ -1313,7 +1591,7 @@ priv fn reactor_worker_shared<H: ServerHandler>(
+     let inboxes = rc_inboxes_new(1u64)
+     let no_wake: Vec<std.sys.Waker> = Vec.new_linear<std.sys.Waker>()
+     let outcome: std.Result<(), std.sys.IoError> = try {
+-        run_reactor_worker<H>(worker_id, listener, inboxes, wakers, stop, root_err, no_wake, publish, make_handler)?
++        run_reactor_worker_push<H>(worker_id, listener, inboxes, wakers, stop, root_err, no_wake, publish, push, make_handler)?
+         std.Result.Ok { value: () }
+     } catch {
+         err => std.Result.Err { error: err }
+@@ -1322,6 +1600,7 @@ priv fn reactor_worker_shared<H: ServerHandler>(
+ }
+ 
+ priv fn reactor_worker_in_place<H: ServerHandler>(
++    push: ServerPushBus,
+     worker_id: u64,
+     listener: i32,
+     make_handler: |u64| -> H from {},
+@@ -1330,7 +1609,7 @@ priv fn reactor_worker_in_place<H: ServerHandler>(
+     let stop = std.sync.WaitFlag.new()
+     let root_err = std.sync.Shared.new_mutex<Option<std.sys.IoError>>(Option.None)
+     let outcome: std.Result<(), std.sys.IoError> = try {
+-        reactor_worker_shared<H>(worker_id, listener, wakers, stop, root_err, false, make_handler)?
++        reactor_worker_shared<H>(push, worker_id, listener, wakers, stop, root_err, false, make_handler)?
+         std.Result.Ok { value: () }
+     } catch {
+         err => std.Result.Err { error: err }
+@@ -1345,6 +1624,25 @@ priv fn reactor_worker_in_place<H: ServerHandler>(
+ priv fn serve_reactor_shards<H: ServerHandler>(
+     listeners: Vec<i32>,
+     make_handler: |u64| -> H from {},
++) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
++    let push: ServerPushBus = server_push_bus(false)
++    let outcome: std.Result<(), std.sys.IoError> = try {
++        serve_reactor_shards_push<H>(push, listeners, make_handler)?
++        std.Result.Ok { value: () }
++    } catch {
++        err => std.Result.Err { error: err }
++    }
++    push.release()
++    match outcome {
++        .Ok { .. } => (),
++        .Err { error } => fail error,
++    }
++}
++
++priv fn serve_reactor_shards_push<H: ServerHandler>(
++    push: ServerPushBus,
++    listeners: Vec<i32>,
++    make_handler: |u64| -> H from {},
+ ) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+     let count: u64 = listeners.len()
+     if count == 0u64 { return }
+@@ -1357,7 +1655,7 @@ priv fn serve_reactor_shards<H: ServerHandler>(
+             let lid: i32 = listeners[i]
+             let job: std.tasks.Task<(), std.sys.IoError> = fork {
+                 let res: std.Result<(), std.sys.IoError> = try {
+-                    reactor_worker_shared<H>(i, lid, wakers, stop, root_err, true, make_handler)?
++                    reactor_worker_shared<H>(push, i, lid, wakers, stop, root_err, true, make_handler)?
+                     std.Result.Ok { value: () }
+                 } catch {
+                     err => std.Result.Err { error: err }
+@@ -1389,17 +1687,29 @@ priv fn rc_t_reactor_add_conn<H: ServerHandler>(mut w: ReactorWorker<H>, fd: i32
+     w.add_connection(fd, move handler)
+ }
+ priv fn rc_t_reactor_expire_slot<H: ServerHandler>(mut w: ReactorWorker<H>, i: u64, now: u64, slot_due: bool) -> Option<H> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+-    w.expire_slot(i, now, slot_due)
++    let push: ServerPushBus = server_push_bus(false)
++    let out: Option<H> = w.expire_slot(push, i, now, slot_due)
++    push.release()
++    out
+ }
+ priv fn rc_t_reactor_expire_all<H: ServerHandler>(mut w: ReactorWorker<H>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+-    w.expire_all()
++    let push: ServerPushBus = server_push_bus(false)
++    w.expire_all(push)
++    push.release()
+ }
+ priv fn rc_t_reactor_readable<H: ServerHandler>(mut w: ReactorWorker<H>, idx: u64, gen: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+-    w.handle_readable(idx, gen)
++    let push: ServerPushBus = server_push_bus(false)
++    w.handle_readable(push, idx, gen)
++    push.release()
+ }
+ priv fn rc_t_reactor_writable<H: ServerHandler>(mut w: ReactorWorker<H>, idx: u64, gen: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+-    w.handle_writable(idx, gen)
++    let push: ServerPushBus = server_push_bus(false)
++    w.handle_writable(push, idx, gen)
++    push.release()
+ }
+ priv fn rc_t_reactor_prepare_wait<H: ServerHandler>(mut w: ReactorWorker<H>) -> (Option<u64>, Option<u64>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+-    w.prepare_wait()
++    let push: ServerPushBus = server_push_bus(false)
++    let out: (Option<u64>, Option<u64>) = w.prepare_wait(push)
++    push.release()
++    out
+ }
+diff --git a/pkg/grpc/server.blood b/pkg/grpc/server.blood
+index 3305df89..226f5a5c 100644
+--- a/pkg/grpc/server.blood
++++ b/pkg/grpc/server.blood
+@@ -58,6 +58,8 @@ pub struct ServerCall {
+     priv queued_bytes: u64
+     priv trailing_metadata: Metadata
+     priv limits: EnvelopeLimits
++    priv push_key: Option<ServerStreamKey> = .None
++    priv published: Vec<Vec<u8>> = []
+ }
+ 
+ /// Constructs the runtime-owned call state for one accepted request head.
+@@ -95,6 +97,19 @@ pub fn ServerCall.new(
+ @inline(always)
+ pub fn ServerCall.id(c: ServerCall) -> u32 { c.stream }
+ 
++/// Address for [[ServerPushBus.push_message]], readable from `start` on. `None` unless the call
++/// is served by [[serve_reactor_push]].
++pub fn ServerCall.stream_key(c: ServerCall) -> Option<ServerStreamKey> { c.push_key }
++
++/// Hands `data` to the application as a [[ServerPushEvent.Published]] once the hook returns;
++/// this is how a handler records a subscription or reports a write. Returns false, discarding
++/// `data`, unless the call is served by [[serve_reactor_push]]. Calls from `cancel` are ignored.
++pub fn ServerCall.publish(mut c: ServerCall, move data: Vec<u8>) -> bool {
++    if c.push_key is .None { return false }
++    c.published.push(move data)
++    true
++}
++
+ /// Exact request `:path` (for example `/buildlog.v1.BuildLog/GetRun`).
+ pub fn ServerCall.path(c: ServerCall) -> str { c.path.clone() }
+ 
+@@ -1418,3 +1433,10 @@ priv fn server_expire_due<H: ServerHandler>(mut c: ServerConnection<H>, now: u64
+ priv fn server_disconnect<H: ServerHandler>(mut c: ServerConnection<H>) { c.disconnect() }
+ priv fn server_on_reset<H: ServerHandler>(mut c: ServerConnection<H>, stream: u32, code: u32) { c.on_reset(stream, code) }
+ priv fn server_on_data<H: ServerHandler>(mut c: ServerConnection<H>, stream: u32, bytes: Vec<u8>, end_stream: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } { c.on_data(stream, bytes, end_stream) }
++
++priv fn server_call_set_stream_key(mut c: ServerCall, key: ServerStreamKey) { c.push_key = Option.Some { value: key } }
++
++priv fn server_call_take_published(mut c: ServerCall) -> Vec<Vec<u8>> {
++    let none: Vec<Vec<u8>> = []
++    std.mem.replace(mut c.published, move none)
++}
+-- 
+2.56.1
+
