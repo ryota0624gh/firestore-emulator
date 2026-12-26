@@ -20,3 +20,5 @@
 
 1. Blood `pkg/grpc` h2c unary/server-streaming/bidi-streaming/metadata spike.
    Result: [basic shapes passed, with an event-driven Listen push limitation](../spikes/blood-gates/grpc-streams/README.md).
+2. Event-driven Listen push implementation method.
+   Result: [fork `pkg/grpc` with a pending-stream enqueue/wake API](../spikes/blood-gates/listen-push/README.md).

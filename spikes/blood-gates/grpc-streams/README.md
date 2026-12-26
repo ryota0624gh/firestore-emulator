@@ -92,7 +92,10 @@ message を差し込む手段がない。今回の pass は Firestore Listen の
 
 イベント駆動 Listen push の実現方式は
 [#124 BLOOD-FOLLOWUP event-driven Listen pushの実現方式を決める](https://github.com/ryota0624gh/firestore-emulator/issues/124)
-で扱う。
+で扱い、`pkg/grpc` fork に pending stream enqueue/wake API を追加する方式を選択した。
+結果は [listen-push](../listen-push/README.md)、後続実装は
+[#129 BLOOD-IMPL pkg/grpc forkにevent-driven Listen push APIを実装する](https://github.com/ryota0624gh/firestore-emulator/issues/129)
+を参照。
 
 ## Out of scope
 
