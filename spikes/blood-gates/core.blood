@@ -1,0 +1,127 @@
+namespace blood_gates
+
+@derive(Copy, std.Json)
+pub struct EffectFrame {
+    pub virtual_clock_ns: u64,
+    pub random_draw: u64,
+}
+
+@derive(Copy, std.Json)
+pub struct BranchState {
+    pub revision: u64,
+    pub value: u64,
+    pub last_clock_ns: u64,
+    pub last_random_draw: u64,
+}
+
+@derive(Copy, std.Json)
+pub struct WriteOp {
+    pub sequence: u64,
+    pub payload: u64,
+    pub rounds: u64,
+    pub effect: EffectFrame,
+}
+
+@derive(Copy, std.Json)
+pub struct BranchWorkload {
+    pub branch_id: u64,
+    pub writes: u64,
+    pub rounds_per_write: u64,
+    pub seed: u64,
+}
+
+@derive(Copy, std.Json)
+pub struct BranchOutcome {
+    pub branch_id: u64,
+    pub writes: u64,
+    pub final_revision: u64,
+    pub checksum: u64,
+}
+
+@derive(Copy, std.Json)
+pub struct BenchmarkReport {
+    pub branches: u64,
+    pub writes_per_branch: u64,
+    pub rounds_per_write: u64,
+    pub task_width: u64,
+    pub total_writes: u64,
+    pub wall_ns: u64,
+    pub writes_per_second: u64,
+    pub checksum: u64,
+}
+
+pub fn initial_state() -> BranchState needs {} {
+    BranchState { revision: 0, value: 0x9e3779b97f4a7c15, last_clock_ns: 0, last_random_draw: 0 }
+}
+
+pub fn deterministic_effect(seed: u64, sequence: u64) -> EffectFrame needs {} {
+    let clock_ns: u64 = std.u64.wrapping_add(1_700_000_000_000_000_000, std.u64.wrapping_mul(sequence, 1_000))
+    let mixed: u64 = mix64(seed ^ std.u64.wrapping_mul(sequence + 1, 0x9e3779b97f4a7c15))
+    EffectFrame { virtual_clock_ns: clock_ns, random_draw: mixed }
+}
+
+pub fn mix64(move x: u64) -> u64 needs {} {
+    x ^= x >> 30
+    x = std.u64.wrapping_mul(x, 0xbf58476d1ce4e5b9)
+    x ^= x >> 27
+    x = std.u64.wrapping_mul(x, 0x94d049bb133111eb)
+    x ^= x >> 31
+    x
+}
+
+pub fn apply_write(state: BranchState, op: WriteOp) -> BranchState needs {} {
+    let value: u64 = state.value ^ op.payload ^ op.effect.random_draw
+    for round in 0..op.rounds {
+        value ^= value >> 29
+        value = std.u64.wrapping_mul(value, 0x9e3779b97f4a7c15)
+        value = std.u64.wrapping_add(value, std.u64.wrapping_add(op.effect.virtual_clock_ns, round))
+        value ^= value << 17
+    }
+    BranchState {
+        revision: state.revision + 1,
+        value,
+        last_clock_ns: op.effect.virtual_clock_ns,
+        last_random_draw: op.effect.random_draw,
+    }
+}
+
+pub fn run_branch_workload(workload: BranchWorkload) -> BranchOutcome needs {} {
+    let state: BranchState = initial_state()
+    for sequence in 0..workload.writes {
+        let effect: EffectFrame = deterministic_effect(workload.seed, sequence)
+        let op = WriteOp {
+            sequence,
+            payload: mix64(workload.branch_id ^ std.u64.wrapping_mul(sequence + 1, 0xd6e8feb86659fd93)),
+            rounds: workload.rounds_per_write,
+            effect,
+        }
+        state = apply_write(state, op)
+    }
+    BranchOutcome {
+        branch_id: workload.branch_id,
+        writes: workload.writes,
+        final_revision: state.revision,
+        checksum: state.value,
+    }
+}
+
+pub fn make_workloads(branches: u64, writes: u64, rounds: u64) -> Vec<BranchWorkload> needs {} {
+    let workloads: Vec<BranchWorkload> = Vec.with_capacity(branches)
+    for branch_id in 0..branches {
+        workloads.push(BranchWorkload {
+            branch_id,
+            writes,
+            rounds_per_write: rounds,
+            seed: mix64(0x42 + branch_id),
+        })
+    }
+    workloads
+}
+
+pub fn checksum_outcomes(outcomes: Vec<BranchOutcome>) -> u64 needs {} {
+    let checksum: u64 = 0
+    for outcome in outcomes {
+        checksum ^= mix64(std.u64.wrapping_add(outcome.checksum, outcome.branch_id))
+    }
+    checksum
+}

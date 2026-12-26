@@ -1,0 +1,31 @@
+namespace blood_gates
+
+test "pure branch transition accepts injected clock and randomness" {
+    let effect = EffectFrame { virtual_clock_ns: 42, random_draw: 99 }
+    let op = WriteOp { sequence: 0, payload: 123, rounds: 8, effect }
+    let next = apply_write(initial_state(), op)
+    assert next.revision == 1
+    assert next.last_clock_ns == 42
+    assert next.last_random_draw == 99
+    assert next.value == 0x78f10b2f06c67a44
+}
+
+test "branch workload is deterministic for fixed injected effects" {
+    let workload = BranchWorkload { branch_id: 3, writes: 64, rounds_per_write: 8, seed: 12345 }
+    let first = run_branch_workload(workload)
+    let second = run_branch_workload(workload)
+    assert first.final_revision == 64
+    assert first.checksum == second.checksum
+}
+
+test "parallel map preserves branch ordering and results" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let workloads = make_workloads(4, 32, 8)
+        let outcomes = std.tasks.par_map(workloads.view_of(), { workload => run_branch_workload(workload) })
+        assert outcomes.len() == 4
+        for i in 0..outcomes.len() {
+            assert outcomes[i].branch_id == i
+            assert outcomes[i].final_revision == 32
+        }
+    }
+}
