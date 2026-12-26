@@ -113,14 +113,29 @@ upstream は外部 pull request を受け付けない方針なので、修正は
 
 - upstream base: `anomalyco/blood` v0.0.23 (`f3fc22cb0beab5bef698feaf274a7d472deb61af`)
 - 差分: [`pkg-grpc-push.patch`](pkg-grpc-push.patch)（`pkg/grpc` とその test のみ）
-- **fork の commit pin はまだ無い。** fork 作成が `HTTP 403: Resource not accessible by integration` で失敗したため、差分を patch として本 repository に保持する。fork を用意できたら patch を commit して push し、`.Git { url: <fork>, rev: <commit>, path: "pkg/grpc" }` の `rev` をここに記録する。
+- fork: https://github.com/ryota0624gh/blood （作成済み）
+- 予定 `rev`: `445fcf384d82e13b60bc904c7ef1b3c07249d908`（**fork へは未 push**。`git push` が `fatal: unable to access 'https://git-manager.devin.ai/proxy/github.com/ryota0624gh/blood/': The requested URL returned error: 403` で失敗し、integration の権限は `push: false`）
 
-適用手順（`blood-fork` は upstream の clone）:
+fork への push（書き込み権限を持つ環境で実行する。committer を patch の author に揃えると同じ `rev` になる）:
 
 ```sh
-git -C blood-fork checkout -b listen-push-api f3fc22cb0beab5bef698feaf274a7d472deb61af
-git -C blood-fork am /path/to/pkg-grpc-push.patch
+git clone https://github.com/ryota0624gh/blood && cd blood
+git checkout -b listen-push-api f3fc22cb0beab5bef698feaf274a7d472deb61af
+P=/path/to/pkg-grpc-push.patch
+export GIT_COMMITTER_NAME="$(sed -n 's/^From: \(.*\) <.*>$/\1/p' "$P" | head -1)"
+export GIT_COMMITTER_EMAIL="$(sed -n 's/^From: .* <\(.*\)>$/\1/p' "$P" | head -1)"
+git am --committer-date-is-author-date "$P"
+git rev-parse HEAD   # 445fcf384d82e13b60bc904c7ef1b3c07249d908
+git push origin listen-push-api
 ```
+
+依存の指定（push 後に有効になる）:
+
+```
+Dep { name: "grpc", source: .Git { url: "https://github.com/ryota0624gh/blood", rev: "445fcf384d82e13b60bc904c7ef1b3c07249d908", path: "pkg/grpc" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+```
+
+利用側には `grpc -> http`、`grpc -> http -> schedule`、`grpc -> http -> tls`、`grpc -> http -> tls.io` の `grants` も必要（`blood pkg add` が必要な値を表示する）。
 
 ### API
 
@@ -157,10 +172,12 @@ git -C blood-fork am /path/to/pkg-grpc-push.patch
 | `BASE_REF=f3fc22cb tools/kaizen-check --strict` | exit 0 |
 | `blood lint pkg/grpc/` | exit 1（未変更の upstream も exit 1。新規の指摘なし） |
 
+`.Git` 依存の確認: 別 package から `file://` の local clone を上記 `rev`、`path: "pkg/grpc"` で参照し（`BLOOD_PKG_ALLOW_LOCAL=1`）、`blood pkg lock` が commit `445fcf38...`（`grpc` の hash `blake3:cefa44902a90fee9fbbc7f5c117132b5d7462be99c3ade9526581ec8b2a44aed`）を固定し、`blood build` が成功した。その binary は `serve_reactor_push`（workers=2）で起動し、`curl --http2-prior-knowledge` の pending stream が外部 push された 2 message を受信した。
+
 ### 未検証事項
 
-- fork の commit を `.Git` 依存として解決・build すること（fork が無いため）。
-- `serve_reactor_push` 自体の起動経路。test は内部の `serve_reactor_shards_push` を使う。
+- GitHub の fork URL からの `.Git` 依存解決（未 push のため。下記はローカル clone を使った確認）。
+- `serve_reactor_push` の repository 内 test（test は内部の `serve_reactor_shards_push` を使う）。
 - `blood-dev ci ratchet-diff`（対象が `std` / `compiler` のみ）。
 - Linux x86_64 以外の platform。
 - 高負荷時の性能。新規 request と call 終了のたびに bus の lock を 1 回取る。
