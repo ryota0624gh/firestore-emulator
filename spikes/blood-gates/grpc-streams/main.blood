@@ -69,13 +69,13 @@ priv fn gate_server_run(move socket: http.H2Socket) -> ()
 }
 
 priv fn gate_serve(listener: std.os.Fd) -> bool
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let accepted: Option<std.os.Fd> = try { .Some(std.sys.Net.accept(listener)?) } catch { err => { let _ = dbg(err); .None } }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    let accepted: Option<std.os.Fd> = try { .Some(std.sys.Net.accept(listener)?) } catch { _err => { std.sys.Stdio.eprintln("grpc gate accept failed"); .None } }
     match accepted {
         .Some { value: peer } => {
             let socket: http.H2Socket = try {
                 http.H2Socket.accept(move peer, http.H2Config.streaming())?
-            } catch { err => { let _ = dbg(err); return false } }
+            } catch { _err => { std.sys.Stdio.eprintln("grpc gate operation failed"); return false } }
             gate_server_run(move socket)
             true
         },
@@ -98,8 +98,8 @@ priv fn bytes_eq(actual: Vec<u8>, expected: str) -> bool {
 }
 
 priv fn gate_client_run(port: u16) -> bool
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup } {
-    let ch: grpc.Channel = try { gate_channel(port)? } catch { err => { let _ = dbg(err); return false } }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.HostLookup } {
+    let ch: grpc.Channel = try { gate_channel(port)? } catch { _err => { std.sys.Stdio.eprintln("grpc gate operation failed"); return false } }
     let ok: bool = try {
         let metadata = grpc.Metadata.new()
         metadata.append(BRANCH_KEY, "branch-a")?
@@ -160,7 +160,7 @@ priv fn gate_client_run(port: u16) -> bool
         }
         grpc.Channel.release(mut ch, write_rx)
         true
-    } catch { err => { let _ = dbg(err); false } }
+    } catch { _err => { std.sys.Stdio.eprintln("grpc gate client failed"); false } }
     grpc.Channel.close(move ch)
     ok
 }
@@ -168,12 +168,12 @@ priv fn gate_client_run(port: u16) -> bool
 /// Runs the loopback h2c gate. Returns true only when unary, server streaming,
 /// bidi streaming, and request metadata propagation all complete successfully.
 pub fn run_gate() -> bool
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, std.tasks.Tasks } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.HostLookup, std.tasks.Tasks } {
     let listener: std.os.Fd = try {
         std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
-    } catch { err => { let _ = dbg(err); return false } }
+    } catch { _err => { std.sys.Stdio.eprintln("grpc gate operation failed"); return false } }
     defer { std.sys.Net.close(move listener) ?? () }
-    let port: u16 = try { std.sys.Net.local_port(listener)? } catch { err => { let _ = dbg(err); return false } }
+    let port: u16 = try { std.sys.Net.local_port(listener)? } catch { _err => { std.sys.Stdio.eprintln("grpc gate operation failed"); return false } }
     let both: bool = scope {
         let task: std.tasks.Task<bool, std.tasks.NoError> = fork {
             gate_client_run(port)
@@ -201,7 +201,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
 }
 
 test "h2c grpc unary server-streaming bidi and metadata gate" {
-    provide { http.LiteralLookup, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, http.LiteralLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
         assert run_gate()
     }
 }
