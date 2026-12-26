@@ -1,0 +1,207 @@
+namespace blood_grpc_streams
+
+priv const UNARY_PATH: str = "/emulator.v1.Gate/Unary"
+priv const LISTEN_PATH: str = "/emulator.v1.Gate/Listen"
+priv const WRITE_PATH: str = "/emulator.v1.Gate/Write"
+priv const BRANCH_KEY: str = "x-emulator-branch"
+
+@derive(Copy)
+priv struct GateService {}
+
+impl grpc.ServerHandler for GateService {
+    fn start(mut h: Self, mut call: grpc.ServerCall) fails { grpc.Status } {
+        let path: str = call.path()
+        if path == UNARY_PATH || path == LISTEN_PATH || path == WRITE_PATH { return }
+        fail grpc.Status.unimplemented("unknown method: $path")
+    }
+
+    fn message(mut h: Self, mut call: grpc.ServerCall, payload: Vec<u8>) fails { grpc.Status } {
+        let path: str = call.path()
+        if path == UNARY_PATH {
+            let request_metadata: grpc.Metadata = call.metadata()
+            let branch: str = request_metadata.get(BRANCH_KEY) ?? ""
+            let initial = grpc.Metadata.new()
+            initial.append("x-branch-echo", branch)?
+            call.send_initial_metadata(move initial)?
+            let response = std.bytes.Bytes.new()
+            response.push_str("unary:")
+            response.push_bytes(payload.view_of())
+            response.push_str(":branch:")
+            response.push_str(branch)
+            call.send_message(response.into_vec())?
+            call.finish(grpc.Status.ok())
+            return
+        }
+        if path == LISTEN_PATH {
+            call.send_message(std.bytes.of_str("listen-1"))?
+            call.send_message(std.bytes.of_str("listen-2"))?
+            call.send_message(std.bytes.of_str("listen-3"))?
+            call.finish(grpc.Status.ok())
+            return
+        }
+        if path == WRITE_PATH {
+            call.send_message(payload.clone())?
+            return
+        }
+    }
+
+    fn half_close(mut h: Self, mut call: grpc.ServerCall) fails { grpc.Status } {
+        if call.path() == WRITE_PATH {
+            call.finish(grpc.Status.ok())
+        }
+    }
+
+    fn cancel(mut h: Self, mut call: grpc.ServerCall, cause: grpc.CancelCause) {
+        let _ = call.id()
+        let _ = cause
+    }
+}
+
+priv fn gate_server_run(move socket: http.H2Socket) -> ()
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let conn = grpc.ServerConnection.new(move socket, GateService {})
+    let started: u64 = std.sys.Clock.now()
+    while !conn.is_closed() && std.sys.Clock.now() - started < 8_000_000_000 {
+        let until: u64 = std.sys.Clock.now() + 2_000_000
+        conn.poll(until)
+    }
+    conn.close()
+}
+
+priv fn gate_serve(listener: std.os.Fd) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let accepted: Option<std.os.Fd> = try { .Some(std.sys.Net.accept(listener)?) } catch { err => { let _ = dbg(err); .None } }
+    match accepted {
+        .Some { value: peer } => {
+            let socket: http.H2Socket = try {
+                http.H2Socket.accept(move peer, http.H2Config.streaming())?
+            } catch { err => { let _ = dbg(err); return false } }
+            gate_server_run(move socket)
+            true
+        },
+        .None => false,
+    }
+}
+
+priv fn gate_channel(port: u16) -> grpc.Channel
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup }
+    fails { grpc.Status } {
+    let cfg = grpc.ChannelConfig.cleartext("127.0.0.1", port)?
+        .with_private_ips()
+        .with_connect_timeout_ms(1_000)
+        .with_default_timeout_ms(2_000)
+    grpc.Channel.open(move cfg)?
+}
+
+priv fn bytes_eq(actual: Vec<u8>, expected: str) -> bool {
+    std.bytes.eq(actual.view_of(), expected)
+}
+
+priv fn gate_client_run(port: u16) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup } {
+    let ch: grpc.Channel = try { gate_channel(port)? } catch { err => { let _ = dbg(err); return false } }
+    let ok: bool = try {
+        let metadata = grpc.Metadata.new()
+        metadata.append(BRANCH_KEY, "branch-a")?
+        let unary_opts = grpc.CallOptions.default()
+            .with_timeout_ms(2_000)
+            .with_metadata(move metadata)
+        let unary = grpc.Channel.unary(mut ch, UNARY_PATH, b"ping", move unary_opts)?
+        if !bytes_eq(unary.payload, "unary:ping:branch:branch-a") {
+            fail grpc.Status.internal("unary payload mismatch")
+        }
+        if (unary.headers_copy().get("x-branch-echo") ?? "") != "branch-a" {
+            fail grpc.Status.internal("unary metadata echo mismatch")
+        }
+
+        let listen_rx = grpc.Channel.server_stream(
+            mut ch,
+            LISTEN_PATH,
+            b"listen-request",
+            grpc.CallOptions.default().with_timeout_ms(2_000),
+        )?
+        let first: Option<Vec<u8>> = grpc.Channel.recv(mut ch, listen_rx)?
+        let second: Option<Vec<u8>> = grpc.Channel.recv(mut ch, listen_rx)?
+        let third: Option<Vec<u8>> = grpc.Channel.recv(mut ch, listen_rx)?
+        let fourth: Option<Vec<u8>> = grpc.Channel.recv(mut ch, listen_rx)?
+        let .Some(first_payload) = first else { fail grpc.Status.internal("missing first Listen message") }
+        let .Some(second_payload) = second else { fail grpc.Status.internal("missing second Listen message") }
+        let .Some(third_payload) = third else { fail grpc.Status.internal("missing third Listen message") }
+        if !bytes_eq(first_payload, "listen-1") || !bytes_eq(second_payload, "listen-2") || !bytes_eq(third_payload, "listen-3") {
+            fail grpc.Status.internal("Listen payload mismatch")
+        }
+        if fourth is .Some(_) {
+            fail grpc.Status.internal("Listen returned an extra message")
+        }
+        grpc.Channel.release(mut ch, listen_rx)
+
+        let write_pair = grpc.Channel.bidi_stream(
+            mut ch,
+            WRITE_PATH,
+            grpc.CallOptions.default().with_timeout_ms(2_000),
+        )?
+        let write_tx: grpc.CallSender = write_pair.0
+        let write_rx: grpc.CallReceiver = write_pair.1
+        grpc.Channel.send(mut ch, write_tx, b"write-1")?
+        let write_echo_1: Option<Vec<u8>> = grpc.Channel.recv(mut ch, write_rx)?
+        let .Some(write_payload_1) = write_echo_1 else { fail grpc.Status.internal("missing first Write echo") }
+        if !bytes_eq(write_payload_1, "write-1") {
+            fail grpc.Status.internal("first Write echo mismatch")
+        }
+        grpc.Channel.send(mut ch, write_tx, b"write-2")?
+        let write_echo_2: Option<Vec<u8>> = grpc.Channel.recv(mut ch, write_rx)?
+        let .Some(write_payload_2) = write_echo_2 else { fail grpc.Status.internal("missing second Write echo") }
+        if !bytes_eq(write_payload_2, "write-2") {
+            fail grpc.Status.internal("second Write echo mismatch")
+        }
+        grpc.Channel.half_close(mut ch, write_tx)?
+        if grpc.Channel.recv(mut ch, write_rx)? is .Some(_) {
+            fail grpc.Status.internal("Write returned an extra message")
+        }
+        grpc.Channel.release(mut ch, write_rx)
+        true
+    } catch { err => { let _ = dbg(err); false } }
+    grpc.Channel.close(move ch)
+    ok
+}
+
+/// Runs the loopback h2c gate. Returns true only when unary, server streaming,
+/// bidi streaming, and request metadata propagation all complete successfully.
+pub fn run_gate() -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, std.tasks.Tasks } {
+    let listener: std.os.Fd = try {
+        std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+    } catch { err => { let _ = dbg(err); return false } }
+    defer { std.sys.Net.close(move listener) ?? () }
+    let port: u16 = try { std.sys.Net.local_port(listener)? } catch { err => { let _ = dbg(err); return false } }
+    let both: bool = scope {
+        let task: std.tasks.Task<bool, std.tasks.NoError> = fork {
+            gate_client_run(port)
+        }
+        let server_ok: bool = gate_serve(listener)
+        let joined: Result<bool, std.tasks.NoError> = std.tasks.Task.join<bool, std.tasks.NoError>(move task)
+        let client_ok: bool = match joined { .Ok { value } => value, .Err { .. } => false }
+        server_ok && client_ok
+    }
+    both
+}
+
+priv fn write_result(ok: bool) -> u8 needs { std.sys.Stdio } {
+    let line: str = if ok { "blood grpc h2c streams gate: pass\n" } else { "blood grpc h2c streams gate: fail\n" }
+    match (try std.sys.Stdio.write_out(std.bytes.of_str(line))) {
+        .Ok(_) => if ok { 0 } else { 1 },
+        .Err(_) => 1,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { http.LiteralLookup, std.tasks.PoolTasks } {
+        write_result(run_gate())
+    }
+}
+
+test "h2c grpc unary server-streaming bidi and metadata gate" {
+    provide { http.LiteralLookup, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        assert run_gate()
+    }
+}

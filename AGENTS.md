@@ -4,9 +4,10 @@ Operating rules for agents working in this repository.
 
 - Read README.md (concept and usage), docs/decisions.md, and the issue you
   are working on before starting.
-- Implementation language is MoonBit only. The emulator is a single binary
-  with router and worker modes; parallelism comes from the worker process
-  pool, not threads.
+- Production implementation language is MoonBit only. The emulator is a single
+  binary with router and worker modes; parallelism comes from the worker process
+  pool, not threads. Blood migration feasibility spikes under
+  `spikes/blood-gates/` are a deliberate exception and are not production code.
 - Do not use issue numbers in file names or identifiers. Choose names
   that describe the content or behavior instead.
 - Verifying compatibility with any specific client language is not the
