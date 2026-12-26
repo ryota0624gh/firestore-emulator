@@ -1,0 +1,37 @@
+namespace blood_protobuf_gate
+
+test "document value oneof map and timestamp round-trip" {
+    assert document_roundtrip()
+}
+
+test "commit write and response round-trip" {
+    assert commit_roundtrip()
+}
+
+test "listen target and response round-trip" {
+    assert listen_roundtrip()
+}
+
+test "write stream request and response round-trip" {
+    assert write_stream_roundtrip()
+}
+test "firestore service descriptors expose commit write and listen streaming shapes" {
+    assert !google.firestore.v1.FIRESTORE_COMMIT.client_streaming
+    assert !google.firestore.v1.FIRESTORE_COMMIT.server_streaming
+    assert google.firestore.v1.FIRESTORE_WRITE.client_streaming
+    assert google.firestore.v1.FIRESTORE_WRITE.server_streaming
+    assert google.firestore.v1.FIRESTORE_LISTEN.client_streaming
+    assert google.firestore.v1.FIRESTORE_LISTEN.server_streaming
+    assert google.firestore.v1.FIRESTORE_WRITE.path == "/google.firestore.v1.Firestore/Write"
+    assert google.firestore.v1.FIRESTORE_LISTEN.path == "/google.firestore.v1.Firestore/Listen"
+}
+
+test "firestore service metadata exposes unary commit and bidi write listen" {
+    assert !google.firestore.v1.FIRESTORE_COMMIT.client_streaming
+    assert !google.firestore.v1.FIRESTORE_COMMIT.server_streaming
+    assert google.firestore.v1.FIRESTORE_WRITE.client_streaming
+    assert google.firestore.v1.FIRESTORE_WRITE.server_streaming
+    assert google.firestore.v1.FIRESTORE_LISTEN.client_streaming
+    assert google.firestore.v1.FIRESTORE_LISTEN.server_streaming
+    assert google.firestore.v1.FIRESTORE_METHODS.len() == 17
+}

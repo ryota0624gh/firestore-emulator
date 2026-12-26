@@ -1,0 +1,15 @@
+namespace blood_protobuf_gate
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    if run_gate() {
+        match (try std.sys.Stdio.write_out(std.bytes.of_str("blood firestore protobuf gate: pass\n"))) {
+            .Ok(_) => 0,
+            .Err(_) => 1,
+        }
+    } else {
+        match (try std.sys.Stdio.write_out(std.bytes.of_str("blood firestore protobuf gate: fail\n"))) {
+            .Ok(_) => 1,
+            .Err(_) => 1,
+        }
+    }
+}

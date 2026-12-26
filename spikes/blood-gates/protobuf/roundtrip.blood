@@ -1,0 +1,201 @@
+namespace blood_protobuf_gate
+
+priv fn proto_options() -> proto.Options {
+    proto.Options.standard()
+}
+
+priv fn timestamp(seconds: i64, nanos: i32) -> google.protobuf.Timestamp {
+    google.protobuf.Timestamp { seconds, nanos }
+}
+
+priv fn integer_value(value: i64) -> google.firestore.v1.Value {
+    google.firestore.v1.Value { value_type: .Some(.IntegerValue(value)) }
+}
+
+priv fn string_value(value: str) -> google.firestore.v1.Value {
+    google.firestore.v1.Value { value_type: .Some(.StringValue(value.clone())) }
+}
+
+priv fn sample_document() -> google.firestore.v1.Document {
+    let array_value = google.firestore.v1.Value {
+        value_type: .Some(.ArrayValue(google.firestore.v1.ArrayValue {
+            values: [integer_value(1), string_value("two")],
+        })),
+    }
+    let bytes_value = google.firestore.v1.Value {
+        value_type: .Some(.BytesValue(std.bytes.of_str("bytes"))),
+    }
+    let geo_value = google.firestore.v1.Value {
+        value_type: .Some(.GeoPointValue(google.r#type.LatLng { latitude: 35.681236, longitude: 139.767125 })),
+    }
+    let map_value = google.firestore.v1.Value {
+        value_type: .Some(.MapValue(google.firestore.v1.MapValue {
+            fields: [google.firestore.v1.MapValue_FieldsEntry {
+                key: "nested",
+                value: .Some(string_value("value")),
+            }],
+        })),
+    }
+    let timestamp_value = google.firestore.v1.Value {
+        value_type: .Some(.TimestampValue(timestamp(1_735_689_600, 123_000_000))),
+    }
+    google.firestore.v1.Document {
+        name: "projects/demo/databases/(default)/documents/items/item-1",
+        fields: [
+            google.firestore.v1.Document_FieldsEntry { key: "array", value: .Some(array_value) },
+            google.firestore.v1.Document_FieldsEntry { key: "bytes", value: .Some(bytes_value) },
+            google.firestore.v1.Document_FieldsEntry { key: "geo", value: .Some(geo_value) },
+            google.firestore.v1.Document_FieldsEntry { key: "integer", value: .Some(integer_value(42)) },
+            google.firestore.v1.Document_FieldsEntry { key: "map", value: .Some(map_value) },
+            google.firestore.v1.Document_FieldsEntry { key: "string", value: .Some(string_value("hello")) },
+            google.firestore.v1.Document_FieldsEntry { key: "timestamp", value: .Some(timestamp_value) },
+        ],
+        create_time: .Some(timestamp(1_735_689_500, 1_000_000)),
+        update_time: .Some(timestamp(1_735_689_600, 2_000_000)),
+    }
+}
+
+pub fn document_roundtrip() -> bool {
+    let doc = sample_document()
+    let encoded = google.firestore.v1.Document.encode(doc)
+    let decoded = try {
+        google.firestore.v1.Document.decode(encoded.view_of(), proto_options())?
+    } catch {
+        proto.Error { .. } => return false,
+    }
+    decoded == doc
+}
+
+priv fn sample_write() -> google.firestore.v1.Write {
+    google.firestore.v1.Write {
+        operation: .Some(.Update(sample_document())),
+        update_mask: .Some(google.firestore.v1.DocumentMask {
+            field_paths: ["integer", "map.nested", "timestamp"],
+        }),
+        update_transforms: [google.firestore.v1.DocumentTransform_FieldTransform {
+            field_path: "counter",
+            transform_type: .Some(.Increment(integer_value(1))),
+        }],
+        current_document: .Some(google.firestore.v1.Precondition {
+            condition_type: .Some(.Exists(true)),
+        }),
+    }
+}
+
+pub fn commit_roundtrip() -> bool {
+    let request = google.firestore.v1.CommitRequest {
+        database: "projects/demo/databases/(default)",
+        writes: [sample_write()],
+        transaction: std.bytes.of_str("transaction-id"),
+    }
+    let request_encoded = google.firestore.v1.CommitRequest.encode(request)
+    let request_decoded = try {
+        google.firestore.v1.CommitRequest.decode(request_encoded.view_of(), proto_options())?
+    } catch {
+        proto.Error { .. } => return false,
+    }
+    if request_decoded != request { return false }
+
+    let response = google.firestore.v1.CommitResponse {
+        write_results: [google.firestore.v1.WriteResult {
+            update_time: .Some(timestamp(1_735_689_601, 3_000_000)),
+            transform_results: [integer_value(43)],
+        }],
+        commit_time: .Some(timestamp(1_735_689_601, 4_000_000)),
+    }
+    let response_encoded = google.firestore.v1.CommitResponse.encode(response)
+    let response_decoded = try {
+        google.firestore.v1.CommitResponse.decode(response_encoded.view_of(), proto_options())?
+    } catch {
+        proto.Error { .. } => return false,
+    }
+    response_decoded == response
+}
+
+priv fn sample_target() -> google.firestore.v1.Target {
+    google.firestore.v1.Target {
+        target_type: .Some(.Documents(google.firestore.v1.Target_DocumentsTarget {
+            documents: ["projects/demo/databases/(default)/documents/items/item-1"],
+        })),
+        resume_type: .Some(.ResumeToken(std.bytes.of_str("resume-token"))),
+        target_id: 7,
+        once: true,
+        expected_count: .Some(google.protobuf.Int32Value { value: 1 }),
+    }
+}
+
+pub fn listen_roundtrip() -> bool {
+    let request = google.firestore.v1.ListenRequest {
+        database: "projects/demo/databases/(default)",
+        target_change: .Some(.AddTarget(sample_target())),
+        labels: [google.firestore.v1.ListenRequest_LabelsEntry {
+            key: "client",
+            value: "blood-gate",
+        }],
+    }
+    let request_encoded = google.firestore.v1.ListenRequest.encode(request)
+    let request_decoded = try {
+        google.firestore.v1.ListenRequest.decode(request_encoded.view_of(), proto_options())?
+    } catch {
+        proto.Error { .. } => return false,
+    }
+    if request_decoded != request { return false }
+
+    let response = google.firestore.v1.ListenResponse {
+        response_type: .Some(.TargetChange(google.firestore.v1.TargetChange {
+            target_change_type: .Current,
+            target_ids: [7],
+            cause: .Some(google.rpc.Status { code: 0, message: "ok" }),
+            resume_token: std.bytes.of_str("next-token"),
+            read_time: .Some(timestamp(1_735_689_602, 5_000_000)),
+        })),
+    }
+    let response_encoded = google.firestore.v1.ListenResponse.encode(response)
+    let response_decoded = try {
+        google.firestore.v1.ListenResponse.decode(response_encoded.view_of(), proto_options())?
+    } catch {
+        proto.Error { .. } => return false,
+    }
+    response_decoded == response
+}
+
+pub fn write_stream_roundtrip() -> bool {
+    let request = google.firestore.v1.WriteRequest {
+        database: "projects/demo/databases/(default)",
+        stream_id: "stream-1",
+        writes: [sample_write()],
+        stream_token: std.bytes.of_str("stream-token"),
+        labels: [google.firestore.v1.WriteRequest_LabelsEntry {
+            key: "client",
+            value: "blood-gate",
+        }],
+    }
+    let request_encoded = google.firestore.v1.WriteRequest.encode(request)
+    let request_decoded = try {
+        google.firestore.v1.WriteRequest.decode(request_encoded.view_of(), proto_options())?
+    } catch {
+        proto.Error { .. } => return false,
+    }
+    if request_decoded != request { return false }
+
+    let response = google.firestore.v1.WriteResponse {
+        stream_id: "stream-1",
+        stream_token: std.bytes.of_str("next-stream-token"),
+        write_results: [google.firestore.v1.WriteResult {
+            update_time: .Some(timestamp(1_735_689_603, 6_000_000)),
+            transform_results: [integer_value(44)],
+        }],
+        commit_time: .Some(timestamp(1_735_689_603, 7_000_000)),
+    }
+    let response_encoded = google.firestore.v1.WriteResponse.encode(response)
+    let response_decoded = try {
+        google.firestore.v1.WriteResponse.decode(response_encoded.view_of(), proto_options())?
+    } catch {
+        proto.Error { .. } => return false,
+    }
+    response_decoded == response
+}
+
+pub fn run_gate() -> bool {
+    document_roundtrip() && commit_roundtrip() && listen_roundtrip() && write_stream_roundtrip()
+}
